@@ -3,7 +3,7 @@ import { DefaultChatTransport } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
-import { agentPath, authorName, setAuthorName, workspaceId } from "./api";
+import { agentPath, authorName, deleteIncident, setAuthorName, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
 import { RecordPanel } from "./RecordPanel";
 import { useIncidentStream, type StreamState } from "./useIncidentStream";
@@ -13,6 +13,7 @@ const STREAM_LABELS: Record<StreamState, string> = {
   live: "Live",
   reconnecting: "Reconnecting…",
   paused: "Paused",
+  deleted: "Deleted",
 };
 
 export function IncidentPage({ id }: { id: string }) {
@@ -95,20 +96,27 @@ export function IncidentPage({ id }: { id: string }) {
             </div>
           )}
           <FeedList entries={entries} thinking={status === "submitted"} />
-          <Composer
-            disabled={status === "submitted" || status === "streaming"}
-            error={error?.message}
-            onDismissError={clearError}
-            onSend={(text) => {
-              clearError();
-              const name = authorName();
-              void sendMessage({ text, metadata: { source: "web", ...(name ? { author: name } : {}) } });
-            }}
-            empty={entries.length === 0}
-          />
+          {state === "deleted" ? (
+            <div className="deleted-banner" role="status">
+              This incident was deleted. <a href="/">Back to the workspace</a>
+            </div>
+          ) : (
+            <Composer
+              disabled={status === "submitted" || status === "streaming"}
+              error={error?.message}
+              onDismissError={clearError}
+              onSend={(text) => {
+                clearError();
+                const name = authorName();
+                void sendMessage({ text, metadata: { source: "web", ...(name ? { author: name } : {}) } });
+              }}
+              empty={entries.length === 0}
+            />
+          )}
         </section>
         <aside className="record-column" aria-label="Incident record">
           {incident ? <RecordPanel incident={incident} /> : <p className="empty">Loading the record…</p>}
+          {incident && state !== "deleted" && <DeleteIncident id={id} />}
         </aside>
       </div>
     </div>
@@ -220,6 +228,34 @@ function Composer({
         </button>
       </div>
     </form>
+  );
+}
+
+function DeleteIncident({ id }: { id: string }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <section className="danger-zone">
+      <button
+        type="button"
+        className="danger"
+        disabled={busy}
+        onClick={async () => {
+          if (!window.confirm("Delete this incident? Its record, conversation and postmortem are removed for everyone, and this can't be undone.")) return;
+          setBusy(true);
+          const failure = await deleteIncident(id);
+          if (failure) {
+            setProblem(failure);
+            setBusy(false);
+          } else {
+            window.location.assign("/");
+          }
+        }}
+      >
+        {busy ? "Deleting…" : "Delete incident"}
+      </button>
+      {problem && <p className="job-error">{problem}</p>}
+    </section>
   );
 }
 

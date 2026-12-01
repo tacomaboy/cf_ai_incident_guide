@@ -42,6 +42,27 @@ export type IncidentSummary = {
 };
 export type TeamSnapshot = { agent: "TeamAgent"; id: string; incidents: IncidentSummary[] };
 
+/** Deletes an incident; only the workspace that opened it may. Returns an error message, or null. */
+export async function deleteIncident(id: string): Promise<string | null> {
+  const response = await fetch(`/api/incidents/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { "x-workspace": workspaceId() },
+  });
+  return response.ok ? null : (await response.text()) || "The incident couldn't be deleted.";
+}
+
+/** Deletes this browser's workspace and every incident in it, then starts a fresh one. */
+export async function deleteWorkspace(): Promise<string | null> {
+  const id = workspaceId();
+  const response = await fetch(`/api/workspaces/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { "x-workspace": id },
+  });
+  if (!response.ok) return (await response.text()) || "The workspace couldn't be deleted.";
+  localStorage.removeItem(WORKSPACE_KEY);
+  return null;
+}
+
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

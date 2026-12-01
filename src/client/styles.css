@@ -783,6 +783,33 @@ button.secondary {
   font-size: 0.9rem;
 }
 
+/* ---- Deleting ---- */
+
+button.danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--red) 50%, transparent);
+  color: var(--red);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--red-bg);
+}
+
+.danger-zone {
+  padding: 1rem 1.25rem 2rem;
+}
+
+.workspace-footer .danger-zone {
+  padding: 0.5rem 0 0;
+}
+
+.deleted-banner {
+  border-top: 1px solid var(--border);
+  background: var(--red-bg);
+  color: var(--red);
+  padding: 1rem 1.25rem;
+}
+
 /* ---- Markdown ---- */
 
 .markdown > :first-child {

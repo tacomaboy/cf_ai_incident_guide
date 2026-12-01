@@ -1,6 +1,34 @@
 import { useEffect, useState } from "react";
-import { formatDateTime, workspaceId, newIncidentId, incidentPath, teamPath } from "./api";
+import { deleteWorkspace, formatDateTime, workspaceId, newIncidentId, incidentPath, teamPath } from "./api";
 import type { IncidentSummary, TeamSnapshot } from "./api";
+
+function DeleteWorkspace() {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <div className="danger-zone">
+      <button
+        type="button"
+        className="danger"
+        disabled={busy}
+        onClick={async () => {
+          if (!window.confirm("Delete this workspace? Every incident in it, with its conversation and postmortem, is removed, and this can't be undone.")) return;
+          setBusy(true);
+          const failure = await deleteWorkspace();
+          if (failure) {
+            setProblem(failure);
+            setBusy(false);
+          } else {
+            window.location.reload();
+          }
+        }}
+      >
+        {busy ? "Deleting…" : "Delete workspace and all its incidents"}
+      </button>
+      {problem && <p className="job-error">{problem}</p>}
+    </div>
+  );
+}
 
 export function WorkspacePage() {
   const [incidents, setIncidents] = useState<IncidentSummary[] | null>(null);
@@ -65,7 +93,8 @@ export function WorkspacePage() {
       </section>
 
       <footer className="workspace-footer muted">
-        Incidents are kept for this browser's workspace. Share an incident's link to bring others in.
+        <p>Incidents are kept for this browser's workspace. Share an incident's link to bring others in.</p>
+        <DeleteWorkspace />
       </footer>
     </main>
   );

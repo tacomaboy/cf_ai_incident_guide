@@ -1,12 +1,15 @@
 import { Agent } from "agents";
 import type { Severity, SimilarIncident } from "../../shared/incident";
+import { cosine, embed } from "../llm/embeddings";
 
 /**
- * One per workspace: incident numbers, the index of past incidents and their learnings, and
- * (with #14) the routing table from Slack channels and Jira keys to incidents.
+ * One per workspace: incident numbers, the index of past incidents and what they taught, and
+ * (with #14) the routing table from Slack channels and Jira keys to incidents. This is the
+ * workspace's memory across incidents.
  *
  * Routes, under /agents/team-agent/:workspace:
- * - GET /   the workspace's incidents, newest first
+ * - GET /                        the workspace's incidents, newest first
+ * - GET /similar?text=&service=  how each resolved incident scores against a description
  */
 export type TeamAgentState = {
   /** Last incident number handed out, for INC-42 style keys. */
@@ -23,6 +26,7 @@ type IncidentRow = {
   resolved_at: string | null;
   summary: string | null;
   open_action_items: string;
+  embedding: string | null;
 };
 
 export type IncidentSummary = {
@@ -35,8 +39,23 @@ export type IncidentSummary = {
   resolvedAt?: string;
 };
 
+export type SimilarityScore = {
+  number: number;
+  title: string;
+  score: number;
+  meaning: number;
+  sharedWords: number;
+  sameService: boolean;
+};
+
 const MAX_SIMILAR = 3;
-const MIN_SCORE = 2;
+/** Combined score a past incident needs to count as similar; calibrated in docs/DESIGN.md. */
+const MIN_SCORE = 0.7;
+const WORD_WEIGHT = 0.02;
+const MAX_WORDS_COUNTED = 5;
+const SERVICE_WEIGHT = 0.06;
+/** Past incidents without a vector get one on the next search, this many at a time. */
+const BACKFILL_BATCH = 20;
 const STOPWORDS = new Set(
   "the and for are was were with from that this have has had not but our its into about since after before when what which there their they them been being api error errors issue incident"
     .split(" "),
@@ -51,7 +70,16 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     if (request.method !== "GET") {
       return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
     }
-    return Response.json({ agent: "TeamAgent", id: this.name, incidents: this.listIncidents() });
+    const url = new URL(request.url);
+    const path = url.pathname.split("/").slice(4).filter(Boolean).join("/");
+    if (path === "") return Response.json({ agent: "TeamAgent", id: this.name, incidents: this.listIncidents() });
+    if (path === "similar") {
+      const text = (url.searchParams.get("text") ?? "").slice(0, 2000);
+      if (!text.trim()) return new Response("Pass ?text=", { status: 400 });
+      const service = url.searchParams.get("service") ?? undefined;
+      return Response.json(await this.score({ id: "", text, ...(service ? { service } : {}) }));
+    }
+    return new Response("Not found", { status: 404 });
   }
 
   /** Registers an incident and returns its number. Calling it again returns the same number. */
@@ -69,8 +97,8 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     return { number };
   }
 
-  /** Stores what a resolved incident taught, so later incidents can find it. */
-  incidentResolved(input: {
+  /** Stores what a resolved incident taught, with a vector of its meaning, so later incidents can find it. */
+  async incidentResolved(input: {
     id: string;
     title: string;
     service?: string;
@@ -79,52 +107,50 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     resolvedAt: string;
     summary: string;
     openActionItems: string[];
-  }): void {
+  }): Promise<void> {
     this.ensureSchema();
     const items = JSON.stringify(input.openActionItems.slice(0, 20));
+    const [vector] = await embed(this.env, [indexText(input.title, input.service ?? null, input.summary)]);
+    const embedding = vector ? JSON.stringify(vector) : null;
     const updated = this.sql<{ id: string }>`
       UPDATE incidents SET title = ${input.title}, service = ${input.service ?? null},
         severity = ${input.severity}, opened_at = ${input.openedAt}, resolved_at = ${input.resolvedAt},
-        summary = ${input.summary},
-        open_action_items = ${items}
+        summary = ${input.summary}, open_action_items = ${items}, embedding = ${embedding}
       WHERE id = ${input.id} RETURNING id`;
     if (updated.length > 0) return;
     const number = this.state.lastIncidentNumber + 1;
     this.setState({ lastIncidentNumber: number });
-    this.sql`INSERT INTO incidents (id, number, title, service, severity, opened_at, resolved_at, summary, open_action_items)
+    this.sql`INSERT INTO incidents (id, number, title, service, severity, opened_at, resolved_at, summary, open_action_items, embedding)
              VALUES (${input.id}, ${number}, ${input.title}, ${input.service ?? null}, ${input.severity},
-                     ${input.openedAt}, ${input.resolvedAt}, ${input.summary}, ${items})`;
+                     ${input.openedAt}, ${input.resolvedAt}, ${input.summary}, ${items}, ${embedding})`;
   }
 
   /**
-   * Resolved incidents that look like this one: shared keywords in the title and summary, and
-   * the same service. Keyword match for the MVP; Vectorize if it misses obvious matches.
+   * Resolved incidents that look like this one. Mostly by meaning (cosine similarity of
+   * embeddings), nudged up by shared words and the same service, so "can't complete purchases"
+   * finds "Checkout API returning 5xx errors". Vectors are compared in code: a workspace holds
+   * hundreds of incidents at most, so a vector index (Vectorize) would add a resource for no gain.
    */
-  findSimilar(input: { id: string; text: string; service?: string }): SimilarIncident[] {
-    this.ensureSchema();
-    const wanted = keywords(input.text);
-    const rows = this.sql<IncidentRow>`
-      SELECT * FROM incidents WHERE resolved_at IS NOT NULL AND id != ${input.id}
-      ORDER BY resolved_at DESC LIMIT 200`;
-    return rows
-      .map((row) => {
-        const theirs = keywords(`${row.title} ${row.summary ?? ""}`);
-        let score = 0;
-        for (const word of wanted) if (theirs.has(word)) score += 1;
-        if (input.service && row.service === input.service) score += 2;
-        return { row, score };
-      })
-      .filter(({ score }) => score >= MIN_SCORE)
-      .sort((a, b) => b.score - a.score)
+  async findSimilar(input: { id: string; text: string; service?: string }): Promise<SimilarIncident[]> {
+    const scored = await this.score(input);
+    const rows = new Map(this.resolvedRows(input.id).map((row) => [row.number, row]));
+    return scored
+      .filter((match) => match.score >= MIN_SCORE)
       .slice(0, MAX_SIMILAR)
-      .map(({ row }) => ({
-        id: row.id,
-        number: row.number,
-        title: row.title,
-        ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {}),
-        ...(row.summary ? { summary: row.summary } : {}),
-        openActionItems: parseList(row.open_action_items),
-      }));
+      .flatMap((match) => {
+        const row = rows.get(match.number);
+        if (!row) return [];
+        return [
+          {
+            id: row.id,
+            number: row.number,
+            title: row.title,
+            ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {}),
+            ...(row.summary ? { summary: row.summary } : {}),
+            openActionItems: parseList(row.open_action_items),
+          },
+        ];
+      });
   }
 
   listIncidents(): IncidentSummary[] {
@@ -140,6 +166,68 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     }));
   }
 
+  /** Every incident id in the workspace, for deleting the workspace. */
+  incidentIds(): string[] {
+    this.ensureSchema();
+    return this.sql<{ id: string }>`SELECT id FROM incidents`.map((row) => row.id);
+  }
+
+  /** Removes one incident from the index, when it is deleted. */
+  forgetIncident(id: string): void {
+    this.ensureSchema();
+    this.sql`DELETE FROM incidents WHERE id = ${id}`;
+  }
+
+  /** Every resolved incident scored against a description, best first. */
+  private async score(input: { id: string; text: string; service?: string }): Promise<SimilarityScore[]> {
+    const rows = this.resolvedRows(input.id);
+    if (rows.length === 0) return [];
+    await this.backfill(rows);
+    const [query] = await embed(this.env, [input.text]);
+    const wanted = keywords(input.text);
+    const service = input.service?.toLowerCase();
+    return rows
+      .map((row) => {
+        const vector = row.embedding ? (JSON.parse(row.embedding) as number[]) : null;
+        const meaning = query && vector ? cosine(query, vector) : 0;
+        const theirs = keywords(`${row.title} ${row.summary ?? ""}`);
+        let sharedWords = 0;
+        for (const word of wanted) if (theirs.has(word)) sharedWords += 1;
+        const sameService = Boolean(service && row.service?.toLowerCase() === service);
+        const score =
+          meaning + WORD_WEIGHT * Math.min(sharedWords, MAX_WORDS_COUNTED) + (sameService ? SERVICE_WEIGHT : 0);
+        return {
+          number: row.number,
+          title: row.title,
+          score: round(score),
+          meaning: round(meaning),
+          sharedWords,
+          sameService,
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+  }
+
+  /** Gives resolved incidents saved before embeddings existed a vector, a batch at a time. */
+  private async backfill(rows: IncidentRow[]): Promise<void> {
+    const missing = rows.filter((row) => !row.embedding).slice(0, BACKFILL_BATCH);
+    if (missing.length === 0) return;
+    const vectors = await embed(this.env, missing.map((row) => indexText(row.title, row.service, row.summary ?? "")));
+    missing.forEach((row, index) => {
+      const vector = vectors[index];
+      if (!vector) return;
+      row.embedding = JSON.stringify(vector);
+      this.sql`UPDATE incidents SET embedding = ${row.embedding} WHERE id = ${row.id}`;
+    });
+  }
+
+  private resolvedRows(excludeId: string): IncidentRow[] {
+    this.ensureSchema();
+    return this.sql<IncidentRow>`
+      SELECT * FROM incidents WHERE resolved_at IS NOT NULL AND id != ${excludeId}
+      ORDER BY resolved_at DESC LIMIT 200`;
+  }
+
   private ensureSchema(): void {
     if (this.schemaReady) return;
     this.sql`CREATE TABLE IF NOT EXISTS incidents (
@@ -151,15 +239,30 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
       opened_at TEXT NOT NULL,
       resolved_at TEXT,
       summary TEXT,
-      open_action_items TEXT NOT NULL DEFAULT '[]'
+      open_action_items TEXT NOT NULL DEFAULT '[]',
+      embedding TEXT
     )`;
+    // Workspaces created before embeddings existed get the column added.
+    const columns = this.sql<{ name: string }>`SELECT name FROM pragma_table_info('incidents')`;
+    if (!columns.some((column) => column.name === "embedding")) {
+      this.sql`ALTER TABLE incidents ADD COLUMN embedding TEXT`;
+    }
     this.schemaReady = true;
   }
+}
+
+/** What an incident is about, for its vector: title, service and what the postmortem found. */
+function indexText(title: string, service: string | null, summary: string): string {
+  return [title, service ? `Service: ${service}.` : "", summary].filter(Boolean).join("\n");
 }
 
 function keywords(text: string): Set<string> {
   const words = text.toLowerCase().match(/[a-z0-9][a-z0-9-]{2,}/g) ?? [];
   return new Set(words.filter((word) => !STOPWORDS.has(word)));
+}
+
+function round(value: number): number {
+  return Math.round(value * 1000) / 1000;
 }
 
 function parseList(json: string): string[] {
