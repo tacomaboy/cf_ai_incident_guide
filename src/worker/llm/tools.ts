@@ -1,0 +1,239 @@
+import { tool } from "ai";
+import { z } from "zod";
+import {
+  ROLES,
+  SEVERITIES,
+  type Incident,
+  type Source,
+  type TimelineEntry,
+  type TimelineKind,
+} from "../../shared/incident";
+
+/**
+ * The record tools the model may call. Each one is validated in code before it touches the
+ * record (see "How the LLM updates the record" in docs/DESIGN.md), and a rejected call returns
+ * the reason so the model can correct itself.
+ *
+ * Still to come: query_metrics (#19), find_recent_changes and mark_suspect (#17).
+ */
+
+/** What the tools need from the agent. */
+export interface RecordAccess {
+  read(): Incident;
+  write(next: Incident): void;
+}
+
+/** Where the instruction came from, for the timeline. */
+export type ToolContext = { source: Source; author?: string; now?: () => Date };
+
+type ToolResult = { ok: true; message: string } | { ok: false; error: string };
+
+const MAX_TEXT = 500;
+const MAX_NAME = 80;
+const FUTURE_SLACK_MS = 5 * 60_000;
+const MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+
+const timeInput = z
+  .string()
+  .nullish()
+  .describe(
+    "When it happened, as ISO 8601 with the user's UTC offset, e.g. 2026-12-01T14:05:00-08:00. Leave out for now.",
+  );
+
+export function recordTools(record: RecordAccess, context: ToolContext) {
+  const now = () => (context.now ? context.now() : new Date());
+
+  const update = (change: (current: Incident) => Incident): void => {
+    record.write(change(record.read()));
+  };
+
+  const timelineEntry = (kind: TimelineKind, text: string, at: string): TimelineEntry => ({
+    at,
+    kind,
+    text,
+    source: context.source,
+    ...(context.author ? { author: context.author } : {}),
+  });
+
+  const appendTimeline = (incident: Incident, entry: TimelineEntry): Incident => ({
+    ...incident,
+    timeline: [...incident.timeline, entry].sort((a, b) => a.at.localeCompare(b.at)),
+  });
+
+  return {
+    add_timeline_event: tool({
+      description:
+        "Add an event to the incident timeline: what was detected, found, done, or communicated, and when.",
+      inputSchema: z.object({
+        text: z.string().describe("One short sentence."),
+        kind: z.enum(["detection", "finding", "action", "comms"]),
+        at: timeInput,
+      }),
+      execute: async ({ text, kind, at }): Promise<ToolResult> => {
+        const clean = cleanText(text, MAX_TEXT, "text");
+        if (!clean.ok) return clean;
+        const time = parseTime(at, now());
+        if (!time.ok) return time;
+        update((incident) => {
+          const next = appendTimeline(incident, timelineEntry(kind, clean.value, time.value));
+          if (kind !== "detection") return next;
+          // The incident started no later than its first detection.
+          return {
+            ...next,
+            detectedAt: earliest(incident.detectedAt, time.value),
+            startedAt: earliest(incident.startedAt, time.value),
+          };
+        });
+        return { ok: true, message: `Added a ${kind} event at ${time.value}.` };
+      },
+    }),
+
+    set_severity: tool({
+      description:
+        "Set the incident severity. SEV1: critical, most customers affected or data at risk. SEV2: major, a key feature broken for many customers. SEV3: minor, limited impact or a workaround exists.",
+      inputSchema: z.object({ severity: z.enum(SEVERITIES) }),
+      execute: async ({ severity }): Promise<ToolResult> => {
+        const current = record.read();
+        if (current.severity === severity) return { ok: true, message: `Severity was already ${severity}.` };
+        const text = current.severity
+          ? `Severity changed from ${current.severity} to ${severity}.`
+          : `Severity set to ${severity}.`;
+        update((incident) =>
+          appendTimeline({ ...incident, severity }, timelineEntry("status", text, now().toISOString())),
+        );
+        return { ok: true, message: text };
+      },
+    }),
+
+    set_status: tool({
+      description:
+        "Move the incident to investigating (cause unknown), identified (cause known, fix in progress) or monitoring (fix applied, watching). Use resolve_incident to resolve it.",
+      inputSchema: z.object({ status: z.enum(["investigating", "identified", "monitoring"]) }),
+      execute: async ({ status }): Promise<ToolResult> => {
+        const current = record.read();
+        if (current.status === "resolved") {
+          return { ok: false, error: "The incident is already resolved; its status can't change." };
+        }
+        if (current.status === status) return { ok: true, message: `Status was already ${status}.` };
+        const text = `Status changed from ${current.status} to ${status}.`;
+        update((incident) =>
+          appendTimeline({ ...incident, status }, timelineEntry("status", text, now().toISOString())),
+        );
+        return { ok: true, message: text };
+      },
+    }),
+
+    set_service: tool({
+      description: "Record which service is affected, by its short name, e.g. checkout.",
+      inputSchema: z.object({ service: z.string() }),
+      execute: async ({ service }): Promise<ToolResult> => {
+        const name = service.trim().toLowerCase().replace(/[\s_]+/g, "-");
+        if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
+          return { ok: false, error: "service must be a short name of letters, digits and dashes, e.g. checkout." };
+        }
+        update((incident) => ({ ...incident, service: name }));
+        return { ok: true, message: `Service set to ${name}.` };
+      },
+    }),
+
+    assign_role: tool({
+      description:
+        "Record who holds an incident role: commander (runs the incident), comms (status updates to stakeholders) or ops (hands-on fixes).",
+      inputSchema: z.object({
+        role: z.enum(ROLES),
+        person: z.string().describe("The person's name or handle."),
+      }),
+      execute: async ({ role, person }): Promise<ToolResult> => {
+        const clean = cleanText(person, MAX_NAME, "person");
+        if (!clean.ok) return clean;
+        update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));
+        return { ok: true, message: `${clean.value} is ${role}.` };
+      },
+    }),
+
+    set_impact: tool({
+      description: "Describe the customer impact in words: who is affected, what fails, how much.",
+      inputSchema: z.object({ impact: z.string() }),
+      execute: async ({ impact }): Promise<ToolResult> => {
+        const clean = cleanText(impact, MAX_TEXT, "impact");
+        if (!clean.ok) return clean;
+        update((incident) => ({ ...incident, impact: clean.value }));
+        return { ok: true, message: "Impact recorded." };
+      },
+    }),
+
+    add_action_item: tool({
+      description: "Add a follow-up task, with an owner when one was named.",
+      inputSchema: z.object({
+        text: z.string().describe("The task, as an imperative sentence."),
+        owner: z.string().nullish().describe("Who will do it, if named."),
+      }),
+      execute: async ({ text, owner }): Promise<ToolResult> => {
+        const clean = cleanText(text, MAX_TEXT, "text");
+        if (!clean.ok) return clean;
+        const cleanOwner = owner?.trim() ? cleanText(owner, MAX_NAME, "owner") : null;
+        if (cleanOwner && !cleanOwner.ok) return cleanOwner;
+        const id = crypto.randomUUID().slice(0, 8);
+        update((incident) => ({
+          ...incident,
+          actionItems: [
+            ...incident.actionItems,
+            { id, text: clean.value, done: false, ...(cleanOwner ? { owner: cleanOwner.value } : {}) },
+          ],
+        }));
+        return { ok: true, message: `Action item ${id} added.` };
+      },
+    }),
+
+    resolve_incident: tool({
+      description:
+        "Resolve the incident once the user says it is resolved or the fix is confirmed. Only when the user asks or clearly confirms.",
+      inputSchema: z.object({ at: timeInput }),
+      execute: async ({ at }): Promise<ToolResult> => {
+        const current = record.read();
+        if (current.status === "resolved") return { ok: true, message: "The incident was already resolved." };
+        const time = parseTime(at, now());
+        if (!time.ok) return time;
+        update((incident) =>
+          appendTimeline(
+            { ...incident, status: "resolved", resolvedAt: time.value },
+            timelineEntry("status", "Incident resolved.", time.value),
+          ),
+        );
+        return { ok: true, message: `Resolved at ${time.value}.` };
+      },
+    }),
+  };
+}
+
+function earliest(current: string | undefined, candidate: string): string {
+  return current && current < candidate ? current : candidate;
+}
+
+function cleanText(
+  value: string,
+  max: number,
+  field: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return { ok: false, error: `${field} is empty.` };
+  if (text.length > max) return { ok: false, error: `${field} is longer than ${max} characters; shorten it.` };
+  return { ok: true, value: text };
+}
+
+/** Accepts an ISO 8601 time with an explicit offset; defaults to now. Rejects far-off times. */
+export function parseTime(
+  value: string | null | undefined,
+  now: Date,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (!value?.trim()) return { ok: true, value: now.toISOString() };
+  const text = value.trim();
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    return { ok: false, error: `"${text}" has no UTC offset; write it like 2026-12-01T14:05:00-08:00.` };
+  }
+  const ms = Date.parse(text);
+  if (Number.isNaN(ms)) return { ok: false, error: `"${text}" is not a valid ISO 8601 time.` };
+  if (ms > now.getTime() + FUTURE_SLACK_MS) return { ok: false, error: `"${text}" is in the future.` };
+  if (ms < now.getTime() - MAX_AGE_MS) return { ok: false, error: `"${text}" is more than 30 days ago.` };
+  return { ok: true, value: new Date(ms).toISOString() };
+}

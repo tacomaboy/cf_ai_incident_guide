@@ -29,3 +29,74 @@ main {
 .status-unreachable {
   color: #dc2626;
 }
+
+.incident {
+  display: grid;
+  /* minmax(0, …) lets the columns shrink below their content's width on a phone. */
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1.5rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem;
+}
+
+.incident-header {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+}
+
+@media (max-width: 800px) {
+  .incident {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.messages {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.msg-text {
+  white-space: pre-wrap;
+}
+
+.tool-chip {
+  display: inline-block;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-family: monospace;
+  font-size: 0.75rem;
+  padding: 0.125rem 0.375rem;
+  margin: 0 0.125rem;
+}
+
+.chat-error {
+  border: 1px solid rgba(220, 38, 38, 0.4);
+  background-color: rgba(220, 38, 38, 0.1);
+  border-radius: 6px;
+  padding: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.chat-error button {
+  margin-left: 0.5rem;
+}
+
+.chat textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.5rem;
+}
+
+.chat-controls {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.kind {
+  font-size: 0.75rem;
+  color: #6b7280;
+  margin: 0 0.25rem;
+}

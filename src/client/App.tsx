@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IncidentPage } from "./IncidentPage";
 
 type Health = "checking" | "ok" | "unreachable";
 
@@ -8,7 +9,7 @@ const healthClassMap: Record<Health, string> = {
   unreachable: "status status-unreachable",
 };
 
-export function App() {
+function HomePage() {
   const [health, setHealth] = useState<Health>("checking");
 
   useEffect(() => {
@@ -44,17 +45,22 @@ export function App() {
         {health === "ok" && "Worker: ok"}
         {health === "unreachable" && "Worker: unreachable"}
       </p>
-      <p>
-        The chat and live incident panel arrive with issue{" "}
-        <a
-          href="https://github.com/tacomaboy/cf_ai_incident_guide/issues/5"
-          target="_blank"
-          rel="noreferrer"
-        >
-          #5
-        </a>
-        .
-      </p>
+      <button
+        type="button"
+        onClick={() => window.location.assign("/incidents/" + crypto.randomUUID().slice(0, 8))}
+      >
+        Open a test incident
+      </button>
     </main>
   );
+}
+
+export function App() {
+  const match = /^\/incidents\/([A-Za-z0-9_-]{1,64})$/.exec(window.location.pathname);
+
+  if (match) {
+    return <IncidentPage id={match[1]} />;
+  }
+
+  return <HomePage />;
 }
