@@ -1,17 +1,19 @@
-# cf_ai_agents
+# Incident Copilot
 
-> Working name. An AI-powered application on Cloudflare, built for Cloudflare's AI application assignment.
+> An AI teammate for whoever is running an outage, built on Cloudflare Workers AI, Agents and Workflows for Cloudflare's AI application assignment.
 
-**Status:** planning. The app concept is not chosen yet; all work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_agents/issues).
+During an incident, you talk to the copilot the way you would in an incident channel. It keeps a structured, live record (severity, status, roles, impact, timeline, action items), asks what an experienced incident commander would ask, and reminds you when a status update is due. When you resolve the incident, a durable Workflow drafts a blameless postmortem from the record. It also remembers past incidents, so it can tell you when this one looks familiar.
 
-## What the assignment asks for, and the plan for each part
+**Status:** designed, not built yet. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_agents/issues).
 
-| Component | Planned Cloudflare piece | Status |
+## How it meets the assignment
+
+| Component | How Incident Copilot covers it | Status |
 |---|---|---|
-| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) | Not started ([#3](https://github.com/tacomaboy/cf_ai_agents/issues/3)) |
-| Workflow / coordination | An Agents SDK agent (a Durable Object), plus Workflows for long multi-step jobs | Not started ([#4](https://github.com/tacomaboy/cf_ai_agents/issues/4)) |
-| User input (chat or voice) | Chat UI served from the Worker as static assets, streaming over WebSocket | Not started ([#5](https://github.com/tacomaboy/cf_ai_agents/issues/5)) |
-| Memory or state | The agent's built-in SQLite storage, per user and conversation | Not started ([#6](https://github.com/tacomaboy/cf_ai_agents/issues/6)) |
+| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, tool calls that update the incident record, postmortem writing | Not started ([#3](https://github.com/tacomaboy/cf_ai_agents/issues/3)) |
+| Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with scheduled reminders, and a `PostmortemWorkflow` (Workflows) for the multi-step postmortem | Not started ([#4](https://github.com/tacomaboy/cf_ai_agents/issues/4)) |
+| User input (chat or voice) | Chat beside a live incident panel, served by the Worker and connected over WebSocket | Not started ([#5](https://github.com/tacomaboy/cf_ai_agents/issues/5)) |
+| Memory or state | Incident record and chat per incident in the agent's SQLite storage; a `TeamAgent` per workspace remembers past incidents and their learnings | Not started ([#6](https://github.com/tacomaboy/cf_ai_agents/issues/6)) |
 
 ## Running it
 
