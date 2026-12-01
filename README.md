@@ -8,10 +8,10 @@
 
 | Component | Planned Cloudflare piece | Status |
 |---|---|---|
-| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) | Not started |
-| Workflow / coordination | An Agents SDK agent (a Durable Object), plus Workflows for long multi-step jobs | Not started |
-| User input (chat or voice) | Chat UI served from the Worker as static assets, streaming over WebSocket | Not started |
-| Memory or state | The agent's built-in SQLite storage, per user and conversation | Not started |
+| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) | Not started ([#3](https://github.com/tacomaboy/cf_ai_agents/issues/3)) |
+| Workflow / coordination | An Agents SDK agent (a Durable Object), plus Workflows for long multi-step jobs | Not started ([#4](https://github.com/tacomaboy/cf_ai_agents/issues/4)) |
+| User input (chat or voice) | Chat UI served from the Worker as static assets, streaming over WebSocket | Not started ([#5](https://github.com/tacomaboy/cf_ai_agents/issues/5)) |
+| Memory or state | The agent's built-in SQLite storage, per user and conversation | Not started ([#6](https://github.com/tacomaboy/cf_ai_agents/issues/6)) |
 
 ## Running it
 
