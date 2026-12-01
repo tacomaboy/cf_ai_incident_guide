@@ -58,3 +58,9 @@ Missing in the design doc:
 * The agent should be able to check a github repository for recent changes, and to aid in root cause analysis.  
 * The agent should update Slack, web interface, and Jira tickets as the incident progresses.
 ```
+
+### 2026-12-01 17:48 UTC (approx.) · session `a6d67039`
+
+```text
+Rename it
+```
