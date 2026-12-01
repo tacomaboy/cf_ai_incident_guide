@@ -45,3 +45,16 @@ Also, record my prompts for easy submission.
 ```text
 Incident copilot
 ```
+
+### 2026-12-01 17:31 UTC (approx.) · session `a6d67039`
+
+```text
+Copilot is a Microsoft branded term - lets use "Incident Guide".  
+
+Missing in the design doc: 
+
+* Multiple channels - Slack, Web chat interface, JIRA, GitHub, extensibility for other new channels in the future (email, for example, but this is not needed now for the demo). MCP interfaces exist for most of these and it is safe to assume Incident Guide can be configured to connect to each.  Also create a Github issue to configure Slack and Jira instances for demo pruposes.
+* When a new Incident is opened, a new Jira ticket is created, along with a Slack channel dedicated to resolving the incident.  The agent should be aware of conversations occurring in the slack channel and update web interfaces accordingly.  
+* The agent should be able to check a github repository for recent changes, and to aid in root cause analysis.  
+* The agent should update Slack, web interface, and Jira tickets as the incident progresses.
+```
