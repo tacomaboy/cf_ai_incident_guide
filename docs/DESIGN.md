@@ -249,7 +249,15 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
 - **Rejections go back to the model.** A tool that fails validation returns `{ ok: false, error }` instead of throwing, so the model reads the reason and can correct its call.
 - **Times carry the user's offset.** The browser sends its IANA time zone with each chat request. The system prompt gives the current local time and UTC offset, and asks for tool times like `2026-12-01T14:05:00-08:00`. Code rejects a time without an offset, a time in the future, or one more than 30 days old. A detection event moves the incident's start back when it is earlier.
-- **The record is in the prompt.** Each turn's system prompt holds the current record (the last 20 timeline entries), so the model doesn't ask for what is already known.
+- **The record is in the prompt.** Each step's system prompt holds the current record (the last 20 timeline entries) and similar past incidents, rebuilt before every step, so the model sees its own changes and doesn't ask for what is already known.
+
+**Guardrails added after testing (#5, #6).** Llama 3.3 kept the rules in the prompt only some of the time, so the consequential ones moved into code:
+
+- **Resolving only when asked.** It resolved incidents after hearing a fix worked, then asked "Should the incident be resolved?" in the same reply. Resolving starts the postmortem, so `resolve_incident` now only works when the person's latest message asks to resolve or close, or says yes to the Guide's question about resolving (`userAskedToResolve`). Otherwise the call is rejected with a note to set monitoring and ask.
+- **No summaries of what it recorded.** It described a finding it never recorded. The feed already shows every change a tool made, as chips under the reply, so the model no longer summarizes its changes. Its reply is for judgement: what matters next, a risk, a past incident, or the missing question.
+- **No owners on suggested work.** In the postmortem, it gave suggested action items to people in the record who never agreed to them. Suggested items no longer get an owner; people assign work through the chat.
+- **Retrying transient failures.** About one call in fifteen failed locally inside the Agents SDK's model wrapper ("Cannot read properties of undefined (reading 'get')") before producing anything, so a middleware retries such failures twice (`src/worker/llm/model.ts`).
+- **Keeping what a failed turn did.** A turn that fails part-way still saves its finished tool calls to the conversation, so the next turn doesn't make them again.
 
 **Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
 
@@ -282,6 +290,47 @@ When severity is set to SEV1 or SEV2, the agent schedules recurring "status upda
 
 **How they're scheduled.** Each reminder is a one-off `this.schedule` call that books the next one when it fires, rather than a fixed interval, because the due time moves. A status update posted (a `comms` timeline entry) or a severity change books a new due time. The superseded reminder still fires but sees that the record's `nextUpdateDue` no longer matches it, and does nothing. The latest reminder sits in the record until someone acts on it: a `comms` entry clears a status-update reminder, and naming a commander clears the commander nudge. Demo mode (`DEMO_MODE` in `wrangler.jsonc`) shortens both to one minute.
 
+## Memory (#6)
+
+There are two horizons.
+
+**Within an incident**, everything lives in its `IncidentAgent`'s Durable Object storage, so it survives reloads, restarts and redeploys:
+
+- the record, in the agent's state;
+- the conversation and notices, in the SQLite activity feed;
+- reminders, in the agent's scheduler.
+
+Tested locally by stopping and restarting the dev server: all 27 feed items and the record came back. The model sees the last 40 messages plus the whole record, so facts from early in a long incident aren't lost when old messages drop out of its window.
+
+**Across incidents**, the `TeamAgent` is the workspace's memory.
+
+- **What's kept.** When a postmortem is published, the `TeamAgent` stores the incident's title, service, severity, summary (the postmortem's Summary section) and open action items. It also stores an embedding of the title, service and summary (Workers AI, `@cf/baai/bge-base-en-v1.5`, CLS pooling), and gives an embedding to older entries that lack one the next time it searches.
+- **When it's searched.** A new incident is checked against past ones twice. The opening Workflow's `similar` step uses the first message. The agent searches again when the service or the impact changes, because the first message may not say enough.
+- **How matches are scored.** A past incident's score is its cosine similarity, plus 0.02 per shared keyword (up to five) and 0.06 for the same service. It counts as similar at 0.70 or more.
+- **Why vectors are compared in code.** A workspace holds hundreds of incidents at most, so a vector index (Vectorize) would add a resource to create and keep in step for no gain. If workspaces grew to many thousands of incidents, the vectors would move to Vectorize with the incident id as the key.
+- **What the Guide does with them.** Matches go into the record's `similarIncidents`, into a feed notice, and into the chat's system prompt with their summary and open action items. The model is told to raise the most relevant one once, with its cause and any open action item that bears on it, and to ask whether the same cause could be at work, never to record it as the cause. The system prompt is rebuilt before every step (`prepareStep`), so matches found while the model is working reach it in the same turn.
+
+**Calibration (2026-12-01)**, against a workspace holding a resolved checkout 5xx outage and a resolved login 502 outage:
+
+| Description | Best match | Score |
+|---|---|---|
+| "Checkout API returning 500s" | checkout outage | 0.80 |
+| "People can't sign in, the auth service is throwing errors" | login outage | 0.76 |
+| "Customers can't complete purchases, the cart page shows errors" | (no clear winner) | 0.61 / 0.62 |
+| "Search results are slow for EU users" | none | 0.56 |
+| "Email notifications are delayed by an hour" | none | 0.48 |
+
+Related descriptions scored 0.76 to 0.80 and unrelated ones 0.48 to 0.62, so the threshold is 0.70. The purchases case is a known miss: bge-base doesn't tie "purchases" and "cart" to "checkout" strongly enough. In practice the service often catches it (the model records `checkout` as the service), and a larger embedding model is the next step if misses matter. Adding bge's retrieval prefix to the query lowered every score by about the same amount and didn't help.
+
+**End to end.** In one session, Priya opened a checkout outage, found the cause (a deploy broke the payment provider timeout config), gave Sam a follow-up, and resolved it. In a second session, Ana opened a new incident in the same workspace in different words: "Customers say they can't pay at checkout: the order page fails with a server error". The Guide's first reply: "This incident resembles INC-1, where the Checkout API returned 500 errors due to a deploy issue. An open action item from INC-1 is to add a config validation check to the checkout deploy pipeline. Could the same cause be at work here?"
+
+**Clearing data.** There's no sign-in, so the browser's workspace id is the credential.
+
+- `DELETE /api/incidents/:id` needs the id of the workspace that opened the incident, in `X-Workspace`.
+- `DELETE /api/workspaces/:id` needs `X-Workspace` to be that workspace, and deletes every incident in its index too.
+
+The Worker does the deleting, because `Agent.destroy()` drops the agent's tables, clears its alarm and ends its isolate, so the agent can't answer the request that asked for it. Before destroying, the agent terminates running Workflow runs, cancels its reminders, and sends a `deleted` event so open pages stop and say so. The UI has **Delete incident** under the record and **Delete workspace** on the workspace page, both behind a confirmation. Tested: the wrong workspace gets 403, and the right one deletes the record, the feed and the index entry. Deleting a workspace emptied its index and wiped its incidents, and left other workspaces alone.
+
 ## Requirements coverage
 
 | Assignment asks for | Covered by |
@@ -289,7 +338,7 @@ When severity is set to SEV1 or SEV2, the agent schedules recurring "status upda
 | LLM | Llama 3.3 on Workers AI: chat, record updates from conversation, suspected-change reasons, postmortem steps |
 | Workflow / coordination | `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows), agents as Durable Objects, the channel outbox, scheduled reminders |
 | User input via chat | Web chat (HTTP in, SSE streaming out), and the incident's Slack channel |
-| Memory or state | Per incident: record, activity feed, outbox. Per workspace: routing table, past incidents and learnings |
+| Memory or state | Per incident: record, activity feed, outbox. Per workspace: routing table, past incidents and what they taught, found by meaning (see "Memory") |
 
 ## Demo environment
 
@@ -319,6 +368,6 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.
 - The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic.
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
-- Similar-incident lookup: keyword match over the index for the MVP; Vectorize embeddings if it misses obvious matches.
+- ~~Similar-incident lookup: keyword match or Vectorize?~~ Embeddings compared in code, with keywords and the service as tie-breakers (see "Memory"). Still open: whether a larger embedding model is worth it for paraphrased symptoms.
 - SSE from an agent: long-lived streams from the agent's request handler work locally, with keepalive comments, replay after a disconnect, and replies that survive the browser going away (#5). Still to measure on the deployed app: the duration cost of an open incident page.
 - Current Agents SDK APIs: settled for HTTP (`onRequest`), routing (`routeAgentRequest`) and Workflows (`AgentWorkflow`, `runWorkflow`) while scaffolding (see "Built on the `Agent` class" above). Still to check: MCP client connections, and SSE helpers such as the experimental resumable streams in `agents/streams`.

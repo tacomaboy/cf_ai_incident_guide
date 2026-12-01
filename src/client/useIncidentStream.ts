@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ActivityEvent, ActivityItem, Incident, RecordEvent } from "../shared/incident";
 import { agentPath } from "./api";
 
-export type StreamState = "connecting" | "live" | "reconnecting" | "paused";
+export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "deleted";
 
 /**
  * The incident's live record and activity feed, from one EventSource on the agent's /events.
@@ -18,6 +18,7 @@ export function useIncidentStream(id: string) {
 
   useEffect(() => {
     let source: EventSource | null = null;
+    let deleted = false;
     let lastSeq = 0;
     const seen = new Set<number>();
     // Items arriving together (a replay on connect) are applied in one render.
@@ -36,7 +37,7 @@ export function useIncidentStream(id: string) {
     };
 
     const open = () => {
-      if (source) return;
+      if (source || deleted) return;
       const url = `${agentPath(id)}/events${lastSeq > 0 ? `?after=${lastSeq}` : ""}`;
       const next = new EventSource(url);
       next.addEventListener("open", () => setState("live"));
@@ -53,6 +54,12 @@ export function useIncidentStream(id: string) {
         pending.push(item);
         if (!frame) frame = requestAnimationFrame(flush);
       });
+      // The incident was deleted, here or in another browser: stop, and don't reconnect.
+      next.addEventListener("deleted", () => {
+        deleted = true;
+        close();
+        setState("deleted");
+      });
       source = next;
     };
 
@@ -62,6 +69,7 @@ export function useIncidentStream(id: string) {
     };
 
     const onVisibilityChange = () => {
+      if (deleted) return;
       if (document.visibilityState === "hidden") {
         close();
         setState("paused");

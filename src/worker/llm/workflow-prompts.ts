@@ -64,26 +64,25 @@ export async function proposeActions(env: Env, incident: Incident, analysis: str
   const existing = incident.actionItems;
   const { text } = await generateText({
     model: chatModel(env),
-    instructions: `You turn a postmortem into follow-up work. Reply with at most ${MAX_NEW_ACTIONS} NEW action items that follow directly from what the postmortem found and would prevent a repeat or speed up detection and recovery. Skip generic advice. One per line, each starting with "- ", as a short imperative sentence. Add an owner in square brackets only if the postmortem itself names that person for that work, e.g. "- Add a canary stage to checkout deploys [Sam]"; never invent a name. Don't repeat the existing items. If nothing new is worth doing, reply with "- none".`,
+    instructions: `You turn a postmortem into follow-up work. Reply with at most ${MAX_NEW_ACTIONS} NEW action items that follow directly from what the postmortem found and would prevent a repeat or speed up detection and recovery. Skip generic advice. One per line, each starting with "- ", as a short imperative sentence. Don't name owners: people assign the work. Don't repeat the existing items. If nothing new is worth doing, reply with "- none".`,
     prompt: `Existing action items:\n${existing.map((item) => `- ${item.text}`).join("\n") || "(none)"}\n\nPostmortem analysis:\n${analysis}`,
     temperature: 0.2,
     maxOutputTokens: 500,
   });
 
   const seen = new Set(existing.map((item) => normalize(item.text)));
-  // An owner must be someone the record names; the model is not allowed to make one up.
-  const people = knownPeople(incident);
   const added: ActionItem[] = [];
   for (const line of text.split("\n")) {
-    const match = /^\s*(?:[-*•]|\d+[.)])\s+(.+?)\s*(?:\[([^\]]{1,80})\])?\s*$/.exec(line);
+    // Any "[owner]" the model adds is dropped: a person assigns work, through the chat, never
+    // the model. Testing showed it giving work to people who appear in the record but never
+    // agreed to it.
+    const match = /^\s*(?:[-*•]|\d+[.)])\s+(.+?)\s*(?:\[[^\]]{1,80}\])?\s*$/.exec(line);
     if (!match?.[1]) continue;
     const itemText = shorten(match[1].replace(/\*\*/g, "").trim(), 300);
     const key = normalize(itemText);
     if (!key || key === "none" || seen.has(key)) continue;
     seen.add(key);
-    const owner = match[2]?.trim();
-    const known = owner && people.has(owner.toLowerCase()) ? owner : undefined;
-    added.push({ id: crypto.randomUUID().slice(0, 8), text: itemText, done: false, ...(known ? { owner: known } : {}) });
+    added.push({ id: crypto.randomUUID().slice(0, 8), text: itemText, done: false });
     if (added.length >= MAX_NEW_ACTIONS) break;
   }
   return [...existing, ...added];
@@ -101,17 +100,6 @@ function promptRecord(incident: Incident, times: object) {
     suspectedChanges: incident.suspectedChanges.map(({ title, kind, status, reason }) => ({ title, kind, status, reason })),
     actionItems: incident.actionItems.map(({ text, owner, done }) => ({ text, owner, done })),
   };
-}
-
-/** Everyone the record names: role holders, action item owners, timeline authors, and capitalized names in timeline text. */
-function knownPeople(incident: Incident): Set<string> {
-  const names = [
-    ...Object.values(incident.roles),
-    ...incident.actionItems.map((item) => item.owner),
-    ...incident.timeline.map((entry) => entry.author),
-    ...incident.timeline.flatMap((entry) => entry.text.match(/\b[A-Z][a-z]+\b/g) ?? []),
-  ];
-  return new Set(names.filter((name): name is string => Boolean(name)).map((name) => name.toLowerCase()));
 }
 
 function normalize(text: string): string {

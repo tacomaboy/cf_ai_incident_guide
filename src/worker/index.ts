@@ -1,4 +1,5 @@
 import { routeAgentRequest } from "agents";
+import { handleDeletion } from "./deletion";
 import { handleJiraWebhook, handleSlackWebhook } from "./webhooks";
 
 export { IncidentAgent } from "./agents/incident-agent";
@@ -15,6 +16,10 @@ export default {
     }
     if (pathname === "/webhooks/slack") return handleSlackWebhook(request);
     if (pathname === "/webhooks/jira") return handleJiraWebhook(request);
+
+    // DELETE /api/incidents/:id and /api/workspaces/:id
+    const deletion = await handleDeletion(request, env, pathname);
+    if (deletion) return deletion;
 
     // /agents/incident-agent/:id and /agents/team-agent/:id
     return (await routeAgentRequest(request, env)) ?? new Response("Not found", { status: 404 });

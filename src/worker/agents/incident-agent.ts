@@ -1,10 +1,11 @@
-import { Agent } from "agents";
+import { Agent, getAgentByName } from "agents";
 import {
   convertToModelMessages,
   createUIMessageStreamResponse,
   InvalidToolInputError,
   isStepCount,
   isTextUIPart,
+  isToolUIPart,
   NoSuchToolError,
   safeValidateUIMessages,
   streamText,
@@ -28,7 +29,7 @@ import { ActivityLog, type NewActivity } from "../activity";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
-import { recordTools, type RecordAccess } from "../llm/tools";
+import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
 /** One chat request: the new message and a few settings. */
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
@@ -165,15 +166,27 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const history = this.activity.messages(MAX_HISTORY - 1);
     this.addActivity({ at: new Date().toISOString(), type: "message", source: "web", ...(name ? { author: name } : {}), message });
     const conversation = [...history, message];
+    const lastReply = [...history].reverse().find((past) => past.role === "assistant");
+    const lastReplyText = lastReply?.parts.filter(isTextUIPart).map((part) => part.text).join(" ") ?? "";
 
     const result = streamText({
       model: chatModel(this.env),
       instructions: chatInstructions(this.state, new Date(), zone),
       messages: await convertToModelMessages(conversation.map(withAuthorPrefix)),
-      tools: recordTools(this.record, { source: "web", ...(name ? { author: name } : {}) }),
+      tools: recordTools(this.record, {
+        source: "web",
+        ...(name ? { author: name } : {}),
+        mayResolve: userAskedToResolve(typed, lastReplyText),
+      }),
       stopWhen: isStepCount(MAX_STEPS),
-      // However many tools it calls, the turn ends in words.
-      prepareStep: ({ stepNumber }) => (stepNumber >= MAX_STEPS - 1 ? { toolChoice: "none" } : undefined),
+      prepareStep: ({ stepNumber }) => ({
+        // The record as it is now, before every step: the model sees its own tool calls take
+        // effect, and similar past incidents found while it works (by the opening Workflow, or a
+        // search set off when the service became known).
+        instructions: chatInstructions(this.state, new Date(), zone),
+        // However many tools it calls, the turn ends in words.
+        ...(stepNumber >= MAX_STEPS - 1 ? { toolChoice: "none" as const } : {}),
+      }),
       temperature: 0.2,
       maxOutputTokens: 1024,
       timeout: { totalMs: 90_000 },
@@ -188,17 +201,26 @@ export class IncidentAgent extends Agent<Env, Incident> {
       generateMessageId: () => crypto.randomUUID(),
       onError: (error) => {
         const text = describeChatError(error);
-        if (!isToolInputError(error)) failure = text;
+        // The first failure is the cause; later ones are its echoes.
+        if (!isToolInputError(error)) failure ??= text;
         return text;
       },
       onEnd: ({ responseMessage }) => {
-        const said = responseMessage.parts.some((part) => isTextUIPart(part) && part.text.trim());
-        if (said) {
-          const reply: ChatMessage = { ...responseMessage, metadata: { source: "guide" } };
+        // Keep what the turn did, even if it failed part-way: finished tool calls changed the
+        // record, and the next turn's history must show them or the model will make them again.
+        const parts = responseMessage.parts.filter((part) =>
+          isTextUIPart(part)
+            ? part.text.trim() !== ""
+            : isToolUIPart(part)
+              ? part.state === "output-available" || part.state === "output-error"
+              : part.type === "step-start",
+        );
+        const said = parts.some(isTextUIPart);
+        if (said || parts.some(isToolUIPart)) {
+          const reply: ChatMessage = { ...responseMessage, parts, metadata: { source: "guide" } };
           this.addActivity({ at: new Date().toISOString(), type: "message", source: "guide", message: reply });
-        } else {
-          this.notice(failure ?? "The Guide didn't reply. Send your message again.", "warning");
         }
+        if (!said) this.notice(failure ?? "The Guide didn't reply. Send your message again.", "warning");
       },
     });
 
@@ -298,6 +320,28 @@ export class IncidentAgent extends Agent<Env, Incident> {
     this.setState({ ...this.state, [key]: { ...this.state[key], ...job } });
   }
 
+  // ---- Deletion (RPC from the Worker) ----
+
+  /**
+   * Stops everything this incident has running, so that destroy() can wipe it: Workflow runs,
+   * reminders, and open browser streams, which are told the incident is gone. Returns the
+   * workspace, or null if `workspace` doesn't match it: only the browser workspace that opened an
+   * incident can delete it.
+   */
+  async prepareForDeletion(workspace: string | null): Promise<{ allowed: boolean; workspace?: string }> {
+    const owner = this.state.workspace;
+    if (owner && workspace !== owner) return { allowed: false };
+    for (const key of Object.values(JOBS)) {
+      const job = this.state[key];
+      if (job.status === "running" && job.workflowId) {
+        await this.terminateWorkflow(job.workflowId).catch((error) => console.warn("terminating a run failed", error));
+      }
+    }
+    await this.cancelReminders();
+    this.events.send({ event: "deleted", data: { id: this.name } });
+    return { allowed: true, ...(owner ? { workspace: owner } : {}) };
+  }
+
   // ---- Called by the Workflows (RPC) ----
 
   /** The record as it is now. */
@@ -312,10 +356,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   similarIncidentsFound(similar: SimilarIncident[]): void {
-    const first = this.state.similarIncidents.length === 0;
-    this.setState({ ...this.state, similarIncidents: similar.slice(0, 5) });
-    if (!first || similar.length === 0) return;
-    const lines = similar.slice(0, 3).map((match) => {
+    const known = new Set(this.state.similarIncidents.map((past) => past.id));
+    // Keep earlier matches and add new ones: a later search with more detail shouldn't drop them.
+    const merged = [...this.state.similarIncidents, ...similar.filter((past) => !known.has(past.id))].slice(0, 5);
+    this.setState({ ...this.state, similarIncidents: merged });
+    const added = similar.filter((past) => !known.has(past.id));
+    if (added.length === 0) return;
+    const lines = added.slice(0, 3).map((match) => {
       const open = match.openActionItems.length;
       return `- **INC-${match.number}** ${match.title}${open ? ` (${open} open action item${open === 1 ? "" : "s"})` : ""}`;
     });
@@ -396,6 +443,31 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
     this.setState(updated);
     if (schedule) await this.schedule(new Date(schedule), "statusUpdateDue", { due: schedule });
+
+    // Knowing the service (or a better description of the impact) can turn up past incidents the
+    // first message didn't. Not awaited: the search shouldn't hold up the reply.
+    if (updated.service !== previous.service || updated.impact !== previous.impact) {
+      void this.refreshSimilar().catch((error) => console.warn("similar-incident search failed", error));
+    }
+  }
+
+  /** Asks the workspace for past incidents like this one, now that the record knows more. */
+  private async refreshSimilar(): Promise<void> {
+    const { workspace, number } = this.state;
+    // Until the opening Workflow has registered the incident, its `similar` step covers this.
+    if (!workspace || number === 0) return;
+    const record = this.state;
+    const text = [
+      record.title,
+      record.impact,
+      ...record.timeline.filter((entry) => entry.kind === "detection" || entry.kind === "finding").map((entry) => entry.text),
+    ]
+      .filter(Boolean)
+      .join(". ");
+    const team = await getAgentByName(this.env.TeamAgent, workspace);
+    const found = await team.findSimilar({ id: this.name, text, ...(record.service ? { service: record.service } : {}) });
+    const known = new Set(this.state.similarIncidents.map((past) => past.id));
+    if (found.length > 0 && found.some((past) => !known.has(past.id))) this.similarIncidentsFound(found);
   }
 
   /** Seconds between status updates: 30 minutes for SEV1, 60 for SEV2, 1 in demo mode. */

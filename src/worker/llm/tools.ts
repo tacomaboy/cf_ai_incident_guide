@@ -24,8 +24,12 @@ export interface RecordAccess {
   write(next: Incident): Promise<void>;
 }
 
-/** Where the instruction came from, for the timeline. */
-export type ToolContext = { source: Source; author?: string; now?: () => Date };
+/**
+ * Where the instruction came from, for the timeline, and whether the person's latest message
+ * asked to resolve (see userAskedToResolve): resolving starts the postmortem, so the model may
+ * only do it when asked.
+ */
+export type ToolContext = { source: Source; author?: string; now?: () => Date; mayResolve: boolean };
 
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
@@ -208,6 +212,12 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ at }): Promise<ToolResult> => {
         const current = record.read();
         if (current.status === "resolved") return { ok: true, message: "The incident was already resolved." };
+        if (!context.mayResolve) {
+          return {
+            ok: false,
+            error: "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.",
+          };
+        }
         const time = parseTime(at, now());
         if (!time.ok) return time;
         await update((incident) =>
@@ -220,6 +230,19 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       },
     }),
   };
+}
+
+/**
+ * Whether a person's message asks to resolve the incident: it says resolve or close, or it says
+ * yes to a question from the Guide about resolving. Testing showed Llama 3.3 resolving on its own
+ * after hearing that a fix worked, despite the prompt, so code decides.
+ */
+export function userAskedToResolve(message: string, previousGuideReply: string): boolean {
+  const text = message.toLowerCase();
+  if (/\b(not|isn'?t|aren'?t|un)\s*(yet\s+)?resolv|\bdon'?t\s+(resolve|close)\b|\bnot\s+(yet\s+)?(closed|done)\b/.test(text)) return false;
+  if (/\b(resolve|resolved|close (it|this|the incident|out)|mark (it|this) (as )?(resolved|closed)|all clear)\b/.test(text)) return true;
+  const askedAboutResolving = /\bresolv|\bclose\b/i.test(previousGuideReply);
+  return askedAboutResolving && /^\s*(yes|yep|yeah|yup|y|sure|ok(ay)?|go ahead|do it|please( do)?|confirmed?|correct)\b/.test(text);
 }
 
 function earliest(current: string | undefined, candidate: string): string {
