@@ -24,7 +24,7 @@ It behaves like an experienced incident commander at your shoulder. It asks what
 
 ```mermaid
 flowchart LR
-  WEB["Web app: chat + live incident panel"] -->|WebSocket| W[Worker]
+  WEB["Web app: chat + live incident panel"] -->|HTTP POST + SSE| W[Worker]
   SL[Slack incident channel] -->|Events API webhook| W
   JI[Jira ticket] -->|webhook| W
   W -->|routes by incident| IA["IncidentAgent (Durable Object)<br/>one per incident: record, activity, outbox"]
@@ -40,8 +40,8 @@ flowchart LR
 
 | Piece | Cloudflare product | Responsibility |
 |---|---|---|
-| Worker | Workers + static assets | Serves the web app. Verifies inbound webhooks (Slack signing secret, Jira webhook secret), acknowledges them at once, and routes each to its incident's agent. |
-| `IncidentAgent` | Agents SDK (Durable Object) | One per incident, and the single source of truth for it. Owns the record, the activity feed (web chat, Slack and Jira in one stream), reminders and the outbox that keeps every channel in step. Broadcasts state to every connected browser. |
+| Worker | Workers + static assets | Serves the web app and routes its HTTP and SSE requests to agents. Verifies inbound webhooks (Slack signing secret, Jira webhook secret), acknowledges them at once, and routes each to its incident's agent. |
+| `IncidentAgent` | Agents SDK (Durable Object) | One per incident, and the single source of truth for it. Owns the record, the activity feed (web chat, Slack and Jira in one stream), reminders and the outbox that keeps every channel in step. Streams changes to every open browser over SSE. |
 | `TeamAgent` | Agents SDK (Durable Object) | One per workspace. Routing table (Slack channel id or Jira key to incident), index of past incidents and their learnings, and the workspace's channel configuration. |
 | `IncidentOpenWorkflow` | Workflows | Provisions a new incident across systems: Jira ticket, Slack channel, kickoff message, cross-links, first GitHub scan. |
 | `PostmortemWorkflow` | Workflows | Turns a resolved incident into a postmortem and publishes it to every channel. |
@@ -55,7 +55,7 @@ A **channel** is any place people work on the incident. The `IncidentAgent`'s re
 
 | Channel | When an incident opens | What the Guide hears | What the Guide updates |
 |---|---|---|---|
-| Web app | Incident page with a shareable link | Chat messages, buttons (resolve, confirm a suspect) | Live record and activity feed, through Agents state sync |
+| Web app | Incident page with a shareable link | Chat messages, buttons (resolve, confirm a suspect) | Live record and activity feed, streamed over SSE |
 | Slack | Creates `#inc-<n>-<slug>`, invites the responders, posts and pins a kickoff message with the Jira link | Every message in the channel (Events API); `@Incident Guide` mentions get a reply | Status and severity changes, suspected changes, reminders, the postmortem |
 | Jira | Creates a ticket in the INC project with summary, severity as priority, and the Slack and web links | Status, assignee and priority changes and comments (webhooks) | Status transitions, milestone comments, suspected changes, the postmortem, action items as linked issues |
 | GitHub | First scan of the affected service's repositories | Reads recent merged PRs, commits, releases and deployments | Nothing by default. Optional: a comment on a confirmed-cause PR linking the incident |
@@ -91,11 +91,26 @@ Creating the ticket and channel, and posting status changes, are code paths in t
 
 ### Keeping channels in step: the outbox
 
-When the agent changes the record, it writes the change and one outbox row per subscribed channel in the same SQLite transaction. A delivery loop sends each channel's rows in order and retries failures with backoff through the agent's scheduler. A row that keeps failing is parked, and the web panel shows a warning such as "Jira out of sync" instead of failing silently. The web app needs no outbox: it receives state directly.
+When the agent changes the record, it writes the change and one outbox row per subscribed channel in the same SQLite transaction. A delivery loop sends each channel's rows in order and retries failures with backoff through the agent's scheduler. A row that keeps failing is parked, and the web panel shows a warning such as "Jira out of sync" instead of failing silently. The web app needs no outbox: its SSE stream replays anything it missed when it reconnects (see the next section).
 
 - **No echo loops.** Inbound events written by the Guide's own Slack bot or Jira integration user are ignored.
 - **No duplicates.** Slack retries a webhook that isn't acknowledged within 3 seconds, so the Worker acknowledges immediately and the agent drops event ids it has already seen.
 - **Conflicts.** The record wins, but changes made in Jira (status, assignee, priority) are applied to it when they are newer, noted on the timeline with author and source, and fanned out to the other channels (not back to Jira).
+
+## Web app transport: HTTP in, SSE out
+
+The web app only needs the server to push to it; everything the user does is an ordinary request. So it uses plain HTTP and Server-Sent Events rather than WebSockets:
+
+- **Browser to Guide:** `POST` requests for chat messages and actions (resolve, confirm a suspect), handled by the `IncidentAgent`'s HTTP request handler.
+- **Chat replies** stream back as SSE on the response to the chat `POST`, in the AI SDK's UI message stream format, so the React client can use the standard chat hook.
+- **Live updates:** each open incident page holds one `EventSource` on the agent's `/events` endpoint. It carries record changes, activity (including Slack messages and Jira changes), Workflow progress and reminders.
+- **Nothing lost on reconnect:** each event's SSE `id` is its activity-feed sequence number. `EventSource` reconnects by itself and sends `Last-Event-ID`; the agent replays everything after that id, then carries on live.
+
+**Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
+
+**The cost:** a Durable Object can hibernate while holding WebSockets, but not while holding an SSE stream, so an incident's agent stays in memory (and is billed for duration) while someone has its page open. That is fine at demo scale and modest for a live incident. To keep it bounded, hidden tabs close their stream (Page Visibility API) and reopen it when shown, and the agent ends idle streams after a few minutes so the browser reconnects.
+
+So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) is not used. Voice, a stretch goal, may need WebSockets or WebRTC through Cloudflare Realtime; that gets decided if and when voice is built.
 
 ## Opening an incident: `IncidentOpenWorkflow`
 
@@ -148,7 +163,7 @@ type Incident = {
 };
 ```
 
-The record lives in the agent's state (synced live to the web app). The activity feed, outbox and seen-event ids live in the agent's SQLite storage.
+The record lives in the agent's state (streamed live to the web app over SSE). The activity feed, outbox and seen-event ids live in the agent's SQLite storage.
 
 ## How the LLM updates the record
 
@@ -177,7 +192,7 @@ When severity is set to SEV1 or SEV2, the agent schedules recurring "status upda
 |---|---|
 | LLM | Llama 3.3 on Workers AI: chat, record updates from conversation, suspected-change reasons, postmortem steps |
 | Workflow / coordination | `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows), agents as Durable Objects, the channel outbox, scheduled reminders |
-| User input via chat | Web chat over WebSocket, and the incident's Slack channel |
+| User input via chat | Web chat (HTTP in, SSE streaming out), and the incident's Slack channel |
 | Memory or state | Per incident: record, activity feed, outbox. Per workspace: routing table, past incidents and learnings |
 
 ## Demo environment
@@ -192,7 +207,7 @@ Reviewers can't join that Slack or Jira, so:
 
 ## Scope
 
-**Out of scope for the submission**, noted as roadmap: the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).
+**Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).
 
 **Guardrails for a public demo:** per-workspace rate limits on LLM calls, a size cap on messages, the GitHub integration limited to read-only access, and a "delete workspace" button that clears both agents' data.
 
@@ -202,4 +217,5 @@ Reviewers can't join that Slack or Jira, so:
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
 - Similar-incident lookup: keyword match over the index for the MVP; Vectorize embeddings if it misses obvious matches.
-- Current Agents SDK APIs for chat agents, MCP connections and starting Workflows from an agent: check the docs when scaffolding.
+- SSE from an agent: confirm long-lived streaming responses from the agent's request handler behave well (keepalive comments, client disconnects), and measure the duration cost of an open incident page.
+- Current Agents SDK APIs for HTTP and streaming handlers, MCP connections and starting Workflows from an agent: check the docs when scaffolding.

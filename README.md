@@ -12,7 +12,7 @@ Opening an incident sets up the room: a Jira ticket and a dedicated Slack channe
 |---|---|---|
 | LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | Not started ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)) |
 | Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Not started ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4)) |
-| User input (chat or voice) | Web chat beside a live incident panel, over WebSocket, and the incident's own Slack channel | Not started ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)) |
+| User input (chat or voice) | Web chat beside a live incident panel (HTTP in, SSE streaming out), and the incident's own Slack channel | Not started ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)) |
 | Memory or state | Incident record, activity feed and outbox per incident in the agent's SQLite storage; a `TeamAgent` per workspace holds routing, past incidents and their learnings | Not started ([#6](https://github.com/tacomaboy/cf_ai_incident_guide/issues/6)) |
 
 ## Running it

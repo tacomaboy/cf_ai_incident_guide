@@ -64,3 +64,9 @@ Missing in the design doc:
 ```text
 Rename it
 ```
+
+### 2026-12-01 17:54 UTC (approx.) · session `a6d67039`
+
+```text
+For the web app, we can use SSE instead of websockets.  Since voice is a stretch goal, we can implement it then if we get that far.
+```
