@@ -20,5 +20,5 @@
     "noUncheckedSideEffectImports": true,
     "skipLibCheck": true
   },
-  "include": ["src/worker"]
+  "include": ["src/worker", "src/shared"]
 }

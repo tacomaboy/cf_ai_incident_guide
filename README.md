@@ -10,9 +10,9 @@ Opening an incident sets up the room: a Jira ticket and a dedicated Slack channe
 
 | Component | How Incident Guide covers it | Status |
 |---|---|---|
-| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | Not started ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)) |
+| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | In progress: chat replies stream from Llama 3.3 and update the record through eight validated tools; suspected changes and the postmortem come later ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)) |
 | Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Scaffolded: agent and Workflow classes and bindings exist, no behavior yet ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4)) |
-| User input (chat or voice) | Web chat beside a live incident panel (HTTP in, SSE streaming out), and the incident's own Slack channel | Not started ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)) |
+| User input (chat or voice) | Web chat beside a live incident panel (HTTP in, SSE streaming out), and the incident's own Slack channel | In progress: a temporary test page chats with an incident over HTTP and SSE; the real UI is next ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)) |
 | Memory or state | Incident record, activity feed and outbox per incident in the agent's SQLite storage; a `TeamAgent` per workspace holds routing, past incidents and their learnings | Scaffolded: both agents keep their state in SQLite-backed Durable Objects ([#6](https://github.com/tacomaboy/cf_ai_incident_guide/issues/6)) |
 
 ## Running it
@@ -27,7 +27,7 @@ npx wrangler login
 npm run dev
 ```
 
-Then open http://localhost:5173. The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
+Then open http://localhost:5173 and choose **Open a test incident** to chat with the Guide: tell it what's happening ("Checkout API is throwing 5xx since 14:05. I'm IC.") and watch the record beside the chat fill in. The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
 
 The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production.
 
@@ -48,6 +48,8 @@ The project is hand-built on the Agents SDK rather than generated from Cloudflar
 | `src/worker/index.ts` | Worker entry: health check, webhook routes, and `routeAgentRequest` for the agents |
 | `src/worker/agents/` | `IncidentAgent` (one per incident) and `TeamAgent` (one per workspace) |
 | `src/worker/workflows/` | `IncidentOpenWorkflow` and `PostmortemWorkflow` |
+| `src/worker/llm/` | The chat model (defined once, in `model.ts`), the system prompt, and the record tools with their validation |
+| `src/shared/` | The incident record type, shared by the Worker and the React app |
 | `src/worker/webhooks.ts` | `/webhooks/slack` and `/webhooks/jira` (stubs for now) |
 | `src/client/` | The React app |
 | `wrangler.jsonc` | Bindings: Workers AI, the two agents' Durable Objects, the two Workflows, static assets |

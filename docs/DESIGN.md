@@ -203,6 +203,18 @@ The record lives in the agent's state (streamed live to the web app over SSE). T
 
 Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assign_role`, `set_impact`, `add_action_item`, `query_metrics`, `find_recent_changes`, `mark_suspect` (confirm or rule out), `resolve_incident`. Every call is validated in code (known enum values, sane timestamps) before it touches state, and every accepted change goes through the outbox to the other channels. If Llama 3.3's tool calling proves unreliable in testing, the fallback is one extraction call per message or Slack batch using JSON-schema output, with the same validation.
 
+**What testing showed (2026-12-01).** Tool calling works well enough to keep. Given "Checkout API is throwing 5xx errors since about 10:50. I'm IC. Feels like a SEV2: about a fifth of checkouts fail.", Llama 3.3 made all five calls with correct arguments: commander, severity, service, impact, and a detection event at the right time. It makes one call per step, though, so a message holding five facts takes five model calls before the reply (about 15 seconds in all). A turn allows up to ten steps, and the last one is forced to be text, so every turn ends in a reply.
+
+**Details that make it reliable:**
+
+- **Rejections go back to the model.** A tool that fails validation returns `{ ok: false, error }` instead of throwing, so the model reads the reason and can correct its call.
+- **Times carry the user's offset.** The browser sends its IANA time zone with each chat request. The system prompt gives the current local time and UTC offset, and asks for tool times like `2026-12-01T14:05:00-08:00`. Code rejects a time without an offset, a time in the future, or one more than 30 days old. A detection event moves the incident's start back when it is earlier.
+- **The record is in the prompt.** Each turn's system prompt holds the current record (the last 20 timeline entries), so the model doesn't ask for what is already known.
+
+**Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
+
+**Model access.** The model is reached through `createAI` from the Agents SDK (`agents/models/ai-sdk`), which wraps the `AI` binding as an AI SDK provider. The older `workers-ai-provider` package says it is deprecated in favor of this. The model id lives in one place, `src/worker/llm/model.ts`.
+
 ## The postmortem: `PostmortemWorkflow`
 
 | Step | Kind | Output |
@@ -251,7 +263,7 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 
 ## Open questions
 
-- How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns? Decides between tools and the extraction fallback.
+- ~~How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns?~~ Reliable enough to keep tools, with one call per step (see "What testing showed" above). Still to measure: how it does on batches of Slack messages (#15).
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
 - Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.
 - The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic.
