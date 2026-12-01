@@ -442,3 +442,42 @@ Branch: main
 Working directory: C:\Users\jason\Desktop\LLM Projects\Cloudflare agents
 </create-pr-command>
 ```
+
+### 2026-12-01 22:06 UTC · session `f5da5245`
+
+```text
+Merged, move on to memory
+```
+
+### 2026-12-01 22:17 UTC · session `8242f9b9`
+
+```text
+I want to create a project called reviewMD, to solve a problem a lot of folks are now facing with reviewing MarkdDown files on GitHub.  LLMs often generate Markdown documentation and then people (Product Managers, Designers, Engineers) will share those MarkDown documents as PRs in GitHub.  However, GitHub has a really terrible interface for MarkDown.  You can view the rendered MarkDown, or you can leave GitHub comments in the code - but not both.
+
+ReviewMD works as a GitHub comment wrapper.  You can log into ReviewMD, authenticate it with your github account, paste the link to a PR (provided you can access the PR through github yourself), and then view the PR in a WYSIWYG editor.  You can copy/paste, add images, view/edit Mermaid diagrams, view code/rendered/split views, leave comments, propose changes (which leave comments with metadata that ReviewMD knows to render into the documents as a proposed change).  You can make edits directly and commit (if you have access), you can reply to comments, you can resolve, you can show/hide resolved comments.  You can Approve or propose changes to a PR, you can select multiple Markdown files from within a single PR, you can select dark/light mode.  You can use the @ symbol to message a user by name.  The comments in the right pane align with the markdown file as you scroll.
+
+I want to add this feature to my own repo so I can share it with others.
+```
+
+### 2026-12-01 22:18 UTC · session `8242f9b9`
+
+```text
+@"C:\Users\jason\Desktop\LLM Projects\ReviewMD/"
+I want to create a project called reviewMD, to solve a problem a lot of folks are now facing with reviewing MarkdDown files on GitHub.  LLMs often generate Markdown documentation and then people (Product Managers, Designers, Engineers) will share those MarkDown documents as PRs in GitHub.  However, GitHub has a really terrible interface for MarkDown.  You can view the rendered MarkDown, or you can leave GitHub comments in the code - but not both.
+
+ReviewMD works as a GitHub comment wrapper.  You can log into ReviewMD, authenticate it with your github account, paste the link to a PR (provided you can access the PR through github yourself), and then view the PR in a WYSIWYG editor.  You can copy/paste, add images, view/edit Mermaid diagrams, view code/rendered/split views, leave comments, propose changes (which leave comments with metadata that ReviewMD knows to render into the documents as a proposed change).  You can make edits directly and commit (if you have access), you can reply to comments, you can resolve, you can show/hide resolved comments.  You can Approve or propose changes to a PR, you can select multiple Markdown files from within a single PR, you can select dark/light mode.  You can use the @ symbol to message a user by name.  The comments in the right pane align with the markdown file as you scroll.
+
+I want to add this feature to my own repo so I can share it with others.
+```
+
+### 2026-12-01 22:24 UTC · session `8242f9b9`
+
+```text
+Hosted + public repo
+```
+
+### 2026-12-01 22:25 UTC · session `f5da5245`
+
+```text
+First, the "status update" bar is very noisy.  It should appear at the top of the page when a status update is due, and disappear when none is due.  This prevents too much noise but retains the urgency.  Create an issue for that, then create the PR.
+```
