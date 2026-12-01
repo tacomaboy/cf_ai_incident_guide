@@ -85,7 +85,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
             startedAt: earliest(incident.startedAt, time.value),
           };
         });
-        return { ok: true, message: `Added a ${kind} event at ${time.value}.` };
+        return { ok: true, message: `Added ${kind === "action" ? "an" : "a"} ${kind} event at ${time.value}.` };
       },
     }),
 
@@ -170,6 +170,9 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ impact }): Promise<ToolResult> => {
         const clean = cleanText(impact, MAX_TEXT, "impact");
         if (!clean.ok) return clean;
+        if (/^(unknown|not known|n\/?a|none|tbd|unclear|not (yet )?(stated|recorded|specified))\.?$/i.test(clean.value)) {
+          return { ok: false, error: "Only record an impact the user described; ask them about it instead." };
+        }
         await update((incident) => ({ ...incident, impact: clean.value }));
         return { ok: true, message: "Impact recorded." };
       },

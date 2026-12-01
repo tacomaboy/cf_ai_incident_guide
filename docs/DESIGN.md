@@ -114,7 +114,22 @@ The web app only needs the server to push to it; everything the user does is an 
 - **Live updates:** each open incident page holds one `EventSource` on the agent's `/events` endpoint. It carries record changes, activity (including Slack messages and Jira changes), Workflow progress and reminders.
 - **Nothing lost on reconnect:** each event's SSE `id` is its activity-feed sequence number. `EventSource` reconnects by itself and sends `Last-Event-ID`; the agent replays everything after that id, then carries on live.
 
-**Built so far (#4):** `/events` sends a `record` event carrying the whole record on connect and after every change, so Workflow progress and reminders, which live in the record, arrive live. A reconnecting browser gets the current record at once, which is all the replay the record needs. Event ids and replay arrive with the activity feed (#5, #6). Streams end after five minutes and the browser reconnects, and hidden tabs close their stream.
+**As built (#4, #5).** `/events` carries two kinds of event:
+
+- `record`: the whole record, on connect and after every change. It has no SSE `id`, so it doesn't move the browser's last event id. Workflow progress and reminders live in the record, so they arrive this way.
+- `activity`: one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding chat messages from people, the Guide's replies, and notices (opened, similar incidents, reminders, postmortem started, ready or failed). Slack messages and Jira changes join it with #15 and #16.
+
+On connect the agent sends the record, then the activity the browser hasn't seen: everything after `Last-Event-ID` when `EventSource` reconnects by itself, everything after `?after=` when a hidden tab reopens its stream (a new `EventSource` has no last id), or the latest 200 items for a page that is just opening. Streams end after five minutes and the browser reconnects.
+
+**The conversation lives in the agent.** The browser sends only its new message (`prepareSendMessagesRequest`), and the agent loads the last 40 messages from the feed as the model's history. The user's message is saved and broadcast before the model runs. The reply is saved and broadcast when it is complete, under a server-made id that matches the one the browser streamed, so the browser swaps its streamed copy for the saved one without a flicker. The reply stream is split in two: one branch goes to the browser, and the agent reads the other to the end, so a reload, a closed tab or a dropped connection never loses a reply. There is no Stop button, because stopping the browser's copy wouldn't stop the reply.
+
+**The pages (#5).** `/` lists the workspace's incidents (from its `TeamAgent`), with **New incident**. `/incidents/:id` has the feed and composer beside the record panel: overview, links, opening steps, timeline, suspected changes, action items, similar incidents and the postmortem. Below 860px wide the two columns become **Chat** and **Record** tabs. The Guide's replies and the postmortem are rendered as Markdown with raw HTML ignored. Three of #5's items wait for later issues, because there is nothing to show yet:
+
+- **Start sample incident** needs simulated Slack and Jira events to inject (#14).
+- **Channel health** ("Jira out of sync") needs the outbox (#14).
+- **Confirm or rule out** buttons on suspected changes need the change checks (#17).
+
+**Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" assigns the role to whoever wrote it. Incident ids are random UUIDs, so links can't be guessed.
 
 **Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
 
@@ -305,5 +320,5 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic.
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
 - Similar-incident lookup: keyword match over the index for the MVP; Vectorize embeddings if it misses obvious matches.
-- SSE from an agent: confirm long-lived streaming responses from the agent's request handler behave well (keepalive comments, client disconnects), and measure the duration cost of an open incident page.
+- SSE from an agent: long-lived streams from the agent's request handler work locally, with keepalive comments, replay after a disconnect, and replies that survive the browser going away (#5). Still to measure on the deployed app: the duration cost of an open incident page.
 - Current Agents SDK APIs: settled for HTTP (`onRequest`), routing (`routeAgentRequest`) and Workflows (`AgentWorkflow`, `runWorkflow`) while scaffolding (see "Built on the `Agent` class" above). Still to check: MCP client connections, and SSE helpers such as the experimental resumable streams in `agents/streams`.
