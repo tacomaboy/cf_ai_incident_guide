@@ -1,8 +1,8 @@
 # Incident Guide
 
-> An AI teammate for whoever is running an outage, working across Slack, Jira, GitHub and the web. Built on Cloudflare Workers AI, Agents and Workflows for Cloudflare's AI application assignment.
+> An AI teammate for whoever is running an outage, working across Slack, Jira, GitHub, Cloudflare dashboards and the web. Built on Cloudflare Workers AI, Agents and Workflows for Cloudflare's AI application assignment.
 
-Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. The Guide listens to the Slack channel and the web chat and keeps one structured record (severity, status, roles, impact, timeline, action items), then keeps Slack, Jira and the web view in step as the incident moves. It checks the affected service's GitHub repository for recent changes that line up with the start of the incident, reminds the channel when a status update is due, and, once the incident is resolved, a durable Workflow drafts a blameless postmortem. It also remembers past incidents, so it can tell you when this one looks familiar.
+Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. The Guide listens to the Slack channel and the web chat and keeps one structured record (severity, status, roles, impact, timeline, action items), then keeps Slack, Jira and the web view in step as the incident moves. It reads the service's Cloudflare analytics and logs to pin down what is failing and exactly when it started, checks GitHub and the Cloudflare audit log for changes that line up with that moment, reminds the channel when a status update is due, and, once the incident is resolved, a durable Workflow drafts a blameless postmortem. It also remembers past incidents, so it can tell you when this one looks familiar.
 
 **Status:** designed, not built yet. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
 

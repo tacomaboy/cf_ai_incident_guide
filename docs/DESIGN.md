@@ -8,17 +8,20 @@ During an outage, the incident commander is doing three jobs at once: fixing the
 
 Incident Guide is an AI teammate for whoever is running the incident, and it works where responders already are. Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. From then on the Guide listens to the incident channel and the web chat, and keeps one structured record: severity, status, roles, impact, a timestamped timeline, suspected changes and action items. Every change to that record flows back out to Slack, Jira and the web view, so nobody has to update three places by hand.
 
-It behaves like an experienced incident commander at your shoulder. It asks what's missing ("Has a customer update gone out?"), reminds the channel when a status update is due, checks the affected service's GitHub repository for recent changes that line up with the start of the incident, and points out when this looks like an incident the team has had before. When the incident is resolved, a durable Workflow drafts a blameless postmortem from the record and posts it to Jira, Slack and the web view.
+It behaves like an experienced incident commander at your shoulder. It asks what's missing ("Has a customer update gone out?"), reminds the channel when a status update is due, reads the service's Cloudflare analytics and logs to pin down what is failing and exactly when it started, checks GitHub and the Cloudflare audit log for changes that line up with that moment, and points out when this looks like an incident the team has had before. When the incident is resolved, a durable Workflow drafts a blameless postmortem from the record and posts it to Jira, Slack and the web view.
 
-## Demo (about three minutes)
+## Demo (about four minutes)
 
-1. **Open.** In the web app, describe the symptom: "Checkout API returning 502s in Frankfurt since about 14:02. I'm IC." Within seconds, Jira ticket INC-42 and Slack channel `#inc-42-checkout-502s` exist, the kickoff message is pinned in Slack, and the web panel links both.
-2. **Root-cause help.** The Guide scans the checkout repository's last 24 hours and flags a merged PR and a deploy four minutes before the first errors, in the web panel, in Slack and as a Jira comment, labelled as something to look at, not as the cause.
-3. **Slack conversation.** A responder writes in the Slack channel: "Rolled back 4812, error rate dropping." The web panel's timeline and status update live, and the Jira ticket moves to Monitoring.
-4. **Jira edit.** Someone reassigns the Jira ticket. The new owner shows up in the web panel and in Slack.
-5. **Reminder.** A "status update due" nudge lands in Slack and the web view (shortened in demo mode).
-6. **Resolve.** Resolve from the web app or with `@Incident Guide resolve` in Slack. The postmortem Workflow's steps tick by, and the draft is attached to Jira, posted to Slack and shown on the web.
-7. **Memory.** Open a new incident with a similar symptom: the Guide links the earlier incident and its open action items.
+1. **Open.** In the web app, describe the symptom: "Checkout API throwing 5xx errors since about 14:05. I'm IC." Within seconds, Jira ticket INC-42 and Slack channel `#inc-42-checkout-5xx` exist, the kickoff message is pinned in Slack, and the web panel links both.
+2. **What the dashboards say.** The Guide queries the checkout Worker's Cloudflare analytics: errors on `/checkout` jumped from 0.1% to 18% at 14:01, earlier than reported. It corrects the start time and posts the finding with a link to the dashboard view.
+3. **Root-cause help.** It checks GitHub and the Worker's deployment history and flags the deploy of a merged PR one minute before the onset, in the web panel, in Slack and as a Jira comment, labelled as something to look at, not as the cause.
+4. **Slack conversation.** A responder writes in the Slack channel: "Rolled back to the previous version." The web panel's timeline updates live. Once the Cloudflare metrics show errors back at baseline, the Guide says so, and the Jira ticket moves to Monitoring.
+5. **Jira edit.** Someone reassigns the Jira ticket. The new owner shows up in the web panel and in Slack.
+6. **Reminder.** A "status update due" nudge lands in Slack and the web view (shortened in demo mode).
+7. **Resolve.** Resolve from the web app or with `@Incident Guide resolve` in Slack. The postmortem Workflow's steps tick by, and the draft, with impact numbers from the metrics, is attached to Jira, posted to Slack and shown on the web.
+8. **Memory.** Open a new incident with a similar symptom: the Guide links the earlier incident and its open action items.
+
+The checkout service is a real Worker on the demo Cloudflare account, with synthetic traffic and a fault that can be switched on (see [Demo environment](#demo-environment)).
 
 ## Architecture
 
@@ -34,6 +37,8 @@ flowchart LR
   IA -->|Llama 3.3| AI[Workers AI]
   PW -->|Llama 3.3| AI
   IA -->|channel adapters| MCP["Slack, Jira and GitHub<br/>(MCP servers)"]
+  IA -->|metrics, logs, audit log| CF["Cloudflare dashboards' data<br/>(Cloudflare MCP servers, GraphQL API)"]
+  OW -->|first look| CF
   OW -->|create ticket + channel| MCP
   PW -->|publish postmortem| MCP
 ```
@@ -51,7 +56,7 @@ flowchart LR
 
 ## Channels
 
-A **channel** is any place people work on the incident. The `IncidentAgent`'s record is the single source of truth; each channel is a view onto it, and most are also a source of input.
+A **channel** is any system people use during an incident: where they talk (web app, Slack), where they track the work (Jira), and where they look for causes (GitHub, Cloudflare dashboards). The `IncidentAgent`'s record is the single source of truth; each channel is a view onto it, a source of input, or both.
 
 | Channel | When an incident opens | What the Guide hears | What the Guide updates |
 |---|---|---|---|
@@ -59,12 +64,13 @@ A **channel** is any place people work on the incident. The `IncidentAgent`'s re
 | Slack | Creates `#inc-<n>-<slug>`, invites the responders, posts and pins a kickoff message with the Jira link | Every message in the channel (Events API); `@Incident Guide` mentions get a reply | Status and severity changes, suspected changes, reminders, the postmortem |
 | Jira | Creates a ticket in the INC project with summary, severity as priority, and the Slack and web links | Status, assignee and priority changes and comments (webhooks) | Status transitions, milestone comments, suspected changes, the postmortem, action items as linked issues |
 | GitHub | First scan of the affected service's repositories | Reads recent merged PRs, commits, releases and deployments | Nothing by default. Optional: a comment on a confirmed-cause PR linking the incident |
+| Cloudflare | First look at the service's metrics and the account's recent changes | Reads analytics (requests, errors and latency by status, path, location and Worker version), Workers logs, deployments and the audit log | Nothing: read-only. Its findings, with deep links to the matching dashboard views, are posted to the other channels |
 | Email (later) | Notifies a stakeholder list | Replies to incident updates | Periodic stakeholder summaries |
 
 ### One interface per channel
 
 ```ts
-type ChannelId = "web" | "slack" | "jira" | "github" | "email";
+type ChannelId = "web" | "slack" | "jira" | "github" | "cloudflare" | "email";
 
 interface ChannelAdapter {
   id: ChannelId;
@@ -83,7 +89,7 @@ The agent core only knows `Incident`, `IncidentEvent` (opened, severity or statu
 
 ### MCP for actions, webhooks for events
 
-Adapters call Slack, Jira and GitHub through their MCP servers, connected with the Agents SDK's MCP client, so most of an adapter is configuration and formatting rather than API code. MCP is request and response, though, so it can't tell the Guide that someone just wrote in Slack; inbound events arrive as webhooks (Slack Events API, Jira webhooks) at the Worker. If an MCP server lacks something the design needs (for example, creating a Slack channel), that adapter calls the vendor's REST API directly; the adapter boundary hides the difference.
+Adapters call Slack, Jira, GitHub and Cloudflare through their MCP servers (Cloudflare runs its own, covering Workers observability, GraphQL analytics and audit logs), connected with the Agents SDK's MCP client, so most of an adapter is configuration and formatting rather than API code. MCP is request and response, though, so it can't tell the Guide that someone just wrote in Slack; inbound events arrive as webhooks (Slack Events API, Jira webhooks) at the Worker. If an MCP server lacks something the design needs (for example, creating a Slack channel), that adapter calls the vendor's REST API directly; the adapter boundary hides the difference.
 
 ### Code does what must happen; the model gets a small tool set
 
@@ -120,7 +126,8 @@ So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) i
 | `jira` | Creates the Jira ticket (or finds it on retry) |
 | `slack` | Creates the channel, invites responders, posts and pins the kickoff message |
 | `link` | Adds the Slack and web links to Jira, sets the Slack channel topic to the Jira link, and saves the routing entries |
-| `changes` | First GitHub scan for the affected service (below) |
+| `signals` | First look at the service's Cloudflare metrics: onset time, error rate, affected paths; posts the dashboard links (below) |
+| `changes` | Recent changes from GitHub and the Cloudflare audit log, ranked against the onset (below) |
 | `similar` | Asks the `TeamAgent` for similar past incidents and posts any matches |
 
 Each step is idempotent and retried on its own, so a Slack outage during provisioning doesn't leave a half-open incident.
@@ -129,19 +136,41 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 The Guide reads every message in the incident channel but only replies when it is @mentioned or has something important (a reminder, a new suspect). To keep LLM calls down, channel messages are processed in batches (after 15 seconds of quiet, or every 10 messages): one extraction call turns the batch into record updates (timeline entries, status, roles, action items), validated in code. Slack messages appear in the web activity feed as they arrive, with the author and a Slack badge, so the web view stays current even before the batch is processed.
 
-## Root-cause help from GitHub
+## Root-cause help: signals and changes
 
-- **Config:** each workspace maps services to repositories, for example `checkout-api` to `acme/checkout-api`.
-- **When:** at open (once the affected service is known), when the service changes, and on request ("what changed recently?").
-- **What:** merged PRs, commits to the default branch, releases and deployments from 24 hours before the start (configurable) up to now.
-- **Ranking:** code scores each change on time proximity to detection and on service match; the model reads the top few (title, description, files changed) and writes a one-line reason for each.
+Two questions drive root-cause analysis: what exactly is failing, and what changed just before it started. The Cloudflare dashboards answer the first; GitHub and the Cloudflare audit log answer the second.
+
+**Config:** each workspace maps services to where they live, for example `checkout` to the `acme-checkout` Worker on Cloudflare and the `acme/checkout` repository on GitHub.
+
+### Signals, from the Cloudflare dashboards
+
+The Guide reads the same data the dashboards show, through Cloudflare's MCP servers or the GraphQL Analytics API:
+
+- request volume, error rate by status code and latency percentiles, broken down by path, location and Worker version
+- Workers logs and exceptions for the failing requests
+
+From that, code (not the model) works out:
+
+- **Onset:** the first minute the error rate left its baseline. It goes on the timeline as evidence and corrects the start time when the reported one is off.
+- **Scope:** which paths, locations and versions are affected.
+- **Recovery:** after a mitigation, whether the error rate is back to baseline. The Guide then suggests Monitoring or Resolved, with the numbers.
+- **Impact:** failed requests, share of traffic affected and duration, for the postmortem.
+
+Every finding is posted with a deep link to the matching dashboard view, so responders look at the same graph the Guide used.
+
+### Changes, from GitHub and Cloudflare
+
+- **What:** merged PRs, commits to the default branch, releases and deployments from GitHub; Worker deployments and versions, and account configuration changes (routes, DNS, WAF, settings) from the Cloudflare audit log. The window starts 24 hours before the onset (configurable).
+- **When:** at open (once the affected service is known), when the service or the onset changes, and on request ("what changed recently?").
+- **Ranking:** code scores each change on how close it is to the onset, whether it touches the affected service, and whether the failing requests run the new Worker version. The model reads the top few (title, description, files changed) and writes a one-line reason for each.
 - **Output:** suspected changes on the record, each with a score, a reason, a link and a status (`suspected`, `confirmed`, `ruled_out`). They are posted to Slack and Jira as "changes worth a look," never as "the cause." A human confirms or rules each one out, from the web app or by saying so in Slack, and confirmed causes feed the postmortem.
-- **Read-only by design:** the Guide never reverts, merges or pushes. Rolling back is a human decision.
+
+**Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
 
 ## Data model (incident record)
 
 ```ts
-type Source = "web" | "slack" | "jira" | "github" | "guide";
+type Source = "web" | "slack" | "jira" | "github" | "cloudflare" | "guide";
 
 type Incident = {
   id: string;
@@ -150,13 +179,16 @@ type Incident = {
   service?: string;               // drives the GitHub scan
   severity: "SEV1" | "SEV2" | "SEV3" | null;
   status: "investigating" | "identified" | "monitoring" | "resolved";
-  startedAt: string;              // ISO time
+  startedAt: string;              // ISO time; moved to the metric onset when that is earlier
+  detectedAt?: string;            // when a person or alert first noticed
   resolvedAt?: string;
   roles: { commander?: string; comms?: string; ops?: string };
-  impact?: string;
+  impact?: string;                // in words
+  impactMetrics?: { failedRequests: number; percentAffected: number; minutes: number }; // computed from Cloudflare data
   links: { slackChannelId?: string; slackUrl?: string; jiraKey?: string; jiraUrl?: string };
   timeline: { at: string; kind: "detection" | "finding" | "action" | "comms" | "status"; text: string; source: Source; author?: string }[];
-  suspectedChanges: { repo: string; kind: "pr" | "commit" | "release" | "deploy"; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out" }[];
+  signals: { at: string; metric: string; value: number; baseline: number; summary: string; dashboardUrl: string }[];
+  suspectedChanges: { source: "github" | "cloudflare"; where: string; kind: "pr" | "commit" | "release" | "deploy" | "config"; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out" }[];
   actionItems: { id: string; text: string; owner?: string; done: boolean; jiraKey?: string }[];
   nextUpdateDue?: string;
   postmortem: { status: "none" | "drafting" | "ready" | "failed"; step?: string; markdown?: string };
@@ -167,15 +199,15 @@ The record lives in the agent's state (streamed live to the web app over SSE). T
 
 ## How the LLM updates the record
 
-Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assign_role`, `set_impact`, `add_action_item`, `find_recent_changes`, `mark_suspect` (confirm or rule out), `resolve_incident`. Every call is validated in code (known enum values, sane timestamps) before it touches state, and every accepted change goes through the outbox to the other channels. If Llama 3.3's tool calling proves unreliable in testing, the fallback is one extraction call per message or Slack batch using JSON-schema output, with the same validation.
+Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assign_role`, `set_impact`, `add_action_item`, `query_metrics`, `find_recent_changes`, `mark_suspect` (confirm or rule out), `resolve_incident`. Every call is validated in code (known enum values, sane timestamps) before it touches state, and every accepted change goes through the outbox to the other channels. If Llama 3.3's tool calling proves unreliable in testing, the fallback is one extraction call per message or Slack batch using JSON-schema output, with the same validation.
 
 ## The postmortem: `PostmortemWorkflow`
 
 | Step | Kind | Output |
 |---|---|---|
-| `snapshot` | code | Record, activity feed (web, Slack and Jira) and confirmed suspects, frozen at resolve time |
-| `timeline` | LLM + code | Cleaned, ordered timeline. Time to detect and time to mitigate are computed in code, never by the model. |
-| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes |
+| `snapshot` | code | Record, activity feed (web, Slack and Jira), confirmed suspects and the Cloudflare metrics for the incident window, frozen at resolve time |
+| `timeline` | LLM + code | Cleaned, ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery, never by the model. |
+| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers |
 | `actions` | LLM | Action items merged with those raised during the incident, deduplicated, with owners where named |
 | `assemble` | code | Markdown postmortem from a fixed template |
 | `publish` | code | Saved to the agent (web view updates); attached to the Jira ticket with action items as linked issues; summary posted to Slack; learnings sent to the `TeamAgent` |
@@ -197,24 +229,30 @@ When severity is set to SEV1 or SEV2, the agent schedules recurring "status upda
 
 ## Demo environment
 
-The demo runs against a dedicated Slack workspace, a Jira Cloud site with an INC project, and a small demo service repository on GitHub with a believable recent history, including the change that "causes" the sample outage. Setting these up is tracked in its own issue.
+The demo runs against a dedicated Slack workspace, a Jira Cloud site with an INC project, and a synthetic service with a real problem:
 
-Reviewers can't join that Slack or Jira, so:
+- **The service:** a small checkout Worker deployed to the demo Cloudflare account from its own GitHub repository, with a believable commit history and observability turned on.
+- **Traffic:** a generator keeps steady synthetic requests flowing, so the dashboards show a normal baseline. It only runs around demos, to stay within plan limits.
+- **The fault:** a real "bad" commit that fails a share of `/checkout` requests. One command deploys it and another rolls it back, so the dashboards show a genuine error spike and a matching deployment for the Guide to find and trace.
 
-- the web activity feed mirrors Slack and Jira (each entry badged with its source),
-- the README includes a short screen recording of Slack, Jira and the web app side by side,
-- when a channel isn't configured, a simulated adapter stands in: outbound messages appear in the activity feed, and the "Start sample incident" button injects scripted Slack and Jira events through the same inbound path real webhooks use.
+Reviewers can't join that Slack, Jira or Cloudflare account, so:
+
+- the web activity feed mirrors Slack and Jira (each entry badged with its source), and the Guide's metric findings state the numbers rather than only linking to a dashboard,
+- the README includes a short screen recording of Slack, Jira, the Cloudflare dashboard and the web app side by side,
+- when a channel isn't configured, a simulated adapter stands in: outbound messages appear in the activity feed, and the "Start sample incident" button injects scripted Slack and Jira events and recorded Cloudflare query results through the same paths the real integrations use.
 
 ## Scope
 
 **Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).
 
-**Guardrails for a public demo:** per-workspace rate limits on LLM calls, a size cap on messages, the GitHub integration limited to read-only access, and a "delete workspace" button that clears both agents' data.
+**Guardrails for a public demo:** per-workspace rate limits on LLM calls, a size cap on messages, read-only GitHub and Cloudflare tokens, and a "delete workspace" button that clears both agents' data.
 
 ## Open questions
 
 - How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns? Decides between tools and the extraction fallback.
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
+- Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.
+- The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic.
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
 - Similar-incident lookup: keyword match over the index for the MVP; Vectorize embeddings if it misses obvious matches.
 - SSE from an agent: confirm long-lived streaming responses from the agent's request handler behave well (keepalive comments, client disconnects), and measure the duration cost of an open incident page.

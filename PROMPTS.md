@@ -70,3 +70,9 @@ Rename it
 ```text
 For the web app, we can use SSE instead of websockets.  Since voice is a stretch goal, we can implement it then if we get that far.
 ```
+
+### 2026-12-01 18:00 UTC (approx.) · session `a6d67039`
+
+```text
+Also, since this is an ops-related guide, this should tie into Cloudflare dashboards.  We will need to connect to the dashboard as well to help determine RCA.  This also means for demo purposes we should have a synthetic dashboard with some problem we can set up and reference.  Create an issue for that.
+```
