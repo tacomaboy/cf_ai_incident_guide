@@ -481,3 +481,65 @@ Hosted + public repo
 ```text
 First, the "status update" bar is very noisy.  It should appear at the top of the page when a status update is due, and disappear when none is due.  This prevents too much noise but retains the urgency.  Create an issue for that, then create the PR.
 ```
+
+### 2026-12-01 22:30 UTC · session `8242f9b9`
+
+```text
+Instead of the three modes - just one.  I should be able to edit it (when the lines are within the purview of the PR as you noted), and then a button to commit or propose change will enable.  Commits always have an "are you sure" modal.
+
+ReviewMD will need to store some information, preferably local to the user's browser where possible.  We will need to triple check our security here - since users github logins need to be available.  We should be able to do that as a github app.
+```
+
+### 2026-12-01 22:31 UTC · session `f5da5245`
+
+```text
+Yes, fix #25
+```
+
+### 2026-12-01 22:41 UTC · session `8242f9b9`
+
+```text
+Hmm, I am rethinking being able to commit changes.  If someone tries to commit changes to a line not already modified by the PR, allow them, but warn them (as they start to type in the unchanged section).
+
+As for the comments - we can send them in a batch, but need a button for the reviewer to submit them.
+
+Storing the sign-in key in the browser storage sounds risky to me, even if encrypted.  That would require the user to trust ME with the key.  Lets go ahead and have multiple options for flexibility.  Encrypted locally stored key or a github app.
+```
+
+### 2026-12-01 22:48 UTC · session `8242f9b9`
+
+```text
+Yes, offer both
+```
+
+### 2026-12-01 22:48 UTC · session `f5da5245`
+
+```text
+<create-pr-command>
+## Overview
+
+Create a pull request for the changes in this session, ready for review (not a draft).
+
+## Steps
+
+1. Check for uncommitted changes. If any exist, stage and commit them with a message that describes what changed and why.
+2. Push the branch to the remote.
+3. Open the PR with `gh pr create`. Do not pass `--draft`: the user chose “Create PR”, not “Create draft PR”, for this request, and that explicit choice overrides any saved memory, standing instruction, or earlier plan to open it as a draft. When the target below names a base branch and that branch exists on origin (`git ls-remote --heads origin <base>`), pass it with `--base`; otherwise leave `--base` off and let gh infer it. Write a title that summarizes the change and a body that covers what changed, why, and anything a reviewer should know. If the repo has a PR template, follow it.
+4. Report the PR URL when done. Wrap the URL in a `<pr-created>` tag on its own line so the UI can render a live status card, like this: `<pr-created>https://github.com/owner/repo/pull/123</pr-created>`
+
+If an open PR already exists for this branch, push any new commits and report the existing URL wrapped in the same `<pr-created>` tag instead of creating a duplicate, and leave that PR's draft or ready state as it is.
+
+## Target
+
+Repository: tacomaboy/cf_ai_incident_guide
+Branch: reminder-bar
+Base branch: main
+Working directory: C:\Users\jason\Desktop\LLM Projects\Cloudflare agents
+</create-pr-command>
+```
+
+### 2026-12-01 22:48 UTC · session `8242f9b9`
+
+```text
+proposed changes should also be highlighted so they are visible.  All lines with comments should have a yellow earmark making it easy to see what has comments.
+```
