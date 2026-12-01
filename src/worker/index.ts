@@ -1,0 +1,22 @@
+import { routeAgentRequest } from "agents";
+import { handleJiraWebhook, handleSlackWebhook } from "./webhooks";
+
+export { IncidentAgent } from "./agents/incident-agent";
+export { TeamAgent } from "./agents/team-agent";
+export { IncidentOpenWorkflow } from "./workflows/incident-open";
+export { PostmortemWorkflow } from "./workflows/postmortem";
+
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+
+    if (pathname === "/api/health") {
+      return Response.json({ ok: true, service: "incident-guide" });
+    }
+    if (pathname === "/webhooks/slack") return handleSlackWebhook(request);
+    if (pathname === "/webhooks/jira") return handleJiraWebhook(request);
+
+    // /agents/incident-agent/:id and /agents/team-agent/:id
+    return (await routeAgentRequest(request, env)) ?? new Response("Not found", { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;

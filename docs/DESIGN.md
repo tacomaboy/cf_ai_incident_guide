@@ -54,6 +54,8 @@ flowchart LR
 
 **Why this split.** The record needs one consistent owner with live connections: that's a Durable Object, through the Agents SDK. Provisioning and the postmortem are multi-step jobs that call outside systems; each step must be retried on its own and survive a redeploy, which is what Workflows are for. Workspace routing and memory outlive any single incident, so they get their own agent.
 
+**Built on the `Agent` class.** The current Agents SDK docs describe two ways to build an agent: extend the `Agent` class, or install the SDK's Lifecycle on a plain Durable Object. Both agents extend `Agent`, because the Workflow integration this design relies on (`AgentWorkflow`, `this.runWorkflow()` and the progress and completion callbacks) is documented for it. `routeAgentRequest` serves each agent at `/agents/<binding in kebab case>/<name>`, so an incident's agent lives at `/agents/incident-agent/<incident id>`, and every request under that path reaches the agent's `onRequest` handler.
+
 ## Channels
 
 A **channel** is any system people use during an incident: where they talk (web app, Slack), where they track the work (Jira), and where they look for causes (GitHub, Cloudflare dashboards). The `IncidentAgent`'s record is the single source of truth; each channel is a view onto it, a source of input, or both.
@@ -256,4 +258,4 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
 - Similar-incident lookup: keyword match over the index for the MVP; Vectorize embeddings if it misses obvious matches.
 - SSE from an agent: confirm long-lived streaming responses from the agent's request handler behave well (keepalive comments, client disconnects), and measure the duration cost of an open incident page.
-- Current Agents SDK APIs for HTTP and streaming handlers, MCP connections and starting Workflows from an agent: check the docs when scaffolding.
+- Current Agents SDK APIs: settled for HTTP (`onRequest`), routing (`routeAgentRequest`) and Workflows (`AgentWorkflow`, `runWorkflow`) while scaffolding (see "Built on the `Agent` class" above). Still to check: MCP client connections, and SSE helpers such as the experimental resumable streams in `agents/streams`.

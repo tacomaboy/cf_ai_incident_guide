@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 try {
   const data = JSON.parse(readFileSync(0, 'utf8'));
   const prompt = String(data.prompt ?? '').trim();
-  if (prompt) {
+  // Reports from the agent's own subagents arrive through this hook too; they aren't prompts.
+  const fromSubagent = /^<(agent-message|task-notification)[\s>]/.test(prompt);
+  if (prompt && !fromSubagent) {
     const root = join(dirname(fileURLToPath(import.meta.url)), '..');
     // Fence with one more backtick than the longest run inside the prompt, so code in it can't break out.
     const longest = Math.max(2, ...[...prompt.matchAll(/`+/g)].map((m) => m[0].length));
