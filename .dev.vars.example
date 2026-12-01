@@ -1,0 +1,26 @@
+# Secrets and settings for the integrations, by name.
+#
+# Local development: copy this file to .dev.vars (gitignored) and fill in what you have.
+# Production: set each one with `npx wrangler secret put NAME`.
+#
+# Every integration is optional. Leave a channel's values blank and a simulated adapter
+# stands in for it (see "Demo environment" in docs/DESIGN.md).
+
+# Slack (#15): the bot token, and the signing secret that verifies Events API requests.
+SLACK_BOT_TOKEN=
+SLACK_SIGNING_SECRET=
+
+# Jira Cloud (#16). JIRA_BASE_URL looks like https://your-site.atlassian.net;
+# JIRA_PROJECT_KEY is the incident project, e.g. INC.
+JIRA_BASE_URL=
+JIRA_PROJECT_KEY=
+JIRA_EMAIL=
+JIRA_API_TOKEN=
+JIRA_WEBHOOK_SECRET=
+
+# GitHub (#17): a read-only fine-grained token for the services' repositories.
+GITHUB_TOKEN=
+
+# Cloudflare (#19): a read-only API token for analytics, Workers observability and the audit log.
+CLOUDFLARE_ACCOUNT_ID=
+CLOUDFLARE_API_TOKEN=
