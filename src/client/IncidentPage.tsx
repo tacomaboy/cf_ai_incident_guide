@@ -1,318 +1,242 @@
-import { useEffect, useMemo, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, getToolName, isToolUIPart } from "ai";
-import type { UIMessage } from "ai";
-import type { Incident, Job, JobStep, RecordEvent } from "../shared/incident";
+import { DefaultChatTransport } from "ai";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
+import type { ChatMessage } from "../shared/incident";
+import { agentPath, authorName, setAuthorName, workspaceId } from "./api";
+import { FeedEntryView, type FeedEntry } from "./Feed";
+import { RecordPanel } from "./RecordPanel";
+import { useIncidentStream, type StreamState } from "./useIncidentStream";
 
-function workspaceId(): string {
-  const key = "incident-guide.workspace";
-  const stored = localStorage.getItem(key);
-  if (stored && /^[A-Za-z0-9_-]{8,64}$/.test(stored)) {
-    return stored;
-  }
-  const id = crypto.randomUUID();
-  localStorage.setItem(key, id);
-  return id;
-}
-
-const MARKERS: Record<JobStep["status"], string> = {
-  pending: "○",
-  running: "◐",
-  done: "✓",
-  skipped: "–",
-  failed: "✗",
+const STREAM_LABELS: Record<StreamState, string> = {
+  connecting: "Connecting…",
+  live: "Live",
+  reconnecting: "Reconnecting…",
+  paused: "Paused",
 };
 
-function JobView({ title, job }: { title: string; job: Job }) {
-  if (job.status === "none") return null;
-
-  return (
-    <>
-      <h3>
-        {title} <span className="muted">{job.status}</span>
-      </h3>
-      <ol className="job">
-        {job.steps.map((step) => (
-          <li key={step.name} className={"step " + step.status}>
-            <span className="marker">{MARKERS[step.status]}</span>
-            {step.label}
-            {step.detail && <span className="detail">{step.detail}</span>}
-          </li>
-        ))}
-      </ol>
-      {job.error && <p className="chat-error">{job.error}</p>}
-    </>
-  );
-}
-
 export function IncidentPage({ id }: { id: string }) {
+  const { incident, feed, state } = useIncidentStream(id);
+  const [tab, setTab] = useState<"chat" | "record">("chat");
+
   const transport = useMemo(
     () =>
-      new DefaultChatTransport({
-        api: "/agents/incident-agent/" + encodeURIComponent(id) + "/chat",
-        body: { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, workspace: workspaceId() },
+      new DefaultChatTransport<ChatMessage>({
+        api: `${agentPath(id)}/chat`,
+        // The agent keeps the conversation, so only the new message goes up.
+        prepareSendMessagesRequest: ({ messages }) => ({
+          body: {
+            message: messages.at(-1),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            workspace: workspaceId(),
+            author: authorName(),
+          },
+        }),
       }),
     [id],
   );
+  const { messages, sendMessage, status, error, clearError } = useChat<ChatMessage>({ id, transport });
 
-  const [incident, setIncident] = useState<Incident | null>(null);
-  const [connected, setConnected] = useState(false);
+  // Saved items come over the stream; messages this browser is still sending or receiving are
+  // shown after them until their saved copy arrives.
+  const entries = useMemo<FeedEntry[]>(() => {
+    const saved = new Set(feed.flatMap((item) => (item.type === "message" ? [item.message.id] : [])));
+    const last = messages.at(-1)?.id;
+    return [
+      ...feed.map((item): FeedEntry => ({ kind: "item", item })),
+      ...messages
+        .filter((message) => !saved.has(message.id))
+        .map((message): FeedEntry => ({ kind: "pending", message, streaming: message.id === last && status === "streaming" })),
+    ];
+  }, [feed, messages, status]);
 
+  const title = incident?.number ? `INC-${incident.number}${incident.title ? ` · ${incident.title}` : ""}` : "New incident";
   useEffect(() => {
-    const url = "/agents/incident-agent/" + encodeURIComponent(id) + "/events";
-    let source: EventSource | null = null;
+    document.title = `${title} · Incident Guide`;
+  }, [title]);
 
-    const open = () => {
-      if (source) return;
-      const next = new EventSource(url);
-      next.addEventListener("open", () => setConnected(true));
-      next.addEventListener("error", () => setConnected(false));
-      next.addEventListener("record", (e) => {
-        const body = JSON.parse((e as MessageEvent<string>).data) as RecordEvent;
-        setIncident(body.state);
-      });
-      source = next;
-    };
+  return (
+    <div className="incident-page">
+      <header className="topbar">
+        <a className="brand" href="/">
+          Incident Guide
+        </a>
+        <div className="topbar-title">
+          <h1>{title}</h1>
+          {incident && (
+            <div className="topbar-badges">
+              <span className={`badge sev-${incident.severity ? incident.severity.toLowerCase() : "none"}`}>
+                {incident.severity ?? "No severity"}
+              </span>
+              <span className={`badge status-${incident.status}`}>{incident.status}</span>
+            </div>
+          )}
+        </div>
+        <div className="topbar-actions">
+          <span className={`stream-state ${state}`}>{STREAM_LABELS[state]}</span>
+          <CopyLinkButton />
+        </div>
+      </header>
 
-    const close = () => {
-      if (!source) return;
-      source.close();
-      source = null;
-      setConnected(false);
-    };
+      <nav className="tabs" aria-label="Incident views">
+        <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>
+          Chat
+        </button>
+        <button type="button" aria-pressed={tab === "record"} onClick={() => setTab("record")}>
+          Record
+        </button>
+      </nav>
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") close();
-      else open();
-    };
+      <div className="incident-layout" data-tab={tab}>
+        <section className="chat-column" aria-label="Chat and activity">
+          {incident?.reminder && (
+            <div className="reminder-banner" role="status">
+              {incident.reminder.text}
+            </div>
+          )}
+          <FeedList entries={entries} thinking={status === "submitted"} />
+          <Composer
+            disabled={status === "submitted" || status === "streaming"}
+            error={error?.message}
+            onDismissError={clearError}
+            onSend={(text) => {
+              clearError();
+              const name = authorName();
+              void sendMessage({ text, metadata: { source: "web", ...(name ? { author: name } : {}) } });
+            }}
+            empty={entries.length === 0}
+          />
+        </section>
+        <aside className="record-column" aria-label="Incident record">
+          {incident ? <RecordPanel incident={incident} /> : <p className="empty">Loading the record…</p>}
+        </aside>
+      </div>
+    </div>
+  );
+}
 
-    if (document.visibilityState !== "hidden") open();
-    document.addEventListener("visibilitychange", onVisibilityChange);
+function FeedList({ entries, thinking }: { entries: FeedEntry[]; thinking: boolean }) {
+  const list = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
 
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      close();
-    };
-  }, [id]);
-
-  const { messages, sendMessage, status, error, stop, clearError } = useChat({
-    id,
-    transport,
+  // Follow new entries while the reader is at the bottom; leave them alone if they scrolled up.
+  useEffect(() => {
+    const element = list.current;
+    if (element && pinned.current) element.scrollTop = element.scrollHeight;
   });
 
-  const [input, setInput] = useState("");
+  return (
+    <div
+      className="feed"
+      ref={list}
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+      }}
+      aria-live="polite"
+    >
+      {entries.length === 0 && (
+        <div className="feed-empty">
+          <h2>What's happening?</h2>
+          <p>
+            Describe the symptom, when it started and who is running the incident. The Guide opens the incident, keeps
+            the record, and reminds you when an update is due.
+          </p>
+        </div>
+      )}
+      {entries.map((entry) => (
+        <FeedEntryView key={entry.kind === "item" ? `seq-${entry.item.seq}` : `msg-${entry.message.id}`} entry={entry} />
+      ))}
+      {thinking && <p className="thinking">The Guide is thinking…</p>}
+    </div>
+  );
+}
 
-  const canSend = (status === "ready" || status === "error") && input.trim() !== "";
+function Composer({
+  disabled,
+  error,
+  onDismissError,
+  onSend,
+  empty,
+}: {
+  disabled: boolean;
+  error: string | undefined;
+  onDismissError: () => void;
+  onSend: (text: string) => void;
+  empty: boolean;
+}) {
+  const [text, setText] = useState("");
+  const [name, setName] = useState(authorName);
+  const canSend = !disabled && text.trim() !== "";
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
     if (!canSend) return;
-    clearError();
-    sendMessage({ text: input.trim() });
-    setInput("");
+    onSend(text.trim());
+    setText("");
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      e.currentTarget.form?.requestSubmit();
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      submit();
     }
   };
 
   return (
-    <div className="incident">
-      <header className="incident-header">
-        <a href="/">Incident Guide</a>
-        <span>Incident {id}</span>
-        <span className={connected ? "live" : "live off"}>{connected ? "Live" : "Reconnecting…"}</span>
-      </header>
-      <section className="chat">
-        <div className="messages">
-          {messages.map((message: UIMessage) => (
-            <div key={message.id} className={`message ${message.role}`}>
-              <strong>{message.role === "user" ? "You" : "Guide"}</strong>
-              <div>
-                {message.parts.map((part, idx) => {
-                  if (part.type === "text") {
-                    return (
-                      <p key={idx} className="msg-text">
-                        {part.text}
-                      </p>
-                    );
-                  }
-                  if (isToolUIPart(part)) {
-                    let marker = "";
-                    if (part.state === "input-streaming" || part.state === "input-available") {
-                      marker = " …";
-                    } else if (part.state === "output-available") {
-                      marker = " ✓";
-                    } else if (part.state === "output-error") {
-                      marker = " ✗ " + part.errorText;
-                    }
-                    return (
-                      <span key={idx} className="tool-chip">
-                        {getToolName(part)}
-                        {marker}
-                      </span>
-                    );
-                  }
-                  return null;
-                })}
-              </div>
-            </div>
-          ))}
-          {status === "submitted" && <p>Guide is thinking…</p>}
-          {error && (
-            <div className="chat-error" role="alert">
-              {error.message}
-              <button type="button" onClick={() => clearError()}>
-                Dismiss
-              </button>
-            </div>
-          )}
+    <form className="composer" onSubmit={submit}>
+      {error && (
+        <div className="composer-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="link-button" onClick={onDismissError}>
+            Dismiss
+          </button>
         </div>
-        <form onSubmit={handleSubmit}>
-          <textarea
-            rows={3}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Describe what's happening, e.g. Checkout API is throwing 5xx since 14:05. I'm IC."
+      )}
+      <textarea
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        rows={2}
+        maxLength={4000}
+        aria-label="Message to the Guide"
+        placeholder={
+          empty ? "e.g. Checkout API is throwing 5xx errors since 14:05. I'm IC." : "Tell the Guide what changed, or ask it something"
+        }
+      />
+      <div className="composer-row">
+        <label className="name-field">
+          <span>Posting as</span>
+          <input
+            value={name}
+            maxLength={40}
+            placeholder="your name"
+            onChange={(event) => setName(event.target.value)}
+            onBlur={() => setAuthorName(name)}
           />
-          <div className="chat-controls">
-            <button type="submit" disabled={!canSend}>
-              Send
-            </button>
-            {(status === "submitted" || status === "streaming") && (
-              <button type="button" onClick={() => stop()}>
-                Stop
-              </button>
-            )}
-          </div>
-        </form>
-      </section>
-      <aside className="record">
-        <h3>Record</h3>
-        {incident === null ? (
-          <p>Loading…</p>
-        ) : (
-          <>
-            {incident.number > 0 && (
-              <p className="incident-title">
-                INC-{incident.number}
-                {incident.title && ` ${incident.title}`}
-              </p>
-            )}
-            {incident.reminder && (
-              <div className="reminder" role="status">
-                {incident.reminder.text}{" "}
-                <span className="muted">
-                  {new Date(incident.reminder.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </span>
-              </div>
-            )}
-            {incident.nextUpdateDue && (
-              <p className="muted">
-                Next status update due at{" "}
-                {new Date(incident.nextUpdateDue).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-              </p>
-            )}
-            <dl>
-              <dt>Severity</dt>
-              <dd>{incident.severity ?? "not set"}</dd>
-              <dt>Status</dt>
-              <dd>{incident.status}</dd>
-              <dt>Service</dt>
-              <dd>{incident.service ?? "not set"}</dd>
-              <dt>Commander</dt>
-              <dd>{incident.roles.commander ?? "unassigned"}</dd>
-              <dt>Comms</dt>
-              <dd>{incident.roles.comms ?? "unassigned"}</dd>
-              <dt>Ops</dt>
-              <dd>{incident.roles.ops ?? "unassigned"}</dd>
-              <dt>Impact</dt>
-              <dd>{incident.impact ?? "unknown"}</dd>
-              <dt>Started</dt>
-              <dd>{new Date(incident.startedAt).toLocaleString()}</dd>
-              {incident.detectedAt && (
-                <>
-                  <dt>Detected</dt>
-                  <dd>{new Date(incident.detectedAt).toLocaleString()}</dd>
-                </>
-              )}
-              {incident.mitigatedAt && (
-                <>
-                  <dt>Mitigated</dt>
-                  <dd>{new Date(incident.mitigatedAt).toLocaleString()}</dd>
-                </>
-              )}
-              {incident.resolvedAt && (
-                <>
-                  <dt>Resolved</dt>
-                  <dd>{new Date(incident.resolvedAt).toLocaleString()}</dd>
-                </>
-              )}
-            </dl>
-            <JobView title="Opening" job={incident.opening} />
-            <h3>Timeline</h3>
-            {incident.timeline.length === 0 ? (
-              <p>None yet</p>
-            ) : (
-              <ol>
-                {incident.timeline.map((item, idx) => (
-                  <li key={idx}>
-                    {new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{" "}
-                    <span className="kind">{item.kind}</span> {item.text}
-                  </li>
-                ))}
-              </ol>
-            )}
-            <h3>Action items</h3>
-            {incident.actionItems.length === 0 ? (
-              <p>None yet</p>
-            ) : (
-              <ul>
-                {incident.actionItems.map((item) => (
-                  <li key={item.id}>
-                    {item.text}
-                    {item.owner ? ` (${item.owner})` : ""}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <JobView title="Postmortem" job={incident.postmortem} />
-            {incident.similarIncidents.length > 0 && (
-              <>
-                <h3>Similar past incidents</h3>
-                <ul>
-                  {incident.similarIncidents.map((sim) => (
-                    <li key={sim.id}>
-                      INC-{sim.number} {sim.title}
-                      {sim.resolvedAt && (
-                        <span className="muted"> (resolved {new Date(sim.resolvedAt).toLocaleDateString()})</span>
-                      )}
-                      {sim.openActionItems.length > 0 && (
-                        <ul>
-                          {sim.openActionItems.map((item, idx) => (
-                            <li key={idx}>{item}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {incident.postmortem.markdown && (
-              <>
-                <h3>Postmortem draft</h3>
-                <pre className="postmortem">{incident.postmortem.markdown}</pre>
-              </>
-            )}
-          </>
-        )}
-      </aside>
-    </div>
+        </label>
+        <button type="submit" className="primary" disabled={!canSend}>
+          Send
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CopyLinkButton() {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="secondary"
+      onClick={() => {
+        void navigator.clipboard.writeText(window.location.href).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        });
+      }}
+    >
+      {copied ? "Link copied" : "Copy link"}
+    </button>
   );
 }

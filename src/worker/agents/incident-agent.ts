@@ -2,8 +2,10 @@ import { Agent } from "agents";
 import {
   convertToModelMessages,
   createUIMessageStreamResponse,
+  InvalidToolInputError,
   isStepCount,
   isTextUIPart,
+  NoSuchToolError,
   safeValidateUIMessages,
   streamText,
   toUIMessageStream,
@@ -14,23 +16,29 @@ import {
   blankIncident,
   pendingSteps,
   type ActionItem,
+  type ActivityItem,
+  type ChatMessage,
   type Incident,
   type IncidentSnapshot,
   type Job,
   type SimilarIncident,
   type StepProgress,
 } from "../../shared/incident";
-import { EventHub } from "../events";
+import { ActivityLog, type NewActivity } from "../activity";
+import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { recordTools, type RecordAccess } from "../llm/tools";
 
-/** Whole chat request, history included. */
-const MAX_CHAT_BODY_BYTES = 256 * 1024;
+/** One chat request: the new message and a few settings. */
+const MAX_CHAT_BODY_BYTES = 64 * 1024;
 /** One message typed by the user. */
 const MAX_MESSAGE_CHARS = 4000;
 /** Messages of history sent to the model. */
 const MAX_HISTORY = 40;
+/** Activity items a new page gets on connect, and the most a reconnect replays. */
+const FEED_ON_CONNECT = 200;
+const MAX_REPLAY = 500;
 /**
  * Model calls per turn. Llama 3.3 makes one tool call per step, so a message holding five facts
  * takes five steps before the reply; the last step is always the reply.
@@ -50,14 +58,16 @@ const MINUTE = 60;
  *
  * Routes, under /agents/incident-agent/:id:
  * - GET  /            the record
- * - GET  /events      live record updates (Server-Sent Events)
- * - POST /chat        a chat turn: AI SDK UI messages in, a UI message stream (SSE) out
+ * - GET  /events      live record and activity (Server-Sent Events), replayed from Last-Event-ID
+ * - POST /chat        a chat turn: the new message in, a UI message stream (SSE) out
  * - POST /postmortem  start the postmortem again after a failure
+ * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
   initialState: Incident = blankIncident("");
 
   private readonly events = new EventHub();
+  private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
 
   private readonly record: RecordAccess = {
     read: () => this.state,
@@ -71,7 +81,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   onStateChanged(state: Incident | undefined) {
-    if (state) this.events.send("record", this.snapshot(state));
+    if (state) this.events.send({ event: "record", data: this.snapshot(state) });
   }
 
   async onRequest(request: Request): Promise<Response> {
@@ -82,7 +92,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
     if (path === "events") {
       if (request.method !== "GET") return methodNotAllowed("GET");
-      return this.events.connect("record", this.snapshot(this.state));
+      // The record first, then the activity the browser hasn't seen: everything after its last
+      // event id on a reconnect, or the latest items for a page that is just opening.
+      const after = lastEventId(request);
+      const missed = after === null ? this.activity.latest(FEED_ON_CONNECT) : this.activity.after(after, MAX_REPLAY);
+      return this.events.connect([{ event: "record", data: this.snapshot(this.state) }, ...missed.map(activityEvent)]);
     }
     if (path === "jobs") {
       if (request.method !== "GET") return methodNotAllowed("GET");
@@ -104,28 +118,43 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   // ---- Chat ----
 
+  /**
+   * A chat turn. The browser sends only its new message; the conversation comes from the
+   * activity log. The user's message is saved and broadcast before the model runs, and the
+   * reply is saved and broadcast when it is complete, even if the browser has gone away.
+   */
   private async chat(request: Request): Promise<Response> {
     const body = await readJson(request, MAX_CHAT_BODY_BYTES);
     if (!body.ok) return plainText(body.error, body.status);
-    const { messages: rawMessages, timeZone, workspace } = (body.value ?? {}) as {
-      messages?: unknown;
+    const { message: raw, timeZone, workspace, author } = (body.value ?? {}) as {
+      message?: unknown;
       timeZone?: unknown;
       workspace?: unknown;
+      author?: unknown;
     };
 
-    const validated = await safeValidateUIMessages({ messages: rawMessages });
+    const validated = await safeValidateUIMessages<ChatMessage>({ messages: [raw] });
     if (!validated.success) return plainText("The chat request was malformed.", 400);
-    const messages = validated.data.slice(-MAX_HISTORY);
-
-    const last = messages.at(-1);
-    if (last?.role !== "user") return plainText("The last message must come from the user.", 400);
-    const typed = last.parts.filter(isTextUIPart).map((part) => part.text).join("\n");
+    const [incoming] = validated.data;
+    if (incoming?.role !== "user") return plainText("Only a message from the user can be sent.", 400);
+    // Only text is accepted from the browser, and the server decides who it is from.
+    const parts = incoming.parts.filter(isTextUIPart);
+    const typed = parts.map((part) => part.text).join("\n").trim();
+    if (!typed) return plainText("The message is empty.", 400);
     if (typed.length > MAX_MESSAGE_CHARS) {
       return plainText(
         `Your message is ${typed.length.toLocaleString("en-US")} characters; the limit is ${MAX_MESSAGE_CHARS.toLocaleString("en-US")}. Shorten it and send it again.`,
         413,
       );
     }
+    if (this.activity.hasMessage(incoming.id)) return plainText("That message was already sent.", 409);
+    const name = safeAuthor(author);
+    const message: ChatMessage = {
+      id: incoming.id,
+      role: "user",
+      parts,
+      metadata: { source: "web", ...(name ? { author: name } : {}) },
+    };
 
     const zone = safeTimeZone(timeZone);
     // The first message opens the incident: code, not the model, starts the provisioning.
@@ -133,27 +162,51 @@ export class IncidentAgent extends Agent<Env, Incident> {
       await this.open(safeWorkspace(workspace), zone, typed);
     }
 
+    const history = this.activity.messages(MAX_HISTORY - 1);
+    this.addActivity({ at: new Date().toISOString(), type: "message", source: "web", ...(name ? { author: name } : {}), message });
+    const conversation = [...history, message];
+
     const result = streamText({
       model: chatModel(this.env),
       instructions: chatInstructions(this.state, new Date(), zone),
-      messages: await convertToModelMessages(messages),
-      tools: recordTools(this.record, { source: "web" }),
+      messages: await convertToModelMessages(conversation.map(withAuthorPrefix)),
+      tools: recordTools(this.record, { source: "web", ...(name ? { author: name } : {}) }),
       stopWhen: isStepCount(MAX_STEPS),
       // However many tools it calls, the turn ends in words.
       prepareStep: ({ stepNumber }) => (stepNumber >= MAX_STEPS - 1 ? { toolChoice: "none" } : undefined),
       temperature: 0.2,
       maxOutputTokens: 1024,
       timeout: { totalMs: 90_000 },
-      abortSignal: request.signal,
+      // No abortSignal: a reload or a closed tab must not cut the reply off half-way.
     });
 
-    return createUIMessageStreamResponse({
-      stream: toUIMessageStream({
-        stream: result.stream,
-        originalMessages: messages,
-        onError: describeChatError,
-      }),
+    let failure: string | null = null;
+    const replies = toUIMessageStream({
+      stream: result.stream,
+      originalMessages: conversation,
+      // Server-side ids, so the saved reply and the one the browser streamed are the same message.
+      generateMessageId: () => crypto.randomUUID(),
+      onError: (error) => {
+        const text = describeChatError(error);
+        if (!isToolInputError(error)) failure = text;
+        return text;
+      },
+      onEnd: ({ responseMessage }) => {
+        const said = responseMessage.parts.some((part) => isTextUIPart(part) && part.text.trim());
+        if (said) {
+          const reply: ChatMessage = { ...responseMessage, metadata: { source: "guide" } };
+          this.addActivity({ at: new Date().toISOString(), type: "message", source: "guide", message: reply });
+        } else {
+          this.notice(failure ?? "The Guide didn't reply. Send your message again.", "warning");
+        }
+      },
     });
+
+    // One branch streams to this browser; the other is read here to the end, so the reply is
+    // finished and saved even when the browser disconnects.
+    const [toBrowser, toStore] = replies.tee();
+    void this.keepAliveWhile(() => drain(toStore));
+    return createUIMessageStreamResponse({ stream: toBrowser });
   }
 
   // ---- Opening and Workflows ----
@@ -173,9 +226,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
     this.setJob(key, { status: "running", workflowId, steps: pendingSteps(steps) });
     try {
       await this.runWorkflow(workflow, params, { id: workflowId, agentBinding: "IncidentAgent" });
+      if (key === "postmortem") this.notice("Writing the postmortem. Its steps show under Postmortem in the record.");
     } catch (error) {
       console.error(`starting ${workflow} failed`, error);
       this.setJob(key, { ...this.state[key], status: "failed", error: "The Workflow couldn't be started." });
+      this.notice("The Workflow couldn't be started. Try again in a moment.", "warning");
     }
   }
 
@@ -208,6 +263,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
       error,
       steps: job.steps.map((step) => (step.status === "running" ? { ...step, status: "failed" } : step)),
     });
+    const what = key === "postmortem" ? "Writing the postmortem" : "Setting up the incident";
+    this.notice(`${what} failed: ${error}`, "warning");
   }
 
   /**
@@ -249,11 +306,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   incidentRegistered(input: { number: number; title: string }): void {
+    const first = this.state.number === 0;
     this.setState({ ...this.state, number: input.number, title: this.state.title || input.title });
+    if (first) this.notice(`Opened INC-${input.number}: ${this.state.title}.`);
   }
 
   similarIncidentsFound(similar: SimilarIncident[]): void {
+    const first = this.state.similarIncidents.length === 0;
     this.setState({ ...this.state, similarIncidents: similar.slice(0, 5) });
+    if (!first || similar.length === 0) return;
+    const lines = similar.slice(0, 3).map((match) => {
+      const open = match.openActionItems.length;
+      return `- **INC-${match.number}** ${match.title}${open ? ` (${open} open action item${open === 1 ? "" : "s"})` : ""}`;
+    });
+    this.notice(`This looks like incidents the team has had before:\n${lines.join("\n")}`);
   }
 
   postmortemReady(input: { markdown: string; actionItems: ActionItem[] }): void {
@@ -262,6 +328,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       actionItems: input.actionItems,
       postmortem: { ...this.state.postmortem, markdown: input.markdown },
     });
+    this.notice("The postmortem draft is ready, under Postmortem in the record.");
   }
 
   // ---- Reminders (the agent's scheduler) ----
@@ -274,15 +341,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const cadence = this.updateCadence(current);
     if (!cadence) return;
     const due = this.dueIn(cadence);
+    const text = "A status update is due. Post one for stakeholders, then tell me it's out.";
     this.setState({
       ...current,
       nextUpdateDue: due,
-      reminder: {
-        kind: "status-update",
-        at: new Date().toISOString(),
-        text: "A status update is due. Post one for stakeholders, then tell me it's out.",
-      },
+      reminder: { kind: "status-update", at: new Date().toISOString(), text },
     });
+    this.notice(text, "warning");
     await this.schedule(new Date(due), "statusUpdateDue", { due });
   }
 
@@ -290,14 +355,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
   async commanderCheck(): Promise<void> {
     const current = this.state;
     if (current.status === "resolved" || current.roles.commander) return;
-    this.setState({
-      ...current,
-      reminder: {
-        kind: "no-commander",
-        at: new Date().toISOString(),
-        text: "Nobody is incident commander yet. Who is running this incident?",
-      },
-    });
+    const text = "Nobody is incident commander yet. Who is running this incident?";
+    this.setState({ ...current, reminder: { kind: "no-commander", at: new Date().toISOString(), text } });
+    this.notice(text, "warning");
   }
 
   // ---- Record changes ----
@@ -363,6 +423,62 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   private snapshot(state: Incident): IncidentSnapshot {
     return { agent: "IncidentAgent", id: this.name, state };
+  }
+
+  // ---- Activity feed ----
+
+  /** Saves an item to the feed and sends it to every open browser. */
+  private addActivity(item: NewActivity): ActivityItem | null {
+    const saved = this.activity.append(item);
+    if (saved) this.events.send(activityEvent(saved));
+    return saved;
+  }
+
+  /** A line from the Guide in the feed that isn't a chat reply: reminders, milestones, failures. */
+  private notice(text: string, tone: "info" | "warning" = "info"): void {
+    this.addActivity({ at: new Date().toISOString(), type: "notice", source: "guide", tone, text });
+  }
+}
+
+function activityEvent(item: ActivityItem): ServerEvent {
+  return { event: "activity", data: item, id: item.seq };
+}
+
+/** Shows the model who wrote each message, e.g. "[Priya] I'm IC", so roles go to the right person. */
+function withAuthorPrefix(message: ChatMessage): ChatMessage {
+  const author = message.metadata?.author;
+  if (message.role !== "user" || !author) return message;
+  const first = message.parts.findIndex(isTextUIPart);
+  if (first < 0) return message;
+  return {
+    ...message,
+    parts: message.parts.map((part, index) =>
+      index === first && isTextUIPart(part) ? { ...part, text: `[${author}] ${part.text}` } : part,
+    ),
+  };
+}
+
+/** A display name from the browser: letters, digits, spaces and simple punctuation, at most 40 characters. */
+function safeAuthor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/[^\p{L}\p{N} .'_-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return name || undefined;
+}
+
+function isToolInputError(error: unknown): boolean {
+  return InvalidToolInputError.isInstance(error) || NoSuchToolError.isInstance(error);
+}
+
+async function drain(stream: ReadableStream<unknown>): Promise<void> {
+  const reader = stream.getReader();
+  try {
+    while (!(await reader.read()).done) {
+      // Reading is the point: it lets the reply run to the end.
+    }
+  } catch (error) {
+    console.warn("chat reply stream failed", error);
+  } finally {
+    reader.releaseLock();
   }
 }
 

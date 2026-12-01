@@ -2,6 +2,7 @@
  * The incident record: the IncidentAgent's state, and what the web app shows.
  * Shared by the Worker and the client. See "Data model" in docs/DESIGN.md.
  */
+import type { UIMessage } from "ai";
 
 export const SOURCES = ["web", "slack", "jira", "github", "cloudflare", "guide"] as const;
 export type Source = (typeof SOURCES)[number];
@@ -174,6 +175,20 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
   };
 }
 
+/** Who wrote a chat message; carried in the message's metadata. */
+export type MessageMeta = { author?: string; source?: Source };
+
+/** A chat message as the AI SDK's chat hook holds it. */
+export type ChatMessage = UIMessage<MessageMeta>;
+
+/**
+ * One entry in an incident's activity feed: chat from the web (and later Slack), the Guide's
+ * replies, and notices such as reminders. `seq` orders the feed and is the SSE event id.
+ */
+export type ActivityItem =
+  | { seq: number; at: string; type: "message"; source: Source; author?: string; message: ChatMessage }
+  | { seq: number; at: string; type: "notice"; source: Source; tone: "info" | "warning"; text: string };
+
 /** Progress a Workflow reports to its agent. */
 export type StepProgress = {
   step: string;
@@ -181,8 +196,14 @@ export type StepProgress = {
   detail?: string;
 };
 
-/** Live updates on GET /agents/incident-agent/:id/events: one `record` event per change. */
+/**
+ * Live updates on GET /agents/incident-agent/:id/events:
+ * - `record`: the whole record, on connect and after every change (no SSE id).
+ * - `activity`: one ActivityItem, with its `seq` as the SSE id. On connect, the stream replays
+ *   the items after `Last-Event-ID` (or `?after=`), or the latest ones for a new page.
+ */
 export type RecordEvent = IncidentSnapshot;
+export type ActivityEvent = ActivityItem;
 
 /** What GET /agents/incident-agent/:id returns. */
 export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident };
