@@ -4,16 +4,44 @@
 
 Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. The Guide listens to the Slack channel and the web chat and keeps one structured record (severity, status, roles, impact, timeline, action items), then keeps Slack, Jira and the web view in step as the incident moves. It reads the service's Cloudflare analytics and logs to pin down what is failing and exactly when it started, checks GitHub and the Cloudflare audit log for changes that line up with that moment, reminds the channel when a status update is due, and, once the incident is resolved, a durable Workflow drafts a blameless postmortem. It also remembers past incidents, so it can tell you when this one looks familiar.
 
-**Status:** the Worker, both agents and both Workflows are scaffolded and run locally; the features are being built. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
+**Status:** running locally: chat with Llama 3.3 that keeps the incident record, both Workflows with live progress, and reminders. Slack, Jira, GitHub and the Cloudflare dashboards are still to be connected. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
 
 ## How it meets the assignment
 
 | Component | How Incident Guide covers it | Status |
 |---|---|---|
-| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | In progress: chat replies stream from Llama 3.3 and update the record through eight validated tools; suspected changes and the postmortem come later ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)) |
-| Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Scaffolded: agent and Workflow classes and bindings exist, no behavior yet ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4)) |
+| LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | Working: chat replies stream from Llama 3.3 and update the record through eight validated tools ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)); it also titles each incident and writes the postmortem's analysis and action items ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4)). Suspected-change reasons come with [#17](https://github.com/tacomaboy/cf_ai_incident_guide/issues/17) |
+| Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Working: the first chat message starts `IncidentOpenWorkflow` and resolving starts `PostmortemWorkflow`, with each step's progress live in the web view; status-update and commander reminders run on the agent's scheduler. The Jira, Slack, metrics and GitHub steps wait for their channels ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4), then [#14](https://github.com/tacomaboy/cf_ai_incident_guide/issues/14) to [#19](https://github.com/tacomaboy/cf_ai_incident_guide/issues/19)) |
 | User input (chat or voice) | Web chat beside a live incident panel (HTTP in, SSE streaming out), and the incident's own Slack channel | In progress: a temporary test page chats with an incident over HTTP and SSE; the real UI is next ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)) |
-| Memory or state | Incident record, activity feed and outbox per incident in the agent's SQLite storage; a `TeamAgent` per workspace holds routing, past incidents and their learnings | Scaffolded: both agents keep their state in SQLite-backed Durable Objects ([#6](https://github.com/tacomaboy/cf_ai_incident_guide/issues/6)) |
+| Memory or state | Incident record, activity feed and outbox per incident in the agent's SQLite storage; a `TeamAgent` per workspace holds routing, past incidents and their learnings | In progress: each incident's record lives in its agent's state; the `TeamAgent` numbers incidents and finds similar resolved ones from their postmortems. Conversation history comes with [#6](https://github.com/tacomaboy/cf_ai_incident_guide/issues/6) |
+
+## How it's built
+
+```mermaid
+flowchart LR
+  B[Browser] -->|"POST /chat"| W[Worker]
+  B -.->|"GET /events (SSE)"| W
+  W --> IA["IncidentAgent<br/>one per incident"]
+  IA -->|"first message"| OW[IncidentOpenWorkflow]
+  IA -->|"resolved"| PW[PostmortemWorkflow]
+  OW -->|"step progress (RPC)"| IA
+  PW -->|"step progress (RPC)"| IA
+  OW --> TA["TeamAgent<br/>one per workspace"]
+  PW --> TA
+  IA -->|Llama 3.3| AI[Workers AI]
+  PW -->|Llama 3.3| AI
+```
+
+Every piece is one of three kinds, chosen by what it has to guarantee:
+
+| Piece | Kind | Why that kind |
+|---|---|---|
+| Routing, webhooks, the React app's files | Plain Worker code | Holds no state, so it needs no coordination: it checks a request, then hands it to the right agent or serves a file. |
+| `IncidentAgent` | Agent (Durable Object) | An incident's record needs exactly one owner. The web chat, Workflow progress and scheduled reminders all change it, and a single Durable Object applies those changes one at a time, keeps the record in its own storage, and holds the open SSE streams that push each change to every browser. Reminders use the agent's scheduler, because they depend on the record (severity, the last status update) and are moved or cancelled as it changes. |
+| `TeamAgent` | Agent (Durable Object) | Incident numbers must never repeat, and the index of past incidents outlives any one incident, so the workspace gets its own single owner. |
+| `IncidentOpenWorkflow`, `PostmortemWorkflow` | Workflows | Multi-step jobs that call the model and outside systems and take tens of seconds. Each step's result is saved, and a failed step is retried on its own (three times, with backoff), so a timeout or a redeploy resumes the job from the last finished step instead of starting over or losing it. The agent starts them and only records their progress; it never holds a long job in memory. When it restarts, it asks the engine how its runs stand, so a callback missed during a redeploy doesn't leave a job showing "running". |
+
+**How a run flows.** The first chat message on a new incident makes the agent start `IncidentOpenWorkflow` (code decides this, not the model). Each step reports `running` and then `done`, `skipped` or `failed` back to the agent over RPC. The agent writes that into the record, and its SSE stream pushes the record to every open browser, so the web view ticks through the steps live. Resolving the incident from the chat starts `PostmortemWorkflow` the same way, and its last step saves the draft to the record and files the incident's learnings with the `TeamAgent`, which later incidents use to find similar ones.
 
 ## Running it
 
@@ -27,7 +55,7 @@ npx wrangler login
 npm run dev
 ```
 
-Then open http://localhost:5173 and choose **Open a test incident** to chat with the Guide: tell it what's happening ("Checkout API is throwing 5xx since 14:05. I'm IC.") and watch the record beside the chat fill in. The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
+Then open http://localhost:5173 and choose **Open a test incident** to chat with the Guide: tell it what's happening ("Checkout API is throwing 5xx since 14:05. I'm IC.") and watch the record beside the chat fill in and the opening steps tick by. Say it's resolved to watch the postmortem being written. Reminders come every minute in demo mode (`DEMO_MODE` in `wrangler.jsonc`). The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
 
 The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production.
 
@@ -47,8 +75,9 @@ The project is hand-built on the Agents SDK rather than generated from Cloudflar
 |---|---|
 | `src/worker/index.ts` | Worker entry: health check, webhook routes, and `routeAgentRequest` for the agents |
 | `src/worker/agents/` | `IncidentAgent` (one per incident) and `TeamAgent` (one per workspace) |
-| `src/worker/workflows/` | `IncidentOpenWorkflow` and `PostmortemWorkflow` |
-| `src/worker/llm/` | The chat model (defined once, in `model.ts`), the system prompt, and the record tools with their validation |
+| `src/worker/workflows/` | `IncidentOpenWorkflow` and `PostmortemWorkflow`, the base class that reports each step's progress, and the postmortem's Markdown template |
+| `src/worker/llm/` | The chat model (defined once, in `model.ts`), the system prompt, the record tools with their validation, and the Workflows' prompts |
+| `src/worker/events.ts` | Server-Sent Events from an agent to every open browser |
 | `src/shared/` | The incident record type, shared by the Worker and the React app |
 | `src/worker/webhooks.ts` | `/webhooks/slack` and `/webhooks/jira` (stubs for now) |
 | `src/client/` | The React app |
@@ -57,8 +86,12 @@ The project is hand-built on the Agents SDK rather than generated from Cloudflar
 | Route | Handled by |
 |---|---|
 | `/api/health` | The Worker |
-| `/agents/incident-agent/:id/*` | That incident's `IncidentAgent` |
-| `/agents/team-agent/:id/*` | That workspace's `TeamAgent` |
+| `GET /agents/incident-agent/:id` | That incident's `IncidentAgent`: the record |
+| `GET /agents/incident-agent/:id/events` | Live record updates, as Server-Sent Events |
+| `POST /agents/incident-agent/:id/chat` | A chat turn; the reply streams back as Server-Sent Events |
+| `POST /agents/incident-agent/:id/postmortem` | Runs the postmortem again after a failure |
+| `GET /agents/incident-agent/:id/jobs` | How the Workflows engine sees this incident's runs; also settles any run whose callback was missed |
+| `GET /agents/team-agent/:id` | That workspace's `TeamAgent`: its incidents |
 | `/webhooks/slack`, `/webhooks/jira` | The Worker (stubs that answer 501 until [#15](https://github.com/tacomaboy/cf_ai_incident_guide/issues/15) and [#16](https://github.com/tacomaboy/cf_ai_incident_guide/issues/16)) |
 | anything else | The React app |
 
