@@ -14,14 +14,20 @@ const MAX_NEW_ACTIONS = 3;
 /** A short title for a new incident, from the first thing the reporter said. */
 export async function writeTitle(env: Env, description: string): Promise<string> {
   const fallback = shorten(description.replace(/\s+/g, " ").trim(), MAX_TITLE) || "Untitled incident";
-  const { text } = await generateText({
+  // A title is a nicety: if the model is unavailable, the incident opens under the reporter's words.
+  const text = await generateText({
     model: chatModel(env),
     instructions:
       "You name production incidents. Reply with a title of at most eight words naming the affected service and the symptom, e.g. 'Checkout API returning 5xx errors'. Describe what broke, never the fix or the outcome. No quotes, no ending punctuation, nothing else.",
     prompt: description,
     temperature: 0,
     maxOutputTokens: 40,
-  });
+  })
+    .then((result) => result.text)
+    .catch((error: unknown) => {
+      console.warn("writing a title failed; using the description", error instanceof Error ? error.message : error);
+      return "";
+    });
   const title = text.split("\n")[0]?.replace(/^["'*#\s]+|["'*.\s]+$/g, "").trim() ?? "";
   return title ? shorten(title, MAX_TITLE) : fallback;
 }

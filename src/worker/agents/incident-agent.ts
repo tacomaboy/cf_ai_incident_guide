@@ -1,4 +1,4 @@
-import { Agent, getAgentByName } from "agents";
+import { Agent, getAgentByName, type Connection } from "agents";
 import {
   convertToModelMessages,
   createUIMessageStreamResponse,
@@ -15,6 +15,7 @@ import {
   OPENING_STEPS,
   POSTMORTEM_STEPS,
   blankIncident,
+  upgradeIncident,
   pendingSteps,
   type ActionItem,
   type ActivityItem,
@@ -76,9 +77,18 @@ export class IncidentAgent extends Agent<Env, Incident> {
   };
 
   async onStart() {
-    if (this.state.id !== this.name) this.setState({ ...this.state, id: this.name });
+    // Records saved before a field was added (or removed) are brought up to the current shape.
+    const stored = this.state as Incident & { reminder?: unknown };
+    if (stored.id !== this.name || !stored.alerts || "reminder" in stored) {
+      this.setState(upgradeIncident({ ...stored, id: this.name }));
+    }
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
+  }
+
+  /** Only the agent's own code changes the record: never a client (see the WebSocket note in index.ts). */
+  validateStateChange(_next: Incident, source: Connection | "server"): void {
+    if (source !== "server") throw new Error("The incident record can't be changed by a client.");
   }
 
   onStateChanged(state: Incident | undefined) {
@@ -275,15 +285,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (key) this.setJob(key, { ...this.state[key], status: "done" });
   }
 
-  async onWorkflowError(workflowName: string, workflowId: string, error: string): Promise<void> {
+  async onWorkflowError(workflowName: string, workflowId: string, rawError: string): Promise<void> {
     const key = this.jobFor(workflowName, workflowId);
     if (!key) return;
+    const error = describeWorkflowError(rawError);
     const job = this.state[key];
     this.setJob(key, {
       ...job,
       status: "failed",
       error,
-      steps: job.steps.map((step) => (step.status === "running" ? { ...step, status: "failed" } : step)),
+      steps: job.steps.map((step) =>
+        step.status === "running" || (step.status === "failed" && step.detail === rawError)
+          ? { ...step, status: "failed", detail: error }
+          : step,
+      ),
     });
     const what = key === "postmortem" ? "Writing the postmortem" : "Setting up the incident";
     this.notice(`${what} failed: ${error}`, "warning");
@@ -380,31 +395,24 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   // ---- Reminders (the agent's scheduler) ----
 
-  /** Scheduled: a status update is due. Reschedules itself until the incident resolves. */
+  /**
+   * Scheduled for the moment the next status update falls due. Raises the alert, which stays up
+   * (one bar at the top of the page, no feed notices) until an update is posted, severity drops
+   * or the incident resolves; commit() books the next due time when one of those happens.
+   */
   async statusUpdateDue(payload: { due: string }): Promise<void> {
     const current = this.state;
-    // A newer schedule replaced this one: a status update went out, or severity changed.
+    // A newer schedule replaced this one: an update went out, or severity changed.
     if (current.status === "resolved" || current.nextUpdateDue !== payload.due) return;
-    const cadence = this.updateCadence(current);
-    if (!cadence) return;
-    const due = this.dueIn(cadence);
-    const text = "A status update is due. Post one for stakeholders, then tell me it's out.";
-    this.setState({
-      ...current,
-      nextUpdateDue: due,
-      reminder: { kind: "status-update", at: new Date().toISOString(), text },
-    });
-    this.notice(text, "warning");
-    await this.schedule(new Date(due), "statusUpdateDue", { due });
+    if (!this.updateCadence(current) || current.alerts.statusUpdateDueSince) return;
+    this.setState({ ...current, alerts: { ...current.alerts, statusUpdateDueSince: payload.due } });
   }
 
-  /** Scheduled once, a few minutes after opening: nudges if nobody is running the incident. */
+  /** Scheduled once, a few minutes after opening: raises an alert if nobody is running the incident. */
   async commanderCheck(): Promise<void> {
     const current = this.state;
-    if (current.status === "resolved" || current.roles.commander) return;
-    const text = "Nobody is incident commander yet. Who is running this incident?";
-    this.setState({ ...current, reminder: { kind: "no-commander", at: new Date().toISOString(), text } });
-    this.notice(text, "warning");
+    if (current.status === "resolved" || current.roles.commander || current.alerts.noCommanderSince) return;
+    this.setState({ ...current, alerts: { ...current.alerts, noCommanderSince: new Date().toISOString() } });
   }
 
   // ---- Record changes ----
@@ -415,7 +423,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     let updated: Incident = { ...next };
 
     if (updated.status === "resolved") {
-      updated = { ...updated, nextUpdateDue: undefined, reminder: undefined };
+      updated = { ...updated, nextUpdateDue: undefined, alerts: {} };
       this.setState(updated);
       if (previous.status !== "resolved") {
         await this.cancelReminders();
@@ -424,22 +432,26 @@ export class IncidentAgent extends Agent<Env, Incident> {
       return;
     }
 
-    if (updated.roles.commander && updated.reminder?.kind === "no-commander") {
-      updated = { ...updated, reminder: undefined };
-    }
+    let alerts = { ...updated.alerts };
+    if (updated.roles.commander) delete alerts.noCommanderSince;
 
+    // Status updates: SEV1 and SEV2 only. A posted update (a `comms` timeline entry) clears an
+    // overdue one and books the next; going up a severity can bring the due time forward.
     const cadence = this.updateCadence(updated);
     const updatePosted = countComms(updated) > countComms(previous);
-    let schedule: string | null = null;
+    let nextUpdateDue = updated.nextUpdateDue;
     if (!cadence) {
-      if (updated.nextUpdateDue || updated.reminder?.kind === "status-update") {
-        updated = { ...updated, nextUpdateDue: undefined, reminder: updated.reminder?.kind === "status-update" ? undefined : updated.reminder };
-      }
-    } else if (!updated.nextUpdateDue || updatePosted || updated.severity !== previous.severity) {
-      schedule = this.dueIn(cadence);
-      updated = { ...updated, nextUpdateDue: schedule };
-      if (updatePosted && updated.reminder?.kind === "status-update") updated = { ...updated, reminder: undefined };
+      nextUpdateDue = undefined;
+      delete alerts.statusUpdateDueSince;
+    } else if (updatePosted || !nextUpdateDue) {
+      nextUpdateDue = this.dueIn(cadence);
+      delete alerts.statusUpdateDueSince;
+    } else if (updated.severity !== previous.severity && !alerts.statusUpdateDueSince) {
+      const sooner = this.dueIn(cadence);
+      if (sooner < nextUpdateDue) nextUpdateDue = sooner;
     }
+    const schedule = nextUpdateDue && nextUpdateDue !== previous.nextUpdateDue ? nextUpdateDue : null;
+    updated = { ...updated, nextUpdateDue, alerts };
 
     this.setState(updated);
     if (schedule) await this.schedule(new Date(schedule), "statusUpdateDue", { due: schedule });
@@ -510,6 +522,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private notice(text: string, tone: "info" | "warning" = "info"): void {
     this.addActivity({ at: new Date().toISOString(), type: "notice", source: "guide", tone, text });
   }
+}
+
+/** A Workflow's failure in words for the page; the raw error stays in the logs. */
+function describeWorkflowError(error: string): string {
+  if (/daily free allocation|neurons/i.test(error)) {
+    return "this Cloudflare account has used up its free daily Workers AI allowance. It resets at midnight UTC.";
+  }
+  if (/Failed after \d+ attempts/i.test(error)) return "Workers AI kept failing, even after retries.";
+  return error.length > 200 ? `${error.slice(0, 199)}…` : error;
 }
 
 function activityEvent(item: ActivityItem): ServerEvent {

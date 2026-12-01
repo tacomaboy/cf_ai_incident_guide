@@ -81,11 +81,15 @@ export type SimilarIncident = {
   openActionItems: string[];
 };
 
-/** The latest reminder the Guide raised, until someone acts on it. */
-export type Reminder = {
-  kind: "status-update" | "no-commander";
-  at: string;
-  text: string;
+/**
+ * What needs someone's attention right now, shown as one bar at the top of the incident page.
+ * Each is set while it applies and cleared the moment it doesn't; nothing is posted to the feed.
+ */
+export type Alerts = {
+  /** A status update is due: when it fell due. Cleared when one is posted, severity drops, or it resolves. */
+  statusUpdateDueSince?: string;
+  /** Nobody is incident commander: since when the Guide started asking. Cleared once someone is. */
+  noCommanderSince?: string;
 };
 
 export type Incident = {
@@ -119,8 +123,9 @@ export type Incident = {
   suspectedChanges: SuspectedChange[];
   actionItems: ActionItem[];
   similarIncidents: SimilarIncident[];
+  /** When the next status update is due (SEV1 and SEV2 only). */
   nextUpdateDue?: string;
-  reminder?: Reminder;
+  alerts: Alerts;
   /** IncidentOpenWorkflow: provisioning across systems. */
   opening: Job;
   /** PostmortemWorkflow, and the draft it produced. */
@@ -170,9 +175,19 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
     suspectedChanges: [],
     actionItems: [],
     similarIncidents: [],
+    alerts: {},
     opening: { status: "none", steps: [] },
     postmortem: { status: "none", steps: [] },
   };
+}
+
+/**
+ * A stored record brought up to the current shape: fields added since it was saved get their
+ * defaults, and fields that were removed are dropped.
+ */
+export function upgradeIncident(stored: Incident): Incident {
+  const { reminder: _removed, ...rest } = stored as Incident & { reminder?: unknown };
+  return { ...blankIncident(stored.id, new Date(stored.startedAt)), ...rest, alerts: stored.alerts ?? {} };
 }
 
 /** Who wrote a chat message; carried in the message's metadata. */
