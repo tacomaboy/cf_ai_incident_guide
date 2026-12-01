@@ -114,6 +114,8 @@ The web app only needs the server to push to it; everything the user does is an 
 - **Live updates:** each open incident page holds one `EventSource` on the agent's `/events` endpoint. It carries record changes, activity (including Slack messages and Jira changes), Workflow progress and reminders.
 - **Nothing lost on reconnect:** each event's SSE `id` is its activity-feed sequence number. `EventSource` reconnects by itself and sends `Last-Event-ID`; the agent replays everything after that id, then carries on live.
 
+**Built so far (#4):** `/events` sends a `record` event carrying the whole record on connect and after every change, so Workflow progress and reminders, which live in the record, arrive live. A reconnecting browser gets the current record at once, which is all the replay the record needs. Event ids and replay arrive with the activity feed (#5, #6). Streams end after five minutes and the browser reconnects, and hidden tabs close their stream.
+
 **Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
 
 **The cost:** a Durable Object can hibernate while holding WebSockets, but not while holding an SSE stream, so an incident's agent stays in memory (and is billed for duration) while someone has its page open. That is fine at demo scale and modest for a live incident. To keep it bounded, hidden tabs close their stream (Page Visibility API) and reopen it when shown, and the agent ends idle streams after a few minutes so the browser reconnects.
@@ -133,6 +135,16 @@ So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) i
 | `similar` | Asks the `TeamAgent` for similar past incidents and posts any matches |
 
 Each step is idempotent and retried on its own, so a Slack outage during provisioning doesn't leave a half-open incident.
+
+**When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
+
+**Built so far (#4):** `record` and `similar` work. `jira`, `slack`, `link`, `signals` and `changes` run as steps that report "not connected yet" and name their issue, so the web view shows the whole plan; each gets its body when its channel lands (#14 to #19).
+
+**Missed callbacks.** When an agent starts, and on `GET /agents/incident-agent/:id/jobs`, it asks the Workflows engine how each job it shows as running really stands. If a run finished or failed while the agent missed the callback, for example during a redeploy, the record is settled from the engine's answer instead of showing "running" forever.
+
+**Redeploys, as tested locally (2026-12-01).** Reloading the Worker's code while a postmortem was in its `analysis` step didn't lose the job: it finished about ten seconds later. Killing the dev server mid-step is different. The local engine (Miniflare) keeps the run marked `running` but doesn't resume it after a process restart; it only re-runs an instance when it is explicitly resumed or restarted. Cloudflare's Workflows resume interrupted runs from the last finished step, so the real check is a redeploy during a run on the deployed app (#7).
+
+**Progress.** A shared base class (`TrackedWorkflow`) wraps each `step.do`. Before the step it reports `running`, and afterwards `done`, `skipped` or `failed` with a short detail, through the Agents SDK's `reportProgress` (an RPC to the agent). The agent writes that into the record's `opening` or `postmortem` job, and the SSE stream pushes it to every browser. Progress reports are best effort: a failed report never fails the step. A run's id is chosen by the agent and recorded before the run starts, so callbacks from a run the record no longer tracks are ignored.
 
 ## Listening to Slack
 
@@ -176,6 +188,8 @@ type Source = "web" | "slack" | "jira" | "github" | "cloudflare" | "guide";
 
 type Incident = {
   id: string;
+  workspace?: string;             // the TeamAgent it belongs to; set when it opens
+  timeZone?: string;              // the reporter's IANA time zone, for the postmortem's times
   number: number;                 // per-workspace sequence: INC-42, #inc-42-...
   title: string;
   service?: string;               // drives the GitHub scan
@@ -183,6 +197,7 @@ type Incident = {
   status: "investigating" | "identified" | "monitoring" | "resolved";
   startedAt: string;              // ISO time; moved to the metric onset when that is earlier
   detectedAt?: string;            // when a person or alert first noticed
+  mitigatedAt?: string;           // first move to monitoring; later, the metric recovery
   resolvedAt?: string;
   roles: { commander?: string; comms?: string; ops?: string };
   impact?: string;                // in words
@@ -192,8 +207,18 @@ type Incident = {
   signals: { at: string; metric: string; value: number; baseline: number; summary: string; dashboardUrl: string }[];
   suspectedChanges: { source: "github" | "cloudflare"; where: string; kind: "pr" | "commit" | "release" | "deploy" | "config"; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out" }[];
   actionItems: { id: string; text: string; owner?: string; done: boolean; jiraKey?: string }[];
+  similarIncidents: { id: string; number: number; title: string; resolvedAt?: string; summary?: string; openActionItems: string[] }[];
   nextUpdateDue?: string;
-  postmortem: { status: "none" | "drafting" | "ready" | "failed"; step?: string; markdown?: string };
+  reminder?: { kind: "status-update" | "no-commander"; at: string; text: string }; // until someone acts on it
+  opening: Job;                   // IncidentOpenWorkflow
+  postmortem: Job & { markdown?: string };
+};
+
+type Job = {
+  status: "none" | "running" | "done" | "failed";
+  workflowId?: string;
+  steps: { name: string; label: string; status: "pending" | "running" | "done" | "skipped" | "failed"; detail?: string }[];
+  error?: string;
 };
 ```
 
@@ -220,7 +245,7 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 | Step | Kind | Output |
 |---|---|---|
 | `snapshot` | code | Record, activity feed (web, Slack and Jira), confirmed suspects and the Cloudflare metrics for the incident window, frozen at resolve time |
-| `timeline` | LLM + code | Cleaned, ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery, never by the model. |
+| `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery (until #19, from the start, detection, first move to monitoring and resolve times), never by the model. |
 | `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers |
 | `actions` | LLM | Action items merged with those raised during the incident, deduplicated, with owners where named |
 | `assemble` | code | Markdown postmortem from a fixed template |
@@ -228,9 +253,19 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
 Each step reports progress to the agent, so every channel can show which step is running.
 
+**The timeline step is code only.** An earlier plan had the model reword the timeline. The tools already write each entry as a short sentence, and rewording risked changing a fact or a time for little gain, so the timeline is copied from the record as is.
+
+**Starting it.** Resolving the incident (the `resolve_incident` tool, from the chat) starts the Workflow: the agent sees the status change to resolved and starts it in code. If a run fails, `POST /agents/incident-agent/:id/postmortem` starts a fresh one.
+
+**What testing showed (2026-12-01).** The first drafts gave action items to people who appear nowhere in the record, padded "What went well" with things the record doesn't say, and used the resolve time as the mitigation time because the model went straight to resolving. Now an owner is kept only if the record names that person, the analysis prompt requires every point to be supported by the record ("Not recorded." otherwise), at most three action items are suggested, and the chat prompt has the model mark the fix time with `set_status` monitoring before resolving.
+
+**Built so far (#4):** every step works except Jira and Slack, which wait for #16 and #15. `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents.
+
 ## Reminders
 
 When severity is set to SEV1 or SEV2, the agent schedules recurring "status update due" reminders (every 30 or 60 minutes; 1 minute in demo mode), posted in Slack and the web view, plus a one-off nudge if nobody is commander after five minutes. Reminders are cancelled when the incident resolves.
+
+**How they're scheduled.** Each reminder is a one-off `this.schedule` call that books the next one when it fires, rather than a fixed interval, because the due time moves. A status update posted (a `comms` timeline entry) or a severity change books a new due time. The superseded reminder still fires but sees that the record's `nextUpdateDue` no longer matches it, and does nothing. The latest reminder sits in the record until someone acts on it: a `comms` entry clears a status-update reminder, and naming a commander clears the commander nudge. Demo mode (`DEMO_MODE` in `wrangler.jsonc`) shortens both to one minute.
 
 ## Requirements coverage
 
@@ -263,6 +298,7 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 
 ## Open questions
 
+- Confirm on the deployed app that a redeploy during a Workflow run resumes it from the last finished step (#7); the local engine can't show this (see "Redeploys, as tested locally").
 - ~~How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns?~~ Reliable enough to keep tools, with one call per step (see "What testing showed" above). Still to measure: how it does on batches of Slack messages (#15).
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
 - Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.

@@ -100,3 +100,68 @@ main {
   color: #6b7280;
   margin: 0 0.25rem;
 }
+
+.live {
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+
+.live::before {
+  content: "● ";
+  color: #16a34a;
+}
+
+.live.off::before {
+  color: #d97706;
+}
+
+.muted {
+  font-size: 0.85rem;
+  color: #6b7280;
+}
+
+.reminder {
+  border: 1px solid rgba(217, 119, 6, 0.5);
+  background-color: rgba(217, 119, 6, 0.12);
+  border-radius: 6px;
+  padding: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.job {
+  list-style: none;
+  padding-left: 0;
+}
+
+.step.pending {
+  color: #6b7280;
+}
+
+.step.failed {
+  color: #dc2626;
+}
+
+.step.skipped {
+  color: #6b7280;
+  opacity: 0.7;
+}
+
+.detail {
+  font-size: 0.85rem;
+  color: #6b7280;
+  margin-left: 0.5rem;
+}
+
+.postmortem {
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 6px;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.incident-title {
+  font-weight: bold;
+}

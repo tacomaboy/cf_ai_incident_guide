@@ -55,8 +55,44 @@ export type ActionItem = {
   jiraKey?: string;
 };
 
+/** One step of a Workflow run, as the web app shows it. */
+export type JobStep = {
+  name: string;
+  label: string;
+  status: "pending" | "running" | "done" | "skipped" | "failed";
+  detail?: string;
+};
+
+/** A Workflow run the agent started, and where it has got to. */
+export type Job = {
+  status: "none" | "running" | "done" | "failed";
+  workflowId?: string;
+  steps: JobStep[];
+  error?: string;
+};
+
+export type SimilarIncident = {
+  id: string;
+  number: number;
+  title: string;
+  resolvedAt?: string;
+  summary?: string;
+  openActionItems: string[];
+};
+
+/** The latest reminder the Guide raised, until someone acts on it. */
+export type Reminder = {
+  kind: "status-update" | "no-commander";
+  at: string;
+  text: string;
+};
+
 export type Incident = {
   id: string;
+  /** The TeamAgent this incident belongs to; set when it opens. */
+  workspace?: string;
+  /** IANA time zone of the person who opened it, for times in the postmortem. */
+  timeZone?: string;
   /** Per-workspace sequence: INC-42, #inc-42-... (0 until the TeamAgent assigns one). */
   number: number;
   title: string;
@@ -68,6 +104,8 @@ export type Incident = {
   startedAt: string;
   /** When a person or alert first noticed. */
   detectedAt?: string;
+  /** When a fix or rollback took effect (status first moved to monitoring); later, the metric recovery. */
+  mitigatedAt?: string;
   resolvedAt?: string;
   roles: Partial<Record<Role, string>>;
   /** In words. */
@@ -79,9 +117,42 @@ export type Incident = {
   signals: Signal[];
   suspectedChanges: SuspectedChange[];
   actionItems: ActionItem[];
+  similarIncidents: SimilarIncident[];
   nextUpdateDue?: string;
-  postmortem: { status: "none" | "drafting" | "ready" | "failed"; step?: string; markdown?: string };
+  reminder?: Reminder;
+  /** IncidentOpenWorkflow: provisioning across systems. */
+  opening: Job;
+  /** PostmortemWorkflow, and the draft it produced. */
+  postmortem: Job & { markdown?: string };
 };
+
+/** IncidentOpenWorkflow's steps, in order. */
+export const OPENING_STEPS = [
+  { name: "record", label: "Register the incident" },
+  { name: "jira", label: "Create the Jira ticket" },
+  { name: "slack", label: "Create the Slack channel" },
+  { name: "link", label: "Link Jira, Slack and the web view" },
+  { name: "signals", label: "First look at the Cloudflare metrics" },
+  { name: "changes", label: "Recent changes in GitHub and Cloudflare" },
+  { name: "similar", label: "Similar past incidents" },
+] as const;
+
+/** PostmortemWorkflow's steps, in order. */
+export const POSTMORTEM_STEPS = [
+  { name: "snapshot", label: "Freeze the record" },
+  { name: "timeline", label: "Timeline and response times" },
+  { name: "analysis", label: "Impact and causes" },
+  { name: "actions", label: "Action items" },
+  { name: "assemble", label: "Assemble the document" },
+  { name: "publish", label: "Publish" },
+] as const;
+
+export type OpeningStepName = (typeof OPENING_STEPS)[number]["name"];
+export type PostmortemStepName = (typeof POSTMORTEM_STEPS)[number]["name"];
+
+export function pendingSteps(steps: readonly { name: string; label: string }[]): JobStep[] {
+  return steps.map(({ name, label }) => ({ name, label, status: "pending" }));
+}
 
 export function blankIncident(id: string, now: Date = new Date()): Incident {
   return {
@@ -97,9 +168,21 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
     signals: [],
     suspectedChanges: [],
     actionItems: [],
-    postmortem: { status: "none" },
+    similarIncidents: [],
+    opening: { status: "none", steps: [] },
+    postmortem: { status: "none", steps: [] },
   };
 }
+
+/** Progress a Workflow reports to its agent. */
+export type StepProgress = {
+  step: string;
+  status: "running" | "done" | "skipped" | "failed";
+  detail?: string;
+};
+
+/** Live updates on GET /agents/incident-agent/:id/events: one `record` event per change. */
+export type RecordEvent = IncidentSnapshot;
 
 /** What GET /agents/incident-agent/:id returns. */
 export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident };

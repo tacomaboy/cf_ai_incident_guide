@@ -13,6 +13,9 @@
   "upload_source_maps": true,
   "observability": { "enabled": true },
 
+  // Demo mode shortens reminders to one minute so they show up during a demo.
+  "vars": { "DEMO_MODE": "true" },
+
   // Llama 3.3 for chat, record updates and the postmortem. Workers AI always runs on
   // Cloudflare, even in local dev, so `npm run dev` needs `npx wrangler login`.
   "ai": { "binding": "AI", "remote": true },

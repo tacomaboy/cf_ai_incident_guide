@@ -1,21 +1,69 @@
-import { AgentWorkflow } from "agents/workflows";
+import { getAgentByName } from "agents";
 import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
-import type { IncidentAgent } from "../agents/incident-agent";
+import { proposeActions, writeAnalysis } from "../llm/workflow-prompts";
+import { assemblePostmortem, responseTimes } from "./postmortem-doc";
+import { TrackedWorkflow } from "./tracked";
 
 export type PostmortemParams = {
   incidentId: string;
 };
 
 /**
- * Turns a resolved incident into a blameless postmortem and publishes it to every channel.
- * Planned steps: snapshot, timeline, analysis, actions, assemble, publish (see docs/DESIGN.md).
- *
- * Scaffold only: the steps arrive with #4.
+ * Turns a resolved incident into a blameless postmortem and publishes it. Time to detect and
+ * time to mitigate are computed in code, never by the model. See "The postmortem" in docs/DESIGN.md.
  */
-export class PostmortemWorkflow extends AgentWorkflow<IncidentAgent, PostmortemParams> {
-  async run(event: AgentWorkflowEvent<PostmortemParams>, step: AgentWorkflowStep) {
-    const { incidentId } = event.payload;
-    await step.do("snapshot", async () => ({ incidentId }));
-    return { incidentId };
+export class PostmortemWorkflow extends TrackedWorkflow<PostmortemParams> {
+  async run(_event: AgentWorkflowEvent<PostmortemParams>, step: AgentWorkflowStep) {
+    const incident = await this.track(step, "snapshot", async () => {
+      const record = await this.agent.recordForWorkflow();
+      return { value: record, detail: `${record.timeline.length} timeline entries` };
+    });
+
+    const times = await this.track(step, "timeline", async () => {
+      const value = responseTimes(incident);
+      const parts = [`detected after ${value.minutesToDetect} min`];
+      if (value.minutesToMitigate !== undefined) parts.push(`mitigated after ${value.minutesToMitigate} min`);
+      return { value, detail: parts.join(", ") };
+    });
+
+    const analysis = await this.track(step, "analysis", async () => ({
+      value: await writeAnalysis(this.env, incident, times),
+    }));
+
+    const actionItems = await this.track(step, "actions", async () => {
+      const value = await proposeActions(this.env, incident, analysis);
+      const added = value.length - incident.actionItems.length;
+      return { value, detail: `${value.length} in all, ${added} suggested` };
+    });
+
+    const markdown = await this.track(step, "assemble", async () => ({
+      value: assemblePostmortem(incident, times, analysis, actionItems),
+    }));
+
+    await this.track(step, "publish", async () => {
+      await this.agent.postmortemReady({ markdown, actionItems });
+      if (incident.workspace) {
+        const team = await getAgentByName(this.env.TeamAgent, incident.workspace);
+        await team.incidentResolved({
+          id: incident.id,
+          title: incident.title,
+          ...(incident.service ? { service: incident.service } : {}),
+          severity: incident.severity,
+          openedAt: incident.startedAt,
+          resolvedAt: incident.resolvedAt ?? new Date().toISOString(),
+          summary: summaryOf(analysis),
+          openActionItems: actionItems.filter((item) => !item.done).map((item) => item.text),
+        });
+      }
+      return { value: null, detail: "Saved here; Jira and Slack not connected yet (#16, #15)" };
+    });
+
+    await step.reportComplete();
   }
+}
+
+/** The Summary section's text, for the workspace's index of past incidents. */
+function summaryOf(analysis: string): string {
+  const match = /##\s*Summary\s*\n([\s\S]*?)(?=\n##\s|$)/i.exec(analysis);
+  return (match?.[1] ?? analysis).replace(/\s+/g, " ").trim().slice(0, 600);
 }

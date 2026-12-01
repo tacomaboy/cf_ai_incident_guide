@@ -20,7 +20,8 @@ import {
 /** What the tools need from the agent. */
 export interface RecordAccess {
   read(): Incident;
-  write(next: Incident): void;
+  /** Applies the change and whatever it triggers (reminders, the postmortem). */
+  write(next: Incident): Promise<void>;
 }
 
 /** Where the instruction came from, for the timeline. */
@@ -43,9 +44,9 @@ const timeInput = z
 export function recordTools(record: RecordAccess, context: ToolContext) {
   const now = () => (context.now ? context.now() : new Date());
 
-  const update = (change: (current: Incident) => Incident): void => {
+  // Read, change and write happen with no await in between, so concurrent updates never interleave.
+  const update = (change: (current: Incident) => Incident): Promise<void> =>
     record.write(change(record.read()));
-  };
 
   const timelineEntry = (kind: TimelineKind, text: string, at: string): TimelineEntry => ({
     at,
@@ -74,7 +75,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (!clean.ok) return clean;
         const time = parseTime(at, now());
         if (!time.ok) return time;
-        update((incident) => {
+        await update((incident) => {
           const next = appendTimeline(incident, timelineEntry(kind, clean.value, time.value));
           if (kind !== "detection") return next;
           // The incident started no later than its first detection.
@@ -98,7 +99,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         const text = current.severity
           ? `Severity changed from ${current.severity} to ${severity}.`
           : `Severity set to ${severity}.`;
-        update((incident) =>
+        await update((incident) =>
           appendTimeline({ ...incident, severity }, timelineEntry("status", text, now().toISOString())),
         );
         return { ok: true, message: text };
@@ -108,16 +109,28 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     set_status: tool({
       description:
         "Move the incident to investigating (cause unknown), identified (cause known, fix in progress) or monitoring (fix applied, watching). Use resolve_incident to resolve it.",
-      inputSchema: z.object({ status: z.enum(["investigating", "identified", "monitoring"]) }),
-      execute: async ({ status }): Promise<ToolResult> => {
+      inputSchema: z.object({
+        status: z.enum(["investigating", "identified", "monitoring"]),
+        at: timeInput.describe(
+          "When it changed, if the user said, e.g. when a rollback took effect. ISO 8601 with the user's UTC offset; leave out for now.",
+        ),
+      }),
+      execute: async ({ status, at: when }): Promise<ToolResult> => {
         const current = record.read();
         if (current.status === "resolved") {
           return { ok: false, error: "The incident is already resolved; its status can't change." };
         }
         if (current.status === status) return { ok: true, message: `Status was already ${status}.` };
+        const time = parseTime(when, now());
+        if (!time.ok) return time;
         const text = `Status changed from ${current.status} to ${status}.`;
-        update((incident) =>
-          appendTimeline({ ...incident, status }, timelineEntry("status", text, now().toISOString())),
+        const at = time.value;
+        await update((incident) =>
+          appendTimeline(
+            // Monitoring means a fix is in place: the first time is when the incident was mitigated.
+            { ...incident, status, ...(status === "monitoring" && !incident.mitigatedAt ? { mitigatedAt: at } : {}) },
+            timelineEntry("status", text, at),
+          ),
         );
         return { ok: true, message: text };
       },
@@ -131,7 +144,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
           return { ok: false, error: "service must be a short name of letters, digits and dashes, e.g. checkout." };
         }
-        update((incident) => ({ ...incident, service: name }));
+        await update((incident) => ({ ...incident, service: name }));
         return { ok: true, message: `Service set to ${name}.` };
       },
     }),
@@ -146,7 +159,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ role, person }): Promise<ToolResult> => {
         const clean = cleanText(person, MAX_NAME, "person");
         if (!clean.ok) return clean;
-        update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));
+        await update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));
         return { ok: true, message: `${clean.value} is ${role}.` };
       },
     }),
@@ -157,7 +170,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ impact }): Promise<ToolResult> => {
         const clean = cleanText(impact, MAX_TEXT, "impact");
         if (!clean.ok) return clean;
-        update((incident) => ({ ...incident, impact: clean.value }));
+        await update((incident) => ({ ...incident, impact: clean.value }));
         return { ok: true, message: "Impact recorded." };
       },
     }),
@@ -174,7 +187,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         const cleanOwner = owner?.trim() ? cleanText(owner, MAX_NAME, "owner") : null;
         if (cleanOwner && !cleanOwner.ok) return cleanOwner;
         const id = crypto.randomUUID().slice(0, 8);
-        update((incident) => ({
+        await update((incident) => ({
           ...incident,
           actionItems: [
             ...incident.actionItems,
@@ -194,7 +207,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (current.status === "resolved") return { ok: true, message: "The incident was already resolved." };
         const time = parseTime(at, now());
         if (!time.ok) return time;
-        update((incident) =>
+        await update((incident) =>
           appendTimeline(
             { ...incident, status: "resolved", resolvedAt: time.value },
             timelineEntry("status", "Incident resolved.", time.value),
@@ -235,5 +248,7 @@ export function parseTime(
   if (Number.isNaN(ms)) return { ok: false, error: `"${text}" is not a valid ISO 8601 time.` };
   if (ms > now.getTime() + FUTURE_SLACK_MS) return { ok: false, error: `"${text}" is in the future.` };
   if (ms < now.getTime() - MAX_AGE_MS) return { ok: false, error: `"${text}" is more than 30 days ago.` };
+  // A time within the last minute means "now": keep the seconds, so it sorts after what just happened.
+  if (Math.abs(now.getTime() - ms) < 60_000) return { ok: true, value: now.toISOString() };
   return { ok: true, value: new Date(ms).toISOString() };
 }
