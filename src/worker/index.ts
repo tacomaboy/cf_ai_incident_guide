@@ -21,7 +21,12 @@ export default {
     const deletion = await handleDeletion(request, env, pathname);
     if (deletion) return deletion;
 
-    // /agents/incident-agent/:id and /agents/team-agent/:id
-    return (await routeAgentRequest(request, env)) ?? new Response("Not found", { status: 404 });
+    // /agents/incident-agent/:id and /agents/team-agent/:id, over plain HTTP only. The app never
+    // uses WebSockets, and the Agents SDK would let a WebSocket client replace an agent's state.
+    return (
+      (await routeAgentRequest(request, env, {
+        onBeforeConnect: () => new Response("This app doesn't use WebSockets.", { status: 403 }),
+      })) ?? new Response("Not found", { status: 404 })
+    );
   },
 } satisfies ExportedHandler<Env>;

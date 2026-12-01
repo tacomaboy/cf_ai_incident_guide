@@ -3,6 +3,7 @@ import { DefaultChatTransport } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
+import { AlertBar } from "./AlertBar";
 import { agentPath, authorName, deleteIncident, setAuthorName, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
 import { RecordPanel } from "./RecordPanel";
@@ -79,6 +80,8 @@ export function IncidentPage({ id }: { id: string }) {
         </div>
       </header>
 
+      {incident && state !== "deleted" && <AlertBar alerts={incident.alerts ?? {}} />}
+
       <nav className="tabs" aria-label="Incident views">
         <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>
           Chat
@@ -90,11 +93,6 @@ export function IncidentPage({ id }: { id: string }) {
 
       <div className="incident-layout" data-tab={tab}>
         <section className="chat-column" aria-label="Chat and activity">
-          {incident?.reminder && (
-            <div className="reminder-banner" role="status">
-              {incident.reminder.text}
-            </div>
-          )}
           <FeedList entries={entries} thinking={status === "submitted"} />
           {state === "deleted" ? (
             <div className="deleted-banner" role="status">

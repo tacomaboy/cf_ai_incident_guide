@@ -117,7 +117,7 @@ The web app only needs the server to push to it; everything the user does is an 
 **As built (#4, #5).** `/events` carries two kinds of event:
 
 - `record`: the whole record, on connect and after every change. It has no SSE `id`, so it doesn't move the browser's last event id. Workflow progress and reminders live in the record, so they arrive this way.
-- `activity`: one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding chat messages from people, the Guide's replies, and notices (opened, similar incidents, reminders, postmortem started, ready or failed). Slack messages and Jira changes join it with #15 and #16.
+- `activity`: one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding chat messages from people, the Guide's replies, and notices (opened, similar incidents, postmortem started, ready or failed). Reminders aren't notices: they're alerts in the record, shown in a bar (see "Reminders"). Slack messages and Jira changes join it with #15 and #16.
 
 On connect the agent sends the record, then the activity the browser hasn't seen: everything after `Last-Event-ID` when `EventSource` reconnects by itself, everything after `?after=` when a hidden tab reopens its stream (a new `EventSource` has no last id), or the latest 200 items for a page that is just opening. Streams end after five minutes and the browser reconnects.
 
@@ -136,6 +136,8 @@ On connect the agent sends the record, then the activity the browser hasn't seen
 **The cost:** a Durable Object can hibernate while holding WebSockets, but not while holding an SSE stream, so an incident's agent stays in memory (and is billed for duration) while someone has its page open. That is fine at demo scale and modest for a live incident. To keep it bounded, hidden tabs close their stream (Page Visibility API) and reopen it when shown, and the agent ends idle streams after a few minutes so the browser reconnects.
 
 So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) is not used. Voice, a stretch goal, may need WebSockets or WebRTC through Cloudflare Realtime; that gets decided if and when voice is built.
+
+**WebSockets are refused, not just unused.** An agent accepts WebSocket connections by default, and the SDK lets a connected client replace the agent's whole state. A test on 2026-12-01 did exactly that: one WebSocket message rewrote an incident's record and wiped its timeline. So the Worker refuses WebSocket upgrades to the agents (`onBeforeConnect` answers 403). As a second line of defense, both agents reject any state change that their own code didn't make (`validateStateChange`). The record changes only through the agent's HTTP routes and its own tools, Workflow callbacks and schedules.
 
 ## Opening an incident: `IncidentOpenWorkflow`
 
@@ -224,7 +226,7 @@ type Incident = {
   actionItems: { id: string; text: string; owner?: string; done: boolean; jiraKey?: string }[];
   similarIncidents: { id: string; number: number; title: string; resolvedAt?: string; summary?: string; openActionItems: string[] }[];
   nextUpdateDue?: string;
-  reminder?: { kind: "status-update" | "no-commander"; at: string; text: string }; // until someone acts on it
+  alerts: { statusUpdateDueSince?: string; noCommanderSince?: string }; // set while they hold, shown in the alert bar
   opening: Job;                   // IncidentOpenWorkflow
   postmortem: Job & { markdown?: string };
 };
@@ -286,9 +288,25 @@ Each step reports progress to the agent, so every channel can show which step is
 
 ## Reminders
 
-When severity is set to SEV1 or SEV2, the agent schedules recurring "status update due" reminders (every 30 or 60 minutes; 1 minute in demo mode), posted in Slack and the web view, plus a one-off nudge if nobody is commander after five minutes. Reminders are cancelled when the incident resolves.
+For SEV1 and SEV2 incidents a status update is due every 30 or 60 minutes (1 minute in demo mode). Separately, the Guide nudges if nobody is commander five minutes after opening. Both are **alerts**: states that hold until someone acts, not messages.
 
-**How they're scheduled.** Each reminder is a one-off `this.schedule` call that books the next one when it fires, rather than a fixed interval, because the due time moves. A status update posted (a `comms` timeline entry) or a severity change books a new due time. The superseded reminder still fires but sees that the record's `nextUpdateDue` no longer matches it, and does nothing. The latest reminder sits in the record until someone acts on it: a `comms` entry clears a status-update reminder, and naming a commander clears the commander nudge. Demo mode (`DEMO_MODE` in `wrangler.jsonc`) shortens both to one minute.
+**On the page (#25).** An alert shows in one bar at the top of the incident page, below the header. It is visible on desktop and on both phone tabs, and is there only while the alert holds:
+
+- **"Status update due · 4 min overdue"**, until an update is posted (a `comms` timeline entry), severity drops below SEV2, or the incident resolves.
+- **"No incident commander"**, until someone is named commander.
+
+Alerts change the record, so every open browser shows and hides the bar together. Nothing is posted to the activity feed. An earlier version posted a warning there every time a reminder fired (every minute in demo mode), on top of a banner over the feed, and the repeats buried the conversation. The elapsed time counts up in the browser and turns red after five minutes. Screen readers hear each alert once, when it appears.
+
+**How they're scheduled.**
+- **Falling due.** The agent books a one-off `this.schedule` call for the moment the next update falls due (`nextUpdateDue`). When it fires, it sets `alerts.statusUpdateDueSince` to that moment and books nothing more, because the alert stays up by itself.
+- **After an update.** A posted update clears the alert and books the next due time.
+- **Severity changes.** Going up a severity can bring a pending due time forward. Dropping to SEV3 or none, or resolving, clears it.
+- **Stale schedules.** A superseded schedule still fires, but sees that `nextUpdateDue` no longer matches it, and does nothing.
+- **The commander nudge** is one schedule, five minutes after opening (one minute in demo mode), that sets `alerts.noCommanderSince` if nobody is commander. Naming one clears it.
+
+**In the chat.** The system prompt includes `statusUpdateOverdueSince`. While an update is overdue, the Guide ends its reply with one short question about whether an update has gone out, and records it as a `comms` event when someone says so, which clears the alert.
+
+**Slack (#15)** will post a reminder message in the incident channel when an update falls due, where one message per reminder is the norm.
 
 ## Memory (#6)
 

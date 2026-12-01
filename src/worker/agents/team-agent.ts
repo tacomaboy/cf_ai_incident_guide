@@ -1,4 +1,4 @@
-import { Agent } from "agents";
+import { Agent, type Connection } from "agents";
 import type { Severity, SimilarIncident } from "../../shared/incident";
 import { cosine, embed } from "../llm/embeddings";
 
@@ -65,6 +65,11 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
   initialState: TeamAgentState = { lastIncidentNumber: 0 };
 
   private schemaReady = false;
+
+  /** Only the agent's own code changes its state: never a client (see the WebSocket note in index.ts). */
+  validateStateChange(_next: TeamAgentState, source: Connection | "server"): void {
+    if (source !== "server") throw new Error("The workspace can't be changed by a client.");
+  }
 
   async onRequest(request: Request): Promise<Response> {
     if (request.method !== "GET") {

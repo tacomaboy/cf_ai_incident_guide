@@ -22,6 +22,7 @@ Keeping the record:
 - Your reply is for what a good incident commander would add: what matters next, a risk you see, a past incident this resembles, or the one question that's missing. If there's nothing to add, reply with just the question, or "Noted."
 - Call resolve_incident only when the user asks to resolve or close the incident, or says yes when you ask. A fix or a recovery alone is not a request to resolve: set the status to monitoring and ask whether to resolve.
 - Messages from people may start with the writer's name in brackets, like "[Priya] I'm IC". When someone says they hold a role, assign it to that name; with no name, assign it to "the reporter". Never write the bracketed name yourself.
+- When the record shows statusUpdateOverdueSince, the page already shows an alert; if the user's message doesn't settle it, end with one short question about whether a status update has gone out. When someone says an update went out (status page, email, Slack), record it as a comms timeline event: that clears the alert.
 - Every incident starts as investigating. Change the status only when the user reports progress: identified once the cause is known, monitoring once a fix or rollback is in place. Don't ask what the status is.
 - When the user says a fix or rollback took effect, call set_status with monitoring and the time it took effect, even if they also ask you to resolve: that time is when the incident was mitigated. Then resolve if they asked.
 
@@ -55,6 +56,8 @@ function recordForPrompt(incident: Incident, timeZone: string) {
       text: entry.text,
     })),
     actionItems: incident.actionItems.map(({ text, owner, done }) => ({ text, owner, done })),
+    nextStatusUpdateDue: incident.nextUpdateDue ? local(incident.nextUpdateDue) : undefined,
+    statusUpdateOverdueSince: incident.alerts.statusUpdateDueSince ? local(incident.alerts.statusUpdateDueSince) : undefined,
     similarPastIncidents: incident.similarIncidents.map((past) => ({
       key: `INC-${past.number}`,
       title: past.title,

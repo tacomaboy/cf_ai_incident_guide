@@ -364,13 +364,65 @@ button.secondary {
   background: var(--surface);
 }
 
-.reminder-banner {
-  margin: 0.75rem 1.25rem 0;
-  padding: 0.6rem 0.9rem;
-  border-radius: var(--radius);
+/* ---- Alert bar: what needs attention now, above everything else ---- */
+
+.alert-bar {
+  display: grid;
+  border-bottom: 2px solid var(--orange);
   background: var(--orange-bg);
   color: var(--orange);
+}
+
+.alert-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.6rem;
+  padding: 0.55rem 1.25rem;
+}
+
+.alert-item + .alert-item {
+  border-top: 1px solid color-mix(in srgb, var(--orange) 30%, transparent);
+}
+
+.alert-item.urgent {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.alert-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: currentColor;
+  align-self: center;
+  animation: alert-pulse 1.6s ease-in-out infinite;
+}
+
+.alert-title {
+  font-weight: 700;
+}
+
+.alert-elapsed {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-hint {
+  color: var(--text);
+  opacity: 0.8;
+}
+
+@keyframes alert-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alert-dot {
+    animation: none;
+  }
 }
 
 /* ---- Feed ---- */
