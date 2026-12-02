@@ -28,6 +28,7 @@ import {
 } from "../../shared/incident";
 import { ActivityLog, type NewActivity } from "../activity";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
+import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
@@ -69,6 +70,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
   initialState: Incident = blankIncident("");
 
   private readonly events = new EventHub();
+  /**
+   * One chat turn at a time per incident. This bounds model use exactly: the per-client rate
+   * limit is approximate and lets a quick burst through.
+   */
+  private replying = false;
   private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
 
   private readonly record: RecordAccess = {
@@ -159,6 +165,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
       );
     }
     if (this.activity.hasMessage(incoming.id)) return plainText("That message was already sent.", 409);
+    if (this.replying) {
+      return plainText("The Guide is still answering the last message. Wait for its reply, then send yours.", 409);
+    }
+    // Claimed before the first await, so a second request can't slip in while this one opens the
+    // incident. Released when the reply has been read to the end, or below if the turn stops early.
+    this.replying = true;
     const name = safeAuthor(author);
     const message: ChatMessage = {
       id: incoming.id,
@@ -170,7 +182,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const zone = safeTimeZone(timeZone);
     // The first message opens the incident: code, not the model, starts the provisioning.
     if (this.state.opening.status === "none") {
-      await this.open(safeWorkspace(workspace), zone, typed);
+      try {
+        if (!(await mayOpenIncident(request, this.env))) {
+          this.replying = false;
+          return tooManyRequests("This demo allows a few new incidents a minute per person. Wait a minute, then try again.");
+        }
+        await this.open(safeWorkspace(workspace), zone, typed);
+      } catch (error) {
+        this.replying = false;
+        throw error;
+      }
     }
 
     const history = this.activity.messages(MAX_HISTORY - 1);
@@ -178,11 +199,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const conversation = [...history, message];
     const lastReply = [...history].reverse().find((past) => past.role === "assistant");
     const lastReplyText = lastReply?.parts.filter(isTextUIPart).map((part) => part.text).join(" ") ?? "";
+    const modelMessages = await convertToModelMessages(conversation.map(withAuthorPrefix)).catch((error: unknown) => {
+      this.replying = false;
+      throw error;
+    });
 
     const result = streamText({
       model: chatModel(this.env),
       instructions: chatInstructions(this.state, new Date(), zone),
-      messages: await convertToModelMessages(conversation.map(withAuthorPrefix)),
+      messages: modelMessages,
       tools: recordTools(this.record, {
         source: "web",
         ...(name ? { author: name } : {}),
@@ -237,7 +262,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // One branch streams to this browser; the other is read here to the end, so the reply is
     // finished and saved even when the browser disconnects.
     const [toBrowser, toStore] = replies.tee();
-    void this.keepAliveWhile(() => drain(toStore));
+    void this.keepAliveWhile(() => drain(toStore)).finally(() => {
+      this.replying = false;
+    });
     return createUIMessageStreamResponse({ stream: toBrowser });
   }
 
