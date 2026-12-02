@@ -16,6 +16,13 @@
   // Demo mode shortens reminders to one minute so they show up during a demo.
   "vars": { "DEMO_MODE": "true" },
 
+  // Abuse limits for the public demo, per client IP (see "Rate limits" in the README).
+  // AI_LIMITER guards every route that spends Workers AI; OPEN_LIMITER guards opening incidents.
+  "ratelimits": [
+    { "name": "AI_LIMITER", "namespace_id": "1001", "simple": { "limit": 6, "period": 60 } },
+    { "name": "OPEN_LIMITER", "namespace_id": "1002", "simple": { "limit": 3, "period": 60 } }
+  ],
+
   // Llama 3.3 for chat, record updates and the postmortem. Workers AI always runs on
   // Cloudflare, even in local dev, so `npm run dev` needs `npx wrangler login`.
   "ai": { "binding": "AI", "remote": true },

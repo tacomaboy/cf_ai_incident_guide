@@ -1,5 +1,6 @@
 import { routeAgentRequest } from "agents";
 import { handleDeletion } from "./deletion";
+import { checkAiLimit } from "./limits";
 import { handleJiraWebhook, handleSlackWebhook } from "./webhooks";
 
 export { IncidentAgent } from "./agents/incident-agent";
@@ -20,6 +21,10 @@ export default {
     // DELETE /api/incidents/:id and /api/workspaces/:id
     const deletion = await handleDeletion(request, env, pathname);
     if (deletion) return deletion;
+
+    // Routes that spend Workers AI are rate limited per client before they reach an agent.
+    const limited = await checkAiLimit(request, env, pathname);
+    if (limited) return limited;
 
     // /agents/incident-agent/:id and /agents/team-agent/:id, over plain HTTP only. The app never
     // uses WebSockets, and the Agents SDK would let a WebSocket client replace an agent's state.

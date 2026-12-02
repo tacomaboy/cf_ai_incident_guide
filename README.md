@@ -2,9 +2,11 @@
 
 > An AI teammate for whoever is running an outage, working across Slack, Jira, GitHub, Cloudflare dashboards and the web. Built on Cloudflare Workers AI, Agents and Workflows for Cloudflare's AI application assignment.
 
+**Try it: https://cf-ai-incident-guide.jmdiaz.workers.dev** (choose **New incident** and describe an outage). It runs on a free Cloudflare account, so if the day's Workers AI allowance is used up the Guide says so and replies again after midnight UTC.
+
 Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. The Guide listens to the Slack channel and the web chat and keeps one structured record (severity, status, roles, impact, timeline, action items), then keeps Slack, Jira and the web view in step as the incident moves. It reads the service's Cloudflare analytics and logs to pin down what is failing and exactly when it started, checks GitHub and the Cloudflare audit log for changes that line up with that moment, reminds the channel when a status update is due, and, once the incident is resolved, a durable Workflow drafts a blameless postmortem. It also remembers past incidents, so it can tell you when this one looks familiar.
 
-**Status:** running locally: a workspace page and a live incident page where the chat with Llama 3.3 keeps the incident record, both Workflows show their progress, and a bar at the top flags a status update that is due. The conversation is saved, so a reload, a restart or a second browser picks it up, and the Guide remembers past incidents in the workspace and brings up the similar ones. Slack, Jira, GitHub and the Cloudflare dashboards are still to be connected. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
+**Status:** deployed on workers.dev: a workspace page and a live incident page where the chat with Llama 3.3 keeps the incident record, both Workflows show their progress, and a bar at the top flags a status update that is due. The conversation is saved, so a reload, a restart or a second browser picks it up, and the Guide remembers past incidents in the workspace and brings up the similar ones. Slack, Jira, GitHub and the Cloudflare dashboards are still to be connected. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
 
 ## How it meets the assignment
 
@@ -46,7 +48,7 @@ Every piece is one of three kinds, chosen by what it has to guarantee:
 
 ## Running it
 
-**Deployed app:** not deployed yet ([#7](https://github.com/tacomaboy/cf_ai_incident_guide/issues/7)).
+**Deployed app:** https://cf-ai-incident-guide.jmdiaz.workers.dev, deployed from `main` by CI (see [Deploying](#deploying)).
 
 **Locally.** You need Node.js 20 or newer and a Cloudflare account. Workers AI always runs on Cloudflare, even in local development, so sign Wrangler in once; model calls are billed to that account.
 
@@ -68,6 +70,29 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
 
+### Deploying
+
+`npm run deploy` builds the app and deploys it to your account's `workers.dev` subdomain with the Wrangler login above. The first deploy creates both agents' Durable Objects, both Workflows and the rate limiters from `wrangler.jsonc`; no secrets are needed until Slack, Jira or GitHub are connected.
+
+CI (`.github/workflows/ci.yml`) type-checks and builds every pull request and every push to `main`, then deploys each push to `main`. Deploying from CI needs two repository secrets (Settings → Secrets and variables → Actions); until they exist, the deploy job skips with a warning:
+
+| Secret | Value |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | An API token made from Cloudflare's **Edit Cloudflare Workers** template (My Profile → API Tokens), limited to this account |
+| `CLOUDFLARE_ACCOUNT_ID` | The account id, from `npx wrangler whoami` or the dashboard's Workers overview |
+
+### Rate limits
+
+The deployed app is public and every chat turn spends the account's Workers AI allowance, so it is guarded in three layers:
+
+| Limit | What it stops |
+|---|---|
+| 6 model requests a minute per client IP (`AI_LIMITER`): chat turns, postmortem reruns and similarity searches | One visitor using up the day's allowance. Cloudflare's rate limiting counts per location and syncs eventually, so a fast burst can get a few extra requests through before the limit holds. |
+| 3 new incidents a minute per client IP (`OPEN_LIMITER`) | Flooding the workspace index and starting Workflows in bulk |
+| One chat turn at a time per incident | Bursts on one incident; exact, because an incident's agent handles its requests one at a time |
+
+On top of these, messages are capped at 4,000 characters, a turn makes at most ten model calls, and when the free daily allowance (10,000 neurons) runs out the Guide says so plainly instead of failing. Requests over a limit get a 429 whose message shows in the chat.
+
 ### Project layout
 
 The project is hand-built on the Agents SDK rather than generated from Cloudflare's `agents-starter` template: the starter's chat runs over WebSockets (`useAgentChat`), while this app uses plain HTTP in and Server-Sent Events out (see [Web app transport](docs/DESIGN.md#web-app-transport-http-in-sse-out)).
@@ -86,6 +111,8 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/client/` | The React app: the workspace page, the incident page (feed, composer, record panel), and the hook that keeps the live record and feed |
 | `src/worker/activity.ts` | An incident's activity feed in SQLite: chat messages, the Guide's replies and notices |
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
+| `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI and for opening incidents |
+| `.github/workflows/ci.yml` | CI: typecheck and build on every PR, deploy on every push to `main` |
 | `src/worker/llm/embeddings.ts` | Text embeddings (Workers AI, `@cf/baai/bge-base-en-v1.5`) for finding similar past incidents |
 | `wrangler.jsonc` | Bindings: Workers AI, the two agents' Durable Objects, the two Workflows, static assets |
 

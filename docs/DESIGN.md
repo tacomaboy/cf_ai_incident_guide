@@ -376,11 +376,21 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 
 **Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).
 
-**Guardrails for a public demo:** per-workspace rate limits on LLM calls, a size cap on messages, read-only GitHub and Cloudflare tokens, and a "delete workspace" button that clears both agents' data.
+**Guardrails for a public demo:** rate limits on model use, a size cap on messages, read-only GitHub and Cloudflare tokens, and a "delete workspace" button that clears both agents' data.
+
+**Rate limits as built (#7).** The limits are per client IP, not per workspace, because the browser makes up its workspace id and could rotate it.
+
+- **`AI_LIMITER`:** 6 a minute, on every route that spends Workers AI: a chat turn (up to ten model calls), a postmortem rerun, and a similarity search.
+- **`OPEN_LIMITER`:** 3 new incidents a minute, since each one starts a Workflow.
+- **One chat turn at a time per incident.** Exact, because the incident's agent handles one request at a time. A second message while the Guide is still answering gets a 409 the chat shows.
+
+Both rate limiters use the Workers rate limiting binding, which counts per Cloudflare location and syncs eventually. In production, a burst of ten simultaneous requests all got through, while requests spread over a minute were cut off at the 8th. That's why the per-incident guard exists. The free plan's daily Workers AI allowance is the last line: when it runs out, Workers AI refuses and the Guide says so.
+
+**Deploys and open streams.** After a deploy, an incident's agent can keep running the previous version while a browser holds its event stream open. This showed up in testing: the per-incident guard seemed not to work right after a deploy, until the open stream ended. Streams end after five minutes at most, so a deploy is fully in effect within five minutes.
 
 ## Open questions
 
-- Confirm on the deployed app that a redeploy during a Workflow run resumes it from the last finished step (#7); the local engine can't show this (see "Redeploys, as tested locally").
+- Confirm on the deployed app that a redeploy during a Workflow run resumes it from the last finished step; the local engine can't show this (see "Redeploys, as tested locally"). The app is deployed (#7), but the check needs a postmortem run, so it waits for a day with Workers AI allowance left.
 - ~~How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns?~~ Reliable enough to keep tools, with one call per step (see "What testing showed" above). Still to measure: how it does on batches of Slack messages (#15).
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
 - Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.

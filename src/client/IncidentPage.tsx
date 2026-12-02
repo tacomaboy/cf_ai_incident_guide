@@ -1,5 +1,5 @@
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import { DefaultChatTransport, isTextUIPart, isToolUIPart } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
@@ -47,7 +47,8 @@ export function IncidentPage({ id }: { id: string }) {
     return [
       ...feed.map((item): FeedEntry => ({ kind: "item", item })),
       ...messages
-        .filter((message) => !saved.has(message.id))
+        // A reply that failed before saying anything leaves an empty message behind; the error shows instead.
+        .filter((message) => !saved.has(message.id) && (message.role === "user" || message.parts.some(isVisiblePart)))
         .map((message): FeedEntry => ({ kind: "pending", message, streaming: message.id === last && status === "streaming" })),
     ];
   }, [feed, messages, status]);
@@ -119,6 +120,10 @@ export function IncidentPage({ id }: { id: string }) {
       </div>
     </div>
   );
+}
+
+function isVisiblePart(part: ChatMessage["parts"][number]): boolean {
+  return (isTextUIPart(part) && part.text.trim() !== "") || isToolUIPart(part);
 }
 
 function FeedList({ entries, thinking }: { entries: FeedEntry[]; thinking: boolean }) {
