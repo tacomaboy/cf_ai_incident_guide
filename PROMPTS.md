@@ -543,3 +543,27 @@ Working directory: C:\Users\jason\Desktop\LLM Projects\Cloudflare agents
 ```text
 proposed changes should also be highlighted so they are visible.  All lines with comments should have a yellow earmark making it easy to see what has comments.
 ```
+
+### 2026-12-01 22:53 UTC · session `f5da5245`
+
+```text
+Merged, move on to deploy (though we may have to wait to do more testing as the free Workers AI allowance has been used up for today)
+```
+
+### 2026-12-01 22:54 UTC · session `8242f9b9`
+
+```text
+Full WYSIWYG (A)
+```
+
+### 2026-12-01 23:21 UTC · session `f5da5245`
+
+```text
+We need a unique domain for this, not razmatazz-lite
+```
+
+### 2026-12-02 01:06 UTC · session `f5da5245`
+
+```text
+Yes, open the PR
+```
