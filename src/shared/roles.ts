@@ -54,7 +54,8 @@ export type RoleChange =
 /**
  * The latest message says `person` holds `role`: ask them to confirm it. A newer statement
  * replaces a proposal that is still waiting, but never a confirmed holder. Someone who rejected
- * the role isn't proposed for it again unless they claim it themselves.
+ * the role isn't proposed for it again unless they claim it themselves. Both checks match names
+ * the way pages do (isNamed), so a decline from the page "Sam Lee" also covers "Sam" and "Sam Lee".
  */
 export function proposeRole(
   incident: Incident,
@@ -79,8 +80,9 @@ export function proposeRole(
   if (waiting && samePerson(waiting.person, person)) {
     return { ok: true, incident, message: `${waiting.person} has already been asked to confirm they're ${phrase}.` };
   }
-  const declined = (incident.declinedRoles[role] ?? []).some((name) => samePerson(name, person));
-  if (declined && !samePerson(person, writer ?? UNNAMED_WRITER)) {
+  // A decline holds against any proposal that would land on the decliner's page.
+  const declined = (incident.declinedRoles[role] ?? []).some((name) => isNamed(person, name));
+  if (declined && !isNamed(person, writer)) {
     return {
       ok: false,
       status: 409,
@@ -105,7 +107,10 @@ export function decideRole(incident: Incident, role: Role, accept: boolean, post
     return { ok: false, status: 403, error: `Only ${waiting.person} can confirm or reject this.` };
   }
   const { [role]: _settled, ...proposedRoles } = incident.proposedRoles;
-  const others = (incident.declinedRoles[role] ?? []).filter((name) => !samePerson(name, waiting.person));
+  // Who decided, under both names: the proposal's ("Sam") and their page's ("Sam Lee").
+  const page = postingAs?.trim() || UNNAMED_WRITER;
+  const names = samePerson(page, waiting.person) ? [waiting.person] : [waiting.person, page];
+  const others = (incident.declinedRoles[role] ?? []).filter((name) => !names.some((own) => samePerson(name, own)));
   const phrase = ROLE_PHRASES[role];
   if (accept) {
     const { [role]: _cleared, ...declinedRoles } = incident.declinedRoles;
@@ -125,7 +130,7 @@ export function decideRole(incident: Incident, role: Role, accept: boolean, post
     incident: {
       ...incident,
       proposedRoles,
-      declinedRoles: { ...incident.declinedRoles, [role]: [...others, waiting.person].slice(-MAX_DECLINED) },
+      declinedRoles: { ...incident.declinedRoles, [role]: [...others, ...names].slice(-MAX_DECLINED) },
     },
     message: `${waiting.person} said they aren't ${phrase}.`,
   };

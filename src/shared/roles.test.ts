@@ -59,6 +59,26 @@ describe("proposeRole", () => {
     expect(self.incident.proposedRoles.comms).toEqual({ person: "Priya", at: AT });
   });
 
+  it("holds a decline under the names the rejecting page goes by", () => {
+    const proposed = record({ proposedRoles: { comms: { person: "Sam", at: AT } } });
+    const rejected = decideRole(proposed, "comms", false, "Sam Lee");
+    if (!rejected.ok) throw new Error(rejected.error);
+    expect(rejected.incident.declinedRoles.comms).toEqual(["Sam", "Sam Lee"]);
+    expect(proposeRole(rejected.incident, "comms", "Sam Lee", "Ana", AT)).toMatchObject({ ok: false, status: 409 });
+    expect(proposeRole(rejected.incident, "comms", "sam", "Ana", AT)).toMatchObject({ ok: false, status: 409 });
+    expect(proposeRole(rejected.incident, "comms", "Sam Patel", "Ana", AT).ok).toBe(true);
+  });
+
+  it("holds a full-name decline against a first-name proposal", () => {
+    const incident = record({ declinedRoles: { comms: ["Sam Lee"] } });
+    expect(proposeRole(incident, "comms", "Sam", "Ana", AT)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("lets someone who declined claim the role themselves under a shorter name", () => {
+    const incident = record({ declinedRoles: { comms: ["Sam", "Sam Lee"] } });
+    expect(proposeRole(incident, "comms", "Sam", "Sam Lee", AT).ok).toBe(true);
+  });
+
   it("lets an unnamed writer's own role be proposed even when they declined it", () => {
     const incident = record({ declinedRoles: { commander: ["the reporter"] } });
     const result = proposeRole(incident, "commander", "the reporter", undefined, AT);
@@ -82,6 +102,16 @@ describe("decideRole", () => {
     const result = decideRole(incident, "comms", true, "Sam");
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    expect(result.incident.declinedRoles.comms).toEqual(["Ana"]);
+  });
+
+  it("clears a decline under either name when that person later confirms", () => {
+    const incident = record({
+      proposedRoles: { comms: { person: "Sam", at: AT } },
+      declinedRoles: { comms: ["Sam", "Sam Lee", "Ana"] },
+    });
+    const result = decideRole(incident, "comms", true, "Sam Lee");
+    if (!result.ok) throw new Error(result.error);
     expect(result.incident.declinedRoles.comms).toEqual(["Ana"]);
   });
 
