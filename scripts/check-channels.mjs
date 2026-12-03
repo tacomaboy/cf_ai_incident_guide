@@ -37,7 +37,8 @@ const SLACK_SCOPES_REQUIRED = [
 ];
 const JIRA_STATUSES_REQUIRED = ["investigating", "identified", "monitoring", "resolved"];
 const JIRA_PRIORITIES_REQUIRED = ["highest", "high", "medium"];
-const WORKSPACE_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+// A Jira project key is a short code in capitals (INC), easy to confuse with the project's name.
+const JIRA_KEY_PATTERN = /^[A-Z][A-Z0-9_]+$/;
 // The app makes every workspace id with crypto.randomUUID(), so any other shape is most likely a
 // different value pasted by mistake (Slack's 32-character secrets are the easy ones to mix up).
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -263,6 +264,23 @@ async function checkJiraPriorities(base, auth) {
   }
 }
 
+// JIRA_BASE_URL is the site's address alone: https://<site>.atlassian.net.
+function jiraBaseProblem(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (!url || url.protocol !== "https:") {
+    return "JIRA_BASE_URL needs https:// at the start, as in https://<site>.atlassian.net";
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    return "JIRA_BASE_URL is the site's address alone, https://<site>.atlassian.net, with nothing after it";
+  }
+  return "";
+}
+
 async function checkJira(env) {
   heading("Jira");
   const missing = ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"].filter((name) => !env[name]);
@@ -271,12 +289,23 @@ async function checkJira(env) {
     return;
   }
 
+  // Values that can't be right are reported before calling Jira, whose errors would say less.
+  const baseProblem = jiraBaseProblem(env.JIRA_BASE_URL);
+  if (baseProblem) out("FIX", baseProblem);
+  const keyRight = !env.JIRA_PROJECT_KEY || JIRA_KEY_PATTERN.test(env.JIRA_PROJECT_KEY);
+  if (!keyRight) {
+    out(
+      "FIX",
+      "JIRA_PROJECT_KEY is the project's key, a short code in capitals such as INC (the start of its issue ids, as in INC-1), not the project's name",
+    );
+  }
+
   const base = env.JIRA_BASE_URL.replace(/\/+$/, "");
   const credentials = Buffer.from(`${env.JIRA_EMAIL}:${env.JIRA_API_TOKEN}`).toString("base64");
   const auth = { authorization: `Basic ${credentials}`, accept: "application/json" };
 
-  if (await checkJiraAccount(env, base, auth)) {
-    await checkJiraStatuses(env, base, auth);
+  if (!baseProblem && (await checkJiraAccount(env, base, auth))) {
+    if (keyRight) await checkJiraStatuses(env, base, auth);
     await checkJiraPriorities(base, auth);
   }
 
@@ -294,12 +323,10 @@ function checkWorkspace(env) {
       "FIX",
       "CHANNELS_WORKSPACE isn't set: the workspace id from the app's localStorage (incident-guide.workspace)",
     );
-  } else if (!WORKSPACE_PATTERN.test(env.CHANNELS_WORKSPACE)) {
-    out("FIX", "CHANNELS_WORKSPACE doesn't look like a workspace id");
   } else if (!UUID_PATTERN.test(env.CHANNELS_WORKSPACE)) {
     out(
       "FIX",
-      `CHANNELS_WORKSPACE is ${env.CHANNELS_WORKSPACE.length} characters, but the app's workspace ids are 36-character UUIDs: copy localStorage's incident-guide.workspace again`,
+      `CHANNELS_WORKSPACE is ${env.CHANNELS_WORKSPACE.length} characters, but the app's workspace ids are 36-character UUIDs: in the app's browser console, run copy(localStorage.getItem("incident-guide.workspace")) and paste what it copies`,
     );
   } else {
     out("ok", "CHANNELS_WORKSPACE is set");

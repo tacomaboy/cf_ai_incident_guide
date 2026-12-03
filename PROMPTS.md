@@ -488,3 +488,9 @@ PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents>
 ```text
 I don't think adding these secrets to a file is safe
 ```
+
+### 2026-12-03 22:17 UTC · session `f5da5245`
+
+```text
+I skipped JIRA_WEBHOOK_SECRET and JIRA_ACCOUNT_ID
+```

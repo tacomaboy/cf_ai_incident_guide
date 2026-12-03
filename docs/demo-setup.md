@@ -8,11 +8,13 @@ How to set up the Slack workspace and Jira site the demo runs against, so they c
 
 ## 1. Your workspace id
 
-The workspace id is the browser's: open the app, then in the browser's developer console run
+The workspace id is the browser's: open the app, then in the browser's developer console (F12, **Console**) run
 
 ```js
-localStorage.getItem("incident-guide.workspace")
+copy(localStorage.getItem("incident-guide.workspace"))
 ```
+
+It copies the id to the clipboard: 36 characters, such as `3f2b8a6c-1d4e-4f5a-9b7c-2e8d6a4f1c3b`, without the quotes the console shows around it.
 
 Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.dev) for the deployed secrets. `localhost` has storage of its own, so local development has a different id; that one goes in `.dev.vars`.
 
@@ -49,7 +51,7 @@ If #15 needs another scope, add it to the manifest and to the app (**OAuth & Per
 ## 3. Jira
 
 1. **Site.** Create a free Jira Cloud site for the demo (for example `incident-guide-demo.atlassian.net`). Its address, `https://<site>.atlassian.net`, is `JIRA_BASE_URL`.
-2. **Project.** Create a project with the key `INC`: that is `JIRA_PROJECT_KEY`. Either project type works, as long as it ends up with:
+2. **Project.** Create a project with the key `INC`: that is `JIRA_PROJECT_KEY` (the key, which starts each issue's id as in `INC-1`, not the project's name). Either project type works, as long as it ends up with:
    - **Statuses** named exactly **Investigating**, **Identified**, **Monitoring** and **Resolved** (the Guide's statuses; it matches them by name, ignoring case);
    - **any status able to move to any other**, so the Guide can move a ticket straight from Investigating to Resolved, and people can move it back;
    - the **Priority** field on the project's issues, with **Highest**, **High** and **Medium** for SEV1, SEV2 and SEV3. These are Jira's default priorities.
