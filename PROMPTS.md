@@ -455,3 +455,30 @@ Yes, create it
 ```text
 done
 ```
+
+### 2026-12-03 21:45 UTC · session `f5da5245`
+
+```text
+<pasted_content id="ffa8">
+PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents> npm run check:channels -- --vars .dev.vars.production --url https://cf-ai-incident-guide.jmdiaz.workers.dev
+
+> cf-ai-incident-guide@0.1.0 check:channels
+> node scripts/check-channels.mjs --vars .dev.vars.production --url https://cf-ai-incident-guide.jmdiaz.workers.dev
+
+
+== Slack ==
+skip SLACK_BOT_TOKEN isn't set
+FIX  SLACK_SIGNING_SECRET isn't set (Basic Information > App Credentials > Signing Secret)
+
+== Jira ==
+skip Set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN to check Jira
+
+== Workspace ==
+FIX  CHANNELS_WORKSPACE isn't set: the workspace id from the app's localStorage (incident-guide.workspace)
+
+== Webhooks ==
+ok   /webhooks/slack is live (it refused an unsigned request, as it should)
+FIX  /webhooks/jira isn't connected on https://cf-ai-incident-guide.jmdiaz.workers.dev: set its secrets with npx wrangler secret put
+PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents>
+</pasted_content id="ffa8">
+```

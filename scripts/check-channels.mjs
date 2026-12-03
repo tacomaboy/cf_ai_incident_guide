@@ -46,9 +46,12 @@ function listWithAnd(items) {
 }
 
 function parseArgs(argv) {
-  const options = { varsPath: ".dev.vars", url: "" };
+  const options = { varsPath: ".dev.vars", varsNamed: false, url: "" };
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--vars" && i + 1 < argv.length) options.varsPath = argv[++i];
+    if (argv[i] === "--vars" && i + 1 < argv.length) {
+      options.varsPath = argv[++i];
+      options.varsNamed = true;
+    }
     if (argv[i] === "--url" && i + 1 < argv.length) options.url = argv[++i].replace(/\/+$/, "");
   }
   return options;
@@ -57,13 +60,13 @@ function parseArgs(argv) {
 function parseVarsFile(text) {
   const vars = {};
   for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
+    const line = rawLine.trim().replace(/^export\s+/, "");
     if (!line || line.startsWith("#")) continue;
     const eq = line.indexOf("=");
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim();
     let value = line.slice(eq + 1).trim();
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.endsWith(value[0])) {
       value = value.slice(1, -1);
     }
     vars[key] = value;
@@ -71,17 +74,38 @@ function parseVarsFile(text) {
   return vars;
 }
 
-function loadVarsFile(path) {
+// Windows PowerShell 5.1 writes files as UTF-16 by default, and Notepad can add a byte-order mark.
+function decode(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(2)).swap16().toString("utf16le");
+  return bytes.toString("utf8").replace(/^﻿/, "");
+}
+
+// Reads the vars file and says which settings it found: names only, never a value.
+function loadVarsFile(path, named) {
+  let bytes;
   try {
-    return parseVarsFile(readFileSync(path, "utf8"));
+    bytes = readFileSync(path);
   } catch {
-    return {}; // a missing vars file is fine
+    if (named) out("FIX", `No file at ${path} (run this from the project folder, or give the file's full path)`);
+    else console.log(`(No ${path} here: checking the settings in the environment only.)`);
+    return {};
   }
+  const vars = parseVarsFile(decode(bytes));
+  const names = Object.keys(vars).filter((name) => vars[name]);
+  if (names.length > 0) {
+    console.log(`Read ${names.length} setting${names.length === 1 ? "" : "s"} from ${path}: ${names.join(", ")}`);
+  } else if (named) {
+    out("FIX", `${path} has no settings: write one NAME=value per line, as in .dev.vars.example`);
+  } else {
+    console.log(`(${path} has no NAME=value lines with a value: checking the settings in the environment only.)`);
+  }
+  return vars;
 }
 
 // process.env wins; the vars file only fills settings that are missing or empty.
-function buildEnv(varsPath) {
-  const env = { ...loadVarsFile(varsPath) };
+function buildEnv(varsPath, varsNamed) {
+  const env = { ...loadVarsFile(varsPath, varsNamed) };
   for (const [name, value] of Object.entries(process.env)) {
     if (value && value.trim() !== "") env[name] = value.trim();
   }
@@ -294,8 +318,8 @@ async function checkWebhooks(url) {
 }
 
 async function main() {
-  const { varsPath, url } = parseArgs(process.argv.slice(2));
-  const env = buildEnv(varsPath);
+  const { varsPath, varsNamed, url } = parseArgs(process.argv.slice(2));
+  const env = buildEnv(varsPath, varsNamed);
   await checkSlack(env);
   await checkJira(env);
   checkWorkspace(env);
