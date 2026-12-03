@@ -89,7 +89,7 @@ async function askWebhookSecret(prompter, url, key) {
   let secretLine = "the one you pasted";
   if (!pasted) {
     secretLine = (await copyToClipboard(secret))
-      ? "paste it from your clipboard (a new secret was just copied there)"
+      ? "paste it into this field in Jira from your clipboard, where a new one was just copied (not here)"
       : `${secret}  (it couldn't be copied to your clipboard, so it is shown once here)`;
   }
   console.log("");
@@ -98,7 +98,7 @@ async function askWebhookSecret(prompter, url, key) {
   hint(`  Secret:       ${secretLine}`);
   hint(`  Issues (JQL): project = ${key}`);
   hint("  Events:       Issue updated, and Comment created");
-  await prompter.ask("Press Enter once the webhook is saved");
+  await prompter.waitForEnter("Press Enter once the webhook is saved");
   return secret;
 }
 

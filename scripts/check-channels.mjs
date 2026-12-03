@@ -412,6 +412,15 @@ export function createPrompter() {
       process.stdout.write(value ? `(${value.length} characters)\n` : `(${ifEmpty})\n`);
       return value;
     },
+    // Waits for Enter. Anything typed or pasted first isn't shown, and is thrown away: a secret
+    // pasted here by mistake must not end up on screen.
+    async waitForEnter(label) {
+      process.stdout.write(`${label}: `);
+      muted = true;
+      const typed = await question("");
+      muted = false;
+      process.stdout.write(typed.trim() ? "(what you pasted was ignored, and not shown)\n" : "\n");
+    },
     close: () => rl.close(),
   };
 }
