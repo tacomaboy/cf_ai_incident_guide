@@ -316,9 +316,25 @@ function subjectBefore(
       for (let k = start; k <= last; k += 1) subject.add(at(k).word);
       first = start;
     }
-    return { words: subject };
+    // "I was IC yesterday", "I used to be IC": a role held before isn't theirs now.
+    return { words: subject, denied: heldBefore(before.slice(n + 1).map((k) => sentence[k]!.word)) };
   }
   return undefined;
+}
+
+/** After "was" or "were", words that make it a current assignment: "Sam was made IC". */
+const MADE_WORDS = new Set("made named appointed assigned given put picked chosen handed passed moved asked".split(" "));
+
+/** Whether words between a person and a role put it in the past: "was", "used to be", "had been". */
+function heldBefore(between: string[]): boolean {
+  return between.some(
+    (word, k) =>
+      ((word === "was" || word === "were") && !MADE_WORDS.has(between[k + 1] ?? "")) ||
+      (word === "used" && between[k + 1] === "to") ||
+      (word === "had" && between[k + 1] === "been") ||
+      word === "formerly" ||
+      word === "previously",
+  );
 }
 
 /** The first role mention that starts at or after `from`. */
@@ -382,8 +398,9 @@ function subjectAfter(
       if (!couldBeAPerson(sentence, i, refs)) {
         if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
         if (!LINKING_WORDS.has(word)) skipped = true;
-        // "IC isn't me", "IC is not Priya": the role is denied to the person after it.
-        if (NEGATION.test(word)) denied = true;
+        // "IC isn't me", "IC is not Priya", "IC was me yesterday": the role isn't (now) the
+        // person's after it.
+        if (NEGATION.test(word) || heldBefore(after.slice(n, n + 2).map((j) => sentence[j]!.word))) denied = true;
         continue;
       }
       const at = (k: number) => sentence[after[k]!]!;

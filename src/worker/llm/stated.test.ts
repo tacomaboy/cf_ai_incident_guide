@@ -180,6 +180,11 @@ describe("roleStated", () => {
     ["comms", "Priya", "I'm assigning IC to Sam and comms to Ana"],
     ["commander", "Priya", "I'm assigning IC to Sam and comms to Ana"],
     ["ops", "Priya", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
+    // A role someone held in the past isn't theirs now.
+    ["commander", "Priya", "I was IC yesterday. Sam is IC now."],
+    ["commander", "Priya", "I used to be IC"],
+    ["comms", "Sam", "Sam was on comms earlier"],
+    ["commander", "Priya", "IC was me yesterday"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -309,6 +314,10 @@ describe("roleStated", () => {
     ["comms", "Ana", "I'm assigning IC to Sam and comms to Ana"],
     ["comms", "Ana", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
     ["ops", "Bo", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
+    ["commander", "Sam", "I was IC yesterday. Sam is IC now."],
+    ["commander", "Sam", "Sam was made IC"],
+    ["commander", "Sam", "Sam was named IC an hour ago"],
+    ["commander", "Sam", "IC was given to Sam"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -474,6 +483,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to replace people roles were handed to one after another", () => {
     const record = { severity: null, roles: { commander: "Sam", comms: "Ana" } };
     expect(statedButUnrecorded(record, "I'm assigning IC to Sam and comms to Ana", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer only held before", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I was IC yesterday. Sam is IC now.", "", "Priya")).toEqual([]);
   });
 
   it("answers only the role the Guide asked about", () => {
