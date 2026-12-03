@@ -105,6 +105,11 @@ describe("roleStated", () => {
     ["comms", "Sam", "I'm on comms and Sam is IC"],
     ["commander", "Priya", "I think Sam is IC"],
     ["commander", "Priya", "sam is IC and I'm on comms"],
+    // Roles joined by "and" go to the first role's subject, not to someone else.
+    ["comms", "Sam", "I'm IC and on comms"],
+    ["comms", "Priya", "Sam is IC and on comms"],
+    ["ops", "Priya", "IC is me and Sam is on ops"],
+    ["commander", "Sam", "IC is me and Sam is on ops"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -126,6 +131,14 @@ describe("roleStated", () => {
     ["commander", "Priya", "IC: Priya"],
     ["commander", "Priya", "IC is me, Sam is on ops"],
     ["ops", "Sam", "IC is me, Sam is on ops"],
+    ["commander", "Priya", "I'm IC and on comms"],
+    ["comms", "Priya", "I'm IC and on comms"],
+    ["comms", "Sam", "Sam is on comms and ops"],
+    ["ops", "Sam", "Sam is on comms and ops"],
+    ["commander", "Priya", "IC is me and Sam is on ops"],
+    ["ops", "Sam", "IC is me and Sam is on ops"],
+    ["comms", "Priya", "sev 1, Sam and I are on comms"],
+    ["comms", "Sam", "sev 1, Sam and I are on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -231,5 +244,14 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("lists nothing once the writer's own role is recorded", () => {
     const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
     expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
+  });
+});
+
+describe("statedButUnrecorded with roles joined by \"and\"", () => {
+  it("lists every role the writer takes", () => {
+    expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm IC and on comms", "", "Priya")).toEqual([
+      "Priya as incident commander",
+      "Priya on comms",
+    ]);
   });
 });

@@ -145,19 +145,23 @@ function tokens(text: string): Token[] {
 }
 
 /**
- * The first word in `sequence` that isn't a linking word, with anyone joined to it by "and"
- * ("Sam and Ana"); none if a clause break comes first.
+ * The first word in `sequence` that isn't a linking word; none if a clause break comes first.
+ * Walking back from a role (`backward`), it also takes people joined to that word by "and",
+ * but only ones that open the clause: "Sam and Ana are on comms" gives Sam and Ana, while in
+ * "IC is me and Sam is on ops" the "me" belongs to IC, not to ops.
  */
-function firstSubject(sequence: Token[]): Set<string> {
+function firstSubject(sequence: Token[], { backward }: { backward: boolean }): Set<string> {
   const subject = new Set<string>();
   for (let i = 0; i < sequence.length; i += 1) {
     const word = sequence[i]!.word;
     if (CLAUSE_BREAKS.has(word)) break;
     if (LINKING_WORDS.has(word)) continue;
     subject.add(word);
-    for (let j = i + 1; sequence[j]?.word === "and" && sequence[j + 1]; j += 2) {
+    for (let j = i + 1; backward && sequence[j]?.word === "and" && sequence[j + 1]; j += 2) {
       const joined = sequence[j + 1]!.word;
+      const beyond = sequence[j + 2]?.word;
       if (CLAUSE_BREAKS.has(joined) || LINKING_WORDS.has(joined)) break;
+      if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
       subject.add(joined);
     }
     break;
@@ -165,19 +169,32 @@ function firstSubject(sequence: Token[]): Set<string> {
   return subject;
 }
 
+/** Only "and" and linking words between two roles: "I'm IC and on comms", "on comms and ops". */
+function joinsRoles(between: Token[]): boolean {
+  return (
+    between.some((token) => token.word === "and") &&
+    between.every((token) => token.word === "and" || LINKING_WORDS.has(token.word))
+  );
+}
+
 /**
  * Who a role mention is about: the nearest person before it in its clause ("Sam is IC",
  * "I'm on comms"), or, with nobody before it, the first one after ("IC is Sam", "IC: Priya").
  * The search stops at the previous or next role mention, so in "Sam is IC and I'm on comms"
- * the IC is Sam and comms is the writer.
+ * the IC is Sam and comms is the writer. A role joined to the one before it with no new person
+ * ("I'm IC and on comms", "Sam is on comms and ops") has that role's subject.
  */
 function subjectOf(sentence: Token[], mention: Span, mentions: Span[]): Set<string> {
-  const previous = Math.max(0, ...mentions.filter((other) => other.end <= mention.start).map((other) => other.end));
-  const before = sentence.filter((token) => token.start >= previous && token.end <= mention.start);
-  const found = firstSubject(before.reverse());
+  const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
+  const before = sentence.filter((token) => token.start >= (previous?.end ?? 0) && token.end <= mention.start);
+  if (previous && joinsRoles(before)) return subjectOf(sentence, previous, mentions);
+  const found = firstSubject(before.reverse(), { backward: true });
   if (found.size > 0) return found;
   const next = Math.min(Infinity, ...mentions.filter((other) => other.start >= mention.end).map((other) => other.start));
-  return firstSubject(sentence.filter((token) => token.start >= mention.end && token.end <= next));
+  return firstSubject(
+    sentence.filter((token) => token.start >= mention.end && token.end <= next),
+    { backward: false },
+  );
 }
 
 /**
