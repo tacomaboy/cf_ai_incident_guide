@@ -241,10 +241,15 @@ type Subject = { words: Set<string>; endsAt?: number; denied?: boolean; actor?: 
  */
 function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
   const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
-  if (previous && joinsRoles(positions(sentence, previous.end, mention.start).map((i) => sentence[i]!))) {
-    return namesItsOwn(sentence, mention, mentions, refs)
-      ? subjectAfter(sentence, mention, mentions, refs)
-      : subjectOf(sentence, previous, mentions, refs);
+  const joined = previous ? positions(sentence, previous.end, mention.start).map((i) => sentence[i]!) : [];
+  if (previous && joinsRoles(joined)) {
+    if (namesItsOwn(sentence, mention, mentions, refs)) return subjectAfter(sentence, mention, mentions, refs);
+    // The same person, though not always in the same tense: "I was IC and now on comms", "I'm IC
+    // and was on comms".
+    const shared = subjectOf(sentence, previous, mentions, refs);
+    const between = joined.map((token) => token.word);
+    const now = between.includes("now") || between.includes("currently");
+    return { ...shared, denied: heldBefore(between) || (shared.denied === true && !now) };
   }
   const prior = previous ? subjectOf(sentence, previous, mentions, refs) : undefined;
   const before = positions(sentence, Math.max(previous?.end ?? 0, prior?.endsAt ?? 0), mention.start);
@@ -356,11 +361,46 @@ function subjectBefore(
       first = start;
     }
     // "I was IC yesterday", "I used to be IC": a role held before isn't theirs now. "I'm looking
-    // for an IC": a role someone asks for isn't theirs either.
+    // for an IC": a role someone asks for isn't theirs either, nor is one they talk to ("I'm
+    // talking to the IC").
     const between = before.slice(n + 1).map((k) => sentence[k]!.word);
-    return { words: subject, denied: heldBefore(between) || between.some((word) => ASKING_WORDS.has(word)) };
+    return {
+      words: subject,
+      denied: heldBefore(between) || between.some((word) => ASKING_WORDS.has(word)) || contacts(between),
+    };
   }
   return undefined;
+}
+
+/** Verbs for dealing with whoever holds a role: "I'm talking to the IC", "I'll ping comms". */
+const CONTACT_WORDS = new Set(
+  (
+    "talk talks talking talked speak speaks speaking spoke chat chats chatting chatted coordinate coordinates " +
+    "coordinating coordinated sync syncs syncing synced check checks checking checked ping pings pinging pinged " +
+    "page pages paging paged call calls calling called message messages messaging messaged email emails emailing " +
+    "emailed contact contacts contacting contacted ask asks asking asked tell tells telling told update updates " +
+    "updating updated notify notifies notifying notified escalate escalates escalating escalated report reports " +
+    "reporting reported reach reaches reaching reached brief briefs briefing briefed inform informs informing " +
+    "informed consult consults consulting consulted loop loops looping looped dm text texts texting texted"
+  ).split(" "),
+);
+
+/** Words that may come before a role in its own right: "the IC", "our new IC". */
+const DETERMINERS = new Set([..."the a an our my your their his her this that".split(" "), ...ROLE_DESCRIPTORS]);
+
+/**
+ * Whether the words between a person and a role make it someone they deal with, not a role they
+ * hold: "talking to the IC", "I'll ping comms", "looping in the IC", "on a call with the IC". A
+ * role with no "the" after "with" can be work they do ("I'll deal with comms"), and "on call" is
+ * a rota ("I'm the on-call IC").
+ */
+function contacts(between: string[]): boolean {
+  let k = between.length - 1;
+  let determined = false;
+  for (; k >= 0 && DETERMINERS.has(between[k]!); k -= 1) determined = true;
+  if (determined && (between[k] === "with" || between[k] === "about")) return true;
+  if (["to", "in", "with"].includes(between[k] ?? "")) k -= 1;
+  return k >= 0 && CONTACT_WORDS.has(between[k]!) && !(between[k] === "call" && between[k - 1] === "on");
 }
 
 /** Words between a person and a role that ask for someone to fill it: "I'm looking for an IC". */
@@ -448,8 +488,14 @@ function subjectAfter(
         if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
         if (!LINKING_WORDS.has(word)) skipped = true;
         // "IC isn't me", "IC is not Priya", "IC was me yesterday": the role isn't (now) the
-        // person's after it.
-        if (NEGATION.test(word) || heldBefore(after.slice(n, n + 2).map((j) => sentence[j]!.word))) denied = true;
+        // person's after it. "IC is talking to me": the person only deals with whoever holds it.
+        if (
+          NEGATION.test(word) ||
+          CONTACT_WORDS.has(word) ||
+          heldBefore(after.slice(n, n + 2).map((j) => sentence[j]!.word))
+        ) {
+          denied = true;
+        }
         continue;
       }
       const at = (k: number) => sentence[after[k]!]!;

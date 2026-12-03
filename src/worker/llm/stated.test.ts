@@ -195,6 +195,21 @@ describe("roleStated", () => {
     ["commander", "Priya", "As IC, Sam is coordinating"],
     ["ops", "Priya", "Sam is on comms & ops"],
     ["comms", "Priya", "Sam & Ana are on comms"],
+    // Talking to or working with a role holder isn't holding the role.
+    ["commander", "Priya", "I'm talking to the IC"],
+    ["commander", "Priya", "I'm coordinating with the IC"],
+    ["commander", "Priya", "I'm paging the IC"],
+    ["comms", "Priya", "I'll ping comms"],
+    ["commander", "Priya", "I'm on comms with the IC"],
+    ["commander", "Priya", "IC is talking to me"],
+    // A joined role keeps the first role's past tense unless it says "now".
+    ["commander", "Priya", "I was IC and now on comms"],
+    ["comms", "Priya", "I was IC and comms"],
+    ["comms", "Priya", "I'm IC and was on comms"],
+    ["commander", "Priya", "I'm on a call with the IC"],
+    ["commander", "Priya", "I'm looping in the IC"],
+    ["commander", "Sam", "Sam reports to the IC"],
+    ["comms", "Ana", "Comms update from Ana"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -342,6 +357,16 @@ describe("roleStated", () => {
     ["comms", "Sam", "Sam & Ana are on comms"],
     ["comms", "Ana", "Sam & Ana are on comms"],
     ["comms", "Ana", "Comms: Sam & Ana"],
+    ["comms", "Priya", "I'm on comms with the IC"],
+    ["comms", "Priya", "I'm assigned to comms"],
+    ["comms", "Ana", "Comms goes to Ana"],
+    ["comms", "Priya", "I was IC and now on comms"],
+    ["commander", "Priya", "I'm IC and was on comms"],
+    ["comms", "Priya", "I'll deal with comms"],
+    ["comms", "Priya", "I'll stay with comms"],
+    ["commander", "Priya", "I'm the on-call IC"],
+    ["commander", "Sam", "Sam checked in as IC"],
+    ["commander", "Priya", "I was asked to be IC"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -517,6 +542,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role the writer is looking for someone to fill", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I'm looking for an IC", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer is only talking to", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm talking to the IC", "", "Priya")).toEqual([]);
   });
 
   it("answers only the role the Guide asked about", () => {
