@@ -279,6 +279,11 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
   );
 }
 
+/** Words that may say what a role covers at the end of a sentence: "Sam, the IC for this incident." */
+const ROLE_SCOPE_WORDS = new Set(
+  "for of on in at this that the today tonight now here incident response outage call bridge".split(" "),
+);
+
 /** Words that may describe a role in an opening "as" phrase: "As the acting IC, ...". */
 const ROLE_DESCRIPTORS = new Set("acting interim new current temporary".split(" "));
 
@@ -316,10 +321,17 @@ function introducedBy(
   const comma = rest.find((i) => sentence[i]!.word === ",");
   const closed = comma !== undefined && !rest.some((i) => i < comma && couldBeAPerson(sentence, i, refs));
   if (!introduced) {
+    if (!afterPerson) return undefined;
+    // "Sam, the IC, is investigating": closed by a comma that doesn't go on to list people.
     const next = comma === undefined ? undefined : sentence[comma + 1]?.word;
-    return afterPerson && closed && next !== undefined && !AND_WORDS.has(next) && next !== "or"
-      ? { words: person }
-      : undefined;
+    if (closed && next !== undefined && !AND_WORDS.has(next) && next !== "or") return { words: person };
+    // "I report to Sam, the IC.": closed by the end of the sentence, with nothing after the role
+    // but what it covers. In "Sam, the IC is out" the role starts a clause said to Sam.
+    const ends =
+      comma === undefined &&
+      nextMention(mentions, mention.end) === undefined &&
+      rest.every((i) => ROLE_SCOPE_WORDS.has(sentence[i]!.word));
+    return ends ? { words: person } : undefined;
   }
   // "Sam, as IC, ...": the person just before the phrase.
   if (afterPerson) return { words: person };
