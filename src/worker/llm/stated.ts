@@ -247,9 +247,10 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
   const before = positions(sentence, Math.max(previous?.end ?? 0, prior?.endsAt ?? 0), mention.start);
 
   // "I'm handing IC to Sam and taking comms": a role joined after a handoff goes to whoever
-  // handed the first one over.
+  // handed the first one over, unless it is handed on too ("and comms to Ana").
   if (prior?.actor && joinsRoles(before.map((i) => sentence[i]!)) && !namesItsOwn(sentence, mention, mentions, refs)) {
-    return prior.actor;
+    const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
+    return recipient.words.size > 0 ? { ...recipient, actor: prior.actor } : prior.actor;
   }
 
   // "I'm handing IC over to Sam": a role handed to someone is theirs, not the one handing it.
