@@ -31,8 +31,17 @@ export async function handleWebhook(
   }
 
   const { response, events } = await adapter.receive(request);
-  if (events.length > 0) {
-    ctx.waitUntil(routeInbound(env, events).catch((error) => console.error(`routing ${adapter.id} events failed`, error)));
+  // One line per webhook, so `wrangler tail` (or the dev server's output) shows Slack and Jira getting
+  // through while they are being set up (docs/demo-setup.md). No content: messages stay out of the logs.
+  const received = `webhook ${adapter.id}: HTTP ${response.status}, ${events.length} event${events.length === 1 ? "" : "s"}`;
+  if (events.length === 0) {
+    console.log(received);
+  } else {
+    ctx.waitUntil(
+      routeInbound(env, events)
+        .then((routed) => console.log(`${received}, ${routed} routed to an incident`))
+        .catch((error) => console.error(`routing ${adapter.id} events failed`, error)),
+    );
   }
   return response;
 }
