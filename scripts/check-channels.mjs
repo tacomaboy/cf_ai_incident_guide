@@ -22,6 +22,9 @@ const SLACK_SCOPES_REQUIRED = [
 const JIRA_STATUSES_REQUIRED = ["investigating", "identified", "monitoring", "resolved"];
 const JIRA_PRIORITIES_REQUIRED = ["highest", "high", "medium"];
 const WORKSPACE_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+// The app makes every workspace id with crypto.randomUUID(), so any other shape is most likely a
+// different value pasted by mistake (Slack's 32-character secrets are the easy ones to mix up).
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let fixCount = 0;
 
@@ -118,7 +121,12 @@ async function checkSlackToken(token) {
 
 async function checkSlack(env) {
   heading("Slack");
-  if (env.SLACK_BOT_TOKEN) {
+  if (env.SLACK_BOT_TOKEN && !env.SLACK_BOT_TOKEN.startsWith("xoxb-")) {
+    out(
+      "FIX",
+      `SLACK_BOT_TOKEN doesn't start with xoxb- (it is ${env.SLACK_BOT_TOKEN.length} characters): use Install App > Bot User OAuth Token, not a value from Basic Information`,
+    );
+  } else if (env.SLACK_BOT_TOKEN) {
     await checkSlackToken(env.SLACK_BOT_TOKEN);
   } else {
     out("skip", "SLACK_BOT_TOKEN isn't set");
@@ -247,6 +255,11 @@ function checkWorkspace(env) {
     );
   } else if (!WORKSPACE_PATTERN.test(env.CHANNELS_WORKSPACE)) {
     out("FIX", "CHANNELS_WORKSPACE doesn't look like a workspace id");
+  } else if (!UUID_PATTERN.test(env.CHANNELS_WORKSPACE)) {
+    out(
+      "FIX",
+      `CHANNELS_WORKSPACE is ${env.CHANNELS_WORKSPACE.length} characters, but the app's workspace ids are 36-character UUIDs: copy localStorage's incident-guide.workspace again`,
+    );
   } else {
     out("ok", "CHANNELS_WORKSPACE is set");
   }

@@ -22,7 +22,7 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
 2. **App.** At https://api.slack.com/apps choose **Create New App**, then **From a manifest**, pick the demo workspace and paste [`slack-app-manifest.yaml`](slack-app-manifest.yaml). It sets the bot user, the scopes below, and the Events API subscription to `https://cf-ai-incident-guide.jmdiaz.workers.dev/webhooks/slack`.
 3. **Install it** to the workspace (**Install App**), and allow the permissions it asks for. Slack offers **Create and Install** as one button, but when the demo app was made (2026-12-03) it only created the app: if **Basic Information** says the app has 0 authed users, install it from **Install App**. Copy the **Bot User OAuth Token** (`xoxb-…`): that is `SLACK_BOT_TOKEN`. Until step 6, **Event Subscriptions** shows "Your URL didn't respond": the Worker turns that check away until it has the signing secret.
 4. **Signing secret.** Under **Basic Information > App Credentials**, copy the **Signing Secret**: that is `SLACK_SIGNING_SECRET`.
-5. **Give the deployed app its secrets:**
+5. **Give the deployed app its secrets.** Wrangler shows one `*` per character you paste, which is a quick check that the right value went in: `CHANNELS_WORKSPACE` is a 36-character UUID with dashes, `SLACK_SIGNING_SECRET` is 32 characters, and `SLACK_BOT_TOKEN` starts with `xoxb-` and is much longer. Basic Information's other values (Client Secret, 32 characters; Verification Token, 24) are easy to paste by mistake, and the Guide uses neither.
 
    ```sh
    npx wrangler secret put CHANNELS_WORKSPACE
