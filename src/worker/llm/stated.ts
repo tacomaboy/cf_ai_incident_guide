@@ -118,8 +118,8 @@ function referencesTo(person: string, writer: string): Set<string> {
 }
 
 /**
- * Words that sit between a person and their role without being either: "Sam is on comms",
- * "I'm the IC", "Ana will be handling comms", "Sam's our IC", "IC is Sam".
+ * Small words that are never the person and may sit between two roles one person holds: "I'm IC
+ * and on comms", "Sam is on comms and ops", "Ana will be handling comms and ops".
  */
 const LINKING_WORDS = new Set(
   (
@@ -129,44 +129,36 @@ const LINKING_WORDS = new Set(
   ).split(" "),
 );
 
+/** Right after a word, these mark it as someone being or doing something: "sam is", "ana will". */
+const COPULAS = new Set("is are am was were will be has have can should would could".split(" "));
+
 /** Where one part of a sentence ends and the next, with its own subject, begins. */
 const CLAUSE_BREAKS = new Set([",", "but"]);
 
-type Token = { word: string; start: number; end: number };
+type Token = { word: string; raw: string; start: number; end: number };
 type Span = { start: number; end: number };
 
 /** A sentence's words (lower case, "Sam's" as "sam") and commas, with where each is. */
 function tokens(text: string): Token[] {
   return [...text.matchAll(/[\p{L}\p{N}']+|,/gu)].map((match) => ({
     word: match[0].toLowerCase().replace(/'s$/, ""),
+    raw: match[0],
     start: match.index,
     end: match.index + match[0].length,
   }));
 }
 
 /**
- * The first word in `sequence` that isn't a linking word; none if a clause break comes first.
- * Walking back from a role (`backward`), it also takes people joined to that word by "and",
- * but only ones that open the clause: "Sam and Ana are on comms" gives Sam and Ana, while in
- * "IC is me and Sam is on ops" the "me" belongs to IC, not to ops.
+ * Whether the word at `index` can be the person a role is about: "I" or "me", the person's own
+ * name, a capitalised word ("Sam"), or a word followed by "is", "will" and the like ("sam is").
+ * Any other word ("over" in "taking over as IC", "responsible") is passed over, so it can't
+ * hide the person behind it.
  */
-function firstSubject(sequence: Token[], { backward }: { backward: boolean }): Set<string> {
-  const subject = new Set<string>();
-  for (let i = 0; i < sequence.length; i += 1) {
-    const word = sequence[i]!.word;
-    if (CLAUSE_BREAKS.has(word)) break;
-    if (LINKING_WORDS.has(word)) continue;
-    subject.add(word);
-    for (let j = i + 1; backward && sequence[j]?.word === "and" && sequence[j + 1]; j += 2) {
-      const joined = sequence[j + 1]!.word;
-      const beyond = sequence[j + 2]?.word;
-      if (CLAUSE_BREAKS.has(joined) || LINKING_WORDS.has(joined)) break;
-      if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
-      subject.add(joined);
-    }
-    break;
-  }
-  return subject;
+function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  if (refs.has(word) || FIRST_PERSON.has(word)) return true;
+  if (CLAUSE_BREAKS.has(word) || word === "and" || LINKING_WORDS.has(word)) return false;
+  return /^\p{Lu}/u.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
 }
 
 /** Only "and" and linking words between two roles: "I'm IC and on comms", "on comms and ops". */
@@ -177,24 +169,48 @@ function joinsRoles(between: Token[]): boolean {
   );
 }
 
+/** Positions in `sentence` of the tokens from `from` up to `to`. */
+function positions(sentence: Token[], from: number, to: number): number[] {
+  return sentence.flatMap((token, i) => (token.start >= from && token.end <= to ? [i] : []));
+}
+
 /**
- * Who a role mention is about: the nearest person before it in its clause ("Sam is IC",
- * "I'm on comms"), or, with nobody before it, the first one after ("IC is Sam", "IC: Priya").
- * The search stops at the previous or next role mention, so in "Sam is IC and I'm on comms"
- * the IC is Sam and comms is the writer. A role joined to the one before it with no new person
- * ("I'm IC and on comms", "Sam is on comms and ops") has that role's subject.
+ * Who a role mention is about, judged for `refs` (the person being assigned): the nearest
+ * possible person before it in its clause ("Sam is IC", "I'm taking over as IC"), with anyone
+ * joined to them by "and" at the start of the clause ("Sam and Ana are on comms"); or, with
+ * nobody before it, the first possible person after it ("IC is Sam", "IC: Priya"). The search
+ * stops at the previous or next role mention, so in "Sam is IC and I'm on comms" the IC is Sam
+ * and comms is the writer. A role joined to the one before it with no new person ("I'm IC and
+ * on comms", "Sam is on comms and ops") has that role's subject.
  */
-function subjectOf(sentence: Token[], mention: Span, mentions: Span[]): Set<string> {
+function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Set<string> {
   const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
-  const before = sentence.filter((token) => token.start >= (previous?.end ?? 0) && token.end <= mention.start);
-  if (previous && joinsRoles(before)) return subjectOf(sentence, previous, mentions);
-  const found = firstSubject(before.reverse(), { backward: true });
-  if (found.size > 0) return found;
+  const before = positions(sentence, previous?.end ?? 0, mention.start);
+  if (previous && joinsRoles(before.map((i) => sentence[i]!))) return subjectOf(sentence, previous, mentions, refs);
+
+  for (let n = before.length - 1; n >= 0; n -= 1) {
+    const i = before[n]!;
+    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+    if (!couldBeAPerson(sentence, i, refs)) continue;
+    const subject = new Set([sentence[i]!.word]);
+    // Joined people share the role only if they open the clause: in "IC is me and Sam is on
+    // ops", the "me" belongs to IC, not to ops.
+    for (let m = n - 1; m >= 1 && sentence[before[m]!]!.word === "and"; m -= 2) {
+      const joined = sentence[before[m - 1]!]!.word;
+      const beyond = m >= 2 ? sentence[before[m - 2]!]!.word : undefined;
+      if (CLAUSE_BREAKS.has(joined) || LINKING_WORDS.has(joined)) break;
+      if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
+      subject.add(joined);
+    }
+    return subject;
+  }
+
   const next = Math.min(Infinity, ...mentions.filter((other) => other.start >= mention.end).map((other) => other.start));
-  return firstSubject(
-    sentence.filter((token) => token.start >= mention.end && token.end <= next),
-    { backward: false },
-  );
+  for (const i of positions(sentence, mention.end, next)) {
+    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+    if (couldBeAPerson(sentence, i, refs)) return new Set([sentence[i]!.word]);
+  }
+  return new Set();
 }
 
 /**
@@ -216,7 +232,7 @@ function givesRole(role: Role, person: string, message: string, writer: string):
     return spans(role).some(
       (mention) =>
         !negated(sentence.text, mention.start) &&
-        [...subjectOf(sentenceTokens, mention, mentions)].some((word) => refs.has(word)),
+        [...subjectOf(sentenceTokens, mention, mentions, refs)].some((word) => refs.has(word)),
     );
   });
 }

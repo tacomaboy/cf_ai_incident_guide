@@ -110,6 +110,12 @@ describe("roleStated", () => {
     ["comms", "Priya", "Sam is IC and on comms"],
     ["ops", "Priya", "IC is me and Sam is on ops"],
     ["commander", "Sam", "IC is me and Sam is on ops"],
+    // Words between a person and the role don't make anyone else the subject.
+    ["commander", "Sam", "I'm taking over as IC"],
+    ["comms", "Priya", "Sam is responsible for comms"],
+    ["commander", "Priya", "sam will take point"],
+    ["commander", "Priya", "priya thinks Sam is IC"],
+    ["commander", "Priya", "ic is sam"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -139,6 +145,14 @@ describe("roleStated", () => {
     ["ops", "Sam", "IC is me and Sam is on ops"],
     ["comms", "Priya", "sev 1, Sam and I are on comms"],
     ["comms", "Sam", "sev 1, Sam and I are on comms"],
+    ["commander", "Priya", "I'm taking over as IC"],
+    ["comms", "Sam", "Sam is responsible for comms"],
+    ["comms", "Sam", "sam is responsible for comms"],
+    ["commander", "Sam", "Sam will take point"],
+    ["commander", "Priya", "I'm the one running this"],
+    ["commander", "Priya", "I'm taking over as IC and on comms"],
+    ["comms", "Priya", "I'm taking over as IC and on comms"],
+    ["ops", "Priya", "Payments are down and I'm hands-on"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -252,6 +266,14 @@ describe("statedButUnrecorded with roles joined by \"and\"", () => {
     expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm IC and on comms", "", "Priya")).toEqual([
       "Priya as incident commander",
       "Priya on comms",
+    ]);
+  });
+});
+
+describe("statedButUnrecorded with a role-taking phrase", () => {
+  it("lists a role the writer takes over", () => {
+    expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm taking over as IC", "", "Priya")).toEqual([
+      "Priya as incident commander",
     ]);
   });
 });
