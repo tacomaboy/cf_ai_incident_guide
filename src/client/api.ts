@@ -1,4 +1,5 @@
 /** Browser-side identity and URLs. There is no sign-in (see "Scope" in docs/DESIGN.md). */
+import type { Role } from "../shared/incident";
 
 const WORKSPACE_KEY = "incident-guide.workspace";
 const NAME_KEY = "incident-guide.name";
@@ -49,6 +50,28 @@ export async function deleteIncident(id: string): Promise<string | null> {
     headers: { "x-workspace": workspaceId() },
   });
   return response.ok ? null : (await response.text()) || "The incident couldn't be deleted.";
+}
+
+/**
+ * Confirms or rejects a role the Guide proposed. Only the person it names may: the agent checks
+ * `author` against the proposal (#37). Returns an error message, or null.
+ */
+export async function settleRole(
+  id: string,
+  role: Role,
+  decision: "confirm" | "reject",
+  author: string,
+): Promise<string | null> {
+  try {
+    const response = await fetch(`${agentPath(id)}/roles`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ role, decision, author }),
+    });
+    return response.ok ? null : (await response.text()) || "That didn't go through. Try again.";
+  } catch {
+    return "That didn't go through. Check your connection and try again.";
+  }
 }
 
 /** Deletes this browser's workspace and every incident in it, then starts a fresh one. */

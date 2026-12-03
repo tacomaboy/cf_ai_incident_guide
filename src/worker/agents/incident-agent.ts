@@ -14,6 +14,7 @@ import {
 import {
   OPENING_STEPS,
   POSTMORTEM_STEPS,
+  ROLES,
   blankIncident,
   upgradeIncident,
   pendingSteps,
@@ -23,9 +24,11 @@ import {
   type Incident,
   type IncidentSnapshot,
   type Job,
+  type Role,
   type SimilarIncident,
   type StepProgress,
 } from "../../shared/incident";
+import { decideRole, displayName } from "../../shared/roles";
 import { ActivityLog, type NewActivity } from "../activity";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
@@ -36,6 +39,8 @@ import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools
 
 /** One chat request: the new message and a few settings. */
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
+/** A role confirmation: a role, a decision and a name. */
+const MAX_ROLE_BODY_BYTES = 1024;
 /** One message typed by the user. */
 const MAX_MESSAGE_CHARS = 4000;
 /** Messages of history sent to the model. */
@@ -65,6 +70,7 @@ const MINUTE = 60;
  * - GET  /events      live record and activity (Server-Sent Events), replayed from Last-Event-ID
  * - POST /chat        a chat turn: the new message in, a UI message stream (SSE) out
  * - POST /postmortem  start the postmortem again after a failure
+ * - POST /roles       the person a role names confirms or rejects it (#37)
  * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
@@ -86,7 +92,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   async onStart() {
     // Records saved before a field was added (or removed) are brought up to the current shape.
     const stored = this.state as Incident & { reminder?: unknown };
-    if (stored.id !== this.name || !stored.alerts || "reminder" in stored) {
+    if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || "reminder" in stored) {
       this.setState(upgradeIncident({ ...stored, id: this.name }));
     }
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
@@ -123,6 +129,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "chat") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.chat(request);
+    }
+    if (path === "roles") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.settleRole(request);
     }
     if (path === "postmortem") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -172,7 +182,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // Claimed before the first await, so a second request can't slip in while this one opens the
     // incident. Released when the reply has been read to the end, or below if the turn stops early.
     this.replying = true;
-    const name = safeAuthor(author);
+    const name = displayName(author);
     const message: ChatMessage = {
       id: incoming.id,
       role: "user",
@@ -276,6 +286,26 @@ export class IncidentAgent extends Agent<Env, Incident> {
       this.replying = false;
     });
     return createUIMessageStreamResponse({ stream: toBrowser });
+  }
+
+  // ---- Role confirmation ----
+
+  /**
+   * Confirm or Reject on a role the Guide proposed (#37). Only the person it names may settle it:
+   * their page sends its "Posting as" name, which is taken as given since there is no sign-in.
+   */
+  private async settleRole(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_ROLE_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { role, decision, author } = (body.value ?? {}) as { role?: unknown; decision?: unknown; author?: unknown };
+    if (!ROLES.includes(role as Role) || (decision !== "confirm" && decision !== "reject")) {
+      return plainText("Send a role (commander, comms or ops) and a decision (confirm or reject).", 400);
+    }
+    const change = decideRole(this.state, role as Role, decision === "confirm", displayName(author));
+    if (!change.ok) return plainText(change.error, change.status);
+    await this.commit(change.incident);
+    this.notice(change.message);
+    return Response.json(this.snapshot(this.state));
   }
 
   // ---- Opening and Workflows ----
@@ -589,13 +619,6 @@ function withAuthorPrefix(message: ChatMessage): ChatMessage {
       index === first && isTextUIPart(part) ? { ...part, text: `[${author}] ${part.text}` } : part,
     ),
   };
-}
-
-/** A display name from the browser: letters, digits, spaces and simple punctuation, at most 40 characters. */
-function safeAuthor(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const name = value.replace(/[^\p{L}\p{N} .'_-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
-  return name || undefined;
 }
 
 function isToolInputError(error: unknown): boolean {

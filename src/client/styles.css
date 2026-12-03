@@ -689,6 +689,41 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+/* ---- Role confirmation (#37): Confirm and Reject for the person a role names ---- */
+
+.role-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.5rem;
+}
+
+.role-decision {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+button.small {
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.role-problem {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+  color: var(--red);
+}
+
+.alert-item .role-decision {
+  margin-left: auto;
+}
+
+.alert-item .role-decision button.secondary {
+  color: var(--text);
+}
+
 .links,
 .job-steps,
 .timeline,

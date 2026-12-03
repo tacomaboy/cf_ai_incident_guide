@@ -1,6 +1,8 @@
-import type { Incident, Job, JobStep } from "../shared/incident";
+import type { Incident, Job, JobStep, Role } from "../shared/incident";
+import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
+import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -31,8 +33,36 @@ export function JobSteps({ job }: { job: Job }) {
   );
 }
 
-export function RecordPanel({ incident }: { incident: Incident }) {
-  const { severity, status, service, roles, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
+/**
+ * Who holds a role, and anyone the Guide has asked to confirm it (#37). The person a proposal
+ * names gets Confirm and Reject; everyone else sees that it is waiting.
+ */
+function RoleFact({ label, role, incident, decider }: { label: string; role: Role; incident: Incident; decider?: RoleDecider }) {
+  const holder = incident.roles[role];
+  const proposal = (incident.proposedRoles ?? {})[role];
+  const mine = proposal !== undefined && decider !== undefined && isNamed(proposal.person, decider.name);
+  return (
+    <div className="fact">
+      <dt>{label}</dt>
+      <dd>
+        {holder ? <span>{holder}</span> : !proposal && <span className="muted">Unassigned</span>}
+        {proposal && (
+          <div className="role-proposal">
+            <span>
+              {holder && <span className="muted">Proposed: </span>}
+              {proposal.person}
+              <span className="muted"> · {mine ? "awaiting your confirmation" : "awaiting confirmation"}</span>
+            </span>
+            {mine && <RoleDecisionButtons role={role} decider={decider} />}
+          </div>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+export function RecordPanel({ incident, decider }: { incident: Incident; decider?: RoleDecider }) {
+  const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
 
   return (
     <div className="record-panel">
@@ -57,18 +87,9 @@ export function RecordPanel({ incident }: { incident: Incident }) {
             <dt>Service</dt>
             <dd>{service ? <span>{service}</span> : <span className="muted">Not set</span>}</dd>
           </div>
-          <div className="fact">
-            <dt>Commander</dt>
-            <dd>{roles.commander ? <span>{roles.commander}</span> : <span className="muted">Unassigned</span>}</dd>
-          </div>
-          <div className="fact">
-            <dt>Comms</dt>
-            <dd>{roles.comms ? <span>{roles.comms}</span> : <span className="muted">Unassigned</span>}</dd>
-          </div>
-          <div className="fact">
-            <dt>Ops</dt>
-            <dd>{roles.ops ? <span>{roles.ops}</span> : <span className="muted">Unassigned</span>}</dd>
-          </div>
+          <RoleFact label="Commander" role="commander" incident={incident} decider={decider} />
+          <RoleFact label="Comms" role="comms" incident={incident} decider={decider} />
+          <RoleFact label="Ops" role="ops" incident={incident} decider={decider} />
           <div className="fact">
             <dt>Impact</dt>
             <dd>{impact ? <span>{impact}</span> : <span className="muted">Unknown</span>}</dd>

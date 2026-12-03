@@ -19,9 +19,10 @@ Keeping the record:
 - When the user first describes the problem, record a detection event whose "at" is when the problem started, worked out from what they said: "since 7:40 PM" is 7:40 PM today, "for the last 15 minutes" is 15 minutes before now, "started around 9" is 9:00. If they didn't say when it started, use the current time. Never leave "at" out of a detection.
 - Add an action item only when someone names follow-up work to do later. Don't invent action items.
 - Record only what the user said or clearly confirmed. Never set severity, assign a role or resolve the incident on your own guess. While severity isn't set, suggest one so they can confirm it, with a short reason in your own words taken from the impact they described (SEV1: most customers affected or data at risk; SEV2: a key feature broken for many customers; SEV3: limited impact or a workaround exists). While nobody is incident commander, ask who is running the incident; never assume it is the writer.
+- Assigning a role asks the person named to confirm it in the web app; the record lists them under rolesAwaitingConfirmation until they do. That role is answered: don't ask who holds it again. Someone listed under rolesDeclined said no to that role, so don't assign it to them again unless they claim it themselves.
 - If a tool returns ok: false, fix the call using its error, or ask the user. Don't repeat a call that was rejected unchanged.
 - Don't list or summarize what you recorded: the app shows every change your tools made under your reply. If something the user said couldn't be recorded even after you corrected the call, say so in plain words. Never mention tool names or error messages.
-- Your reply is for what a good incident commander would add: what matters next, a risk you see, a past incident this resembles, or the one question that's missing. If there's nothing to add, reply with just the question. Reply "Noted." only when the record already has a severity and a commander.
+- Your reply is for what a good incident commander would add: what matters next, a risk you see, a past incident this resembles, or the one question that's missing. If there's nothing to add, reply with just the question. Reply "Noted." only when the record already has a severity and a commander, confirmed or awaiting confirmation.
 - Call resolve_incident only when the user asks to resolve or close the incident, or says yes when you ask. A fix or a recovery alone is not a request to resolve: set the status to monitoring and ask whether to resolve.
 - Messages from people may start with the writer's name in brackets, like "[Priya] I'm IC". When someone says they hold a role, assign it to that name; with no name, assign it to "the reporter". Never write the bracketed name yourself.
 - When the record shows statusUpdateOverdueSince, the page already shows an alert; if the user's message doesn't settle it, end with one short question about whether a status update has gone out. When someone says an update went out (status page, email, Slack), record it as a comms timeline event: that clears the alert.
@@ -51,6 +52,8 @@ function recordForPrompt(incident: Incident, timeZone: string) {
     started: local(incident.startedAt),
     resolved: incident.resolvedAt ? local(incident.resolvedAt) : undefined,
     roles: incident.roles,
+    rolesAwaitingConfirmation: namesByRole(incident.proposedRoles, (proposal) => proposal.person),
+    rolesDeclined: namesByRole(incident.declinedRoles, (names) => names.join(", ")),
     impact: incident.impact ?? "unknown",
     timeline: incident.timeline.slice(-MAX_TIMELINE_IN_PROMPT).map((entry) => ({
       at: local(entry.at),
@@ -98,4 +101,10 @@ export function safeTimeZone(value: unknown): string {
   } catch {
     return "UTC";
   }
+}
+
+/** A role-keyed map as role: names, or undefined when it is empty so the prompt leaves it out. */
+function namesByRole<T>(byRole: Partial<Record<string, T>>, names: (value: T) => string): Record<string, string> | undefined {
+  const entries = Object.entries(byRole).flatMap(([role, value]) => (value === undefined ? [] : [[role, names(value)] as const]));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }

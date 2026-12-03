@@ -530,6 +530,11 @@ describe("statedButUnrecorded", () => {
     ]);
   });
 
+  it("lists nothing while the writer is asked to confirm it (#37)", () => {
+    const record = { severity: "SEV2" as const, roles: { commander: "Sam" }, proposedRoles: { commander: { person: "priya", at: "" } } };
+    expect(statedButUnrecorded(record, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([]);
+  });
+
   it("lists nothing once the record holds it", () => {
     const record = { severity: "SEV2" as const, roles: { commander: "priya" } };
     expect(statedButUnrecorded(record, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([]);
