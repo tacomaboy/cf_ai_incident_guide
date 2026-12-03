@@ -238,6 +238,9 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'll be IC and on comms if Sam is out"],
     ["commander", "Priya", "IC for this incident is Sam"],
     ["comms", "Priya", "Comms owner is Sam"],
+    ["commander", "Priya", "Sam, the IC, is investigating"],
+    ["commander", "Sam", "Sam, the IC, and Ana are on the call"],
+    ["commander", "Ana", "Sam, the IC, and Ana are on the call"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -425,6 +428,12 @@ describe("roleStated", () => {
     ["comms", "Priya", "Comms owner is me"],
     ["ops", "Ana", "Ops on-call is Ana"],
     ["commander", "Sam", "IC this time is Sam"],
+    // A role set off by commas after a person is theirs.
+    ["commander", "Sam", "Sam, the IC, is investigating"],
+    ["commander", "Priya", "I, the IC, am investigating"],
+    ["commander", "Sam", "Sam, our acting IC, is investigating"],
+    ["comms", "Ana", "Ana, the comms lead, is drafting the update"],
+    ["commander", "Sam", "Sam Lee, the IC for today, is on the bridge"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

@@ -284,7 +284,9 @@ const ROLE_DESCRIPTORS = new Set("acting interim new current temporary".split(" 
 
 /**
  * A role in an opening "as" phrase belongs to the person of the clause around it: "As IC, I'm
- * coordinating", "As the IC for this incident, Sam will", "Sam, as IC, is coordinating".
+ * coordinating", "As the IC for this incident, Sam will", "Sam, as IC, is coordinating". So does
+ * a role set off by commas right after a person: "Sam, the IC, is investigating", "I, the IC,
+ * am", unless the commas list people ("Sam, the IC, and Ana").
  */
 function introducedBy(
   sentence: Token[],
@@ -295,19 +297,35 @@ function introducedBy(
 ): Subject | undefined {
   const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
   const lead = before.slice(breakAt + 1).map((i) => sentence[i]!.word);
-  if (!lead.includes("as") || !lead.every((word) => LINKING_WORDS.has(word) || ROLE_DESCRIPTORS.has(word))) {
-    return undefined;
+  const introduced = lead.includes("as");
+  const fits = introduced
+    ? lead.every((word) => LINKING_WORDS.has(word) || ROLE_DESCRIPTORS.has(word))
+    : lead.length > 0 && lead.every((word) => DETERMINERS.has(word));
+  if (!fits) return undefined;
+  // The person just before the phrase's comma, all of their name: "Sam Lee" in "Sam Lee, as IC".
+  const afterPerson =
+    breakAt >= 1 && sentence[before[breakAt]!]!.word === "," && couldBeAPerson(sentence, before[breakAt - 1]!, refs);
+  const person = new Set<string>();
+  for (let k = breakAt - 1; afterPerson && k >= 0; k -= 1) {
+    const token = sentence[before[k]!]!;
+    if (k < breakAt - 1 && !namePart(token, refs)) break;
+    person.add(token.word);
   }
-  // "Sam, as IC, ...": the person just before the phrase.
-  const named = before[breakAt - 1];
-  if (breakAt >= 1 && sentence[before[breakAt]!]!.word === "," && couldBeAPerson(sentence, named!, refs)) {
-    return { words: new Set([sentence[named!]!.word]) };
-  }
-  // "As IC, I'm coordinating": the person who opens the clause after the phrase's comma.
+  // Up to the comma that closes the phrase, nobody else: "IC for this incident,".
   const rest = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity);
   const comma = rest.find((i) => sentence[i]!.word === ",");
-  if (comma === undefined || rest.some((i) => i < comma && couldBeAPerson(sentence, i, refs))) return undefined;
-  const opener = subjectAfter(sentence, sentence[comma]!, mentions, refs, { mode: "named" });
+  const closed = comma !== undefined && !rest.some((i) => i < comma && couldBeAPerson(sentence, i, refs));
+  if (!introduced) {
+    const next = comma === undefined ? undefined : sentence[comma + 1]?.word;
+    return afterPerson && closed && next !== undefined && !AND_WORDS.has(next) && next !== "or"
+      ? { words: person }
+      : undefined;
+  }
+  // "Sam, as IC, ...": the person just before the phrase.
+  if (afterPerson) return { words: person };
+  // "As IC, I'm coordinating": the person who opens the clause after the phrase's comma.
+  if (!closed) return undefined;
+  const opener = subjectAfter(sentence, sentence[comma!]!, mentions, refs, { mode: "named" });
   return opener.words.size > 0 ? opener : undefined;
 }
 
