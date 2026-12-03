@@ -140,6 +140,9 @@ describe("roleStated", () => {
     ["comms", "Priya", "I'm IC but not on comms"],
     ["comms", "Priya", "Sam isn't IC, just on comms"],
     ["comms", "Sam", "Sam is IC but comms is Priya"],
+    // A role and its short form side by side are one mention.
+    ["commander", "Priya", "Sam is incident commander (IC) and I'm on comms"],
+    ["comms", "Sam", "Sam is incident commander (IC) and I'm on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -222,6 +225,10 @@ describe("roleStated", () => {
     ["comms", "Sam", "Sam isn't IC, just on comms"],
     ["commander", "Priya", "I'm IC but not on comms"],
     ["comms", "Priya", "Sam is IC but comms is Priya"],
+    ["commander", "Sam", "Sam is incident commander (IC) and I'm on comms"],
+    ["comms", "Priya", "Sam is incident commander (IC) and I'm on comms"],
+    ["commander", "Sam", "Incident commander (IC) is Sam"],
+    ["commander", "Sam", "Sam is IC/incident commander"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -327,6 +334,13 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("lists nothing once the writer's own role is recorded", () => {
     const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
     expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
+  });
+
+  it("reads a role and its short form in brackets as one", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "Sam is incident commander (IC) and I'm on comms", "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
   });
 });
 

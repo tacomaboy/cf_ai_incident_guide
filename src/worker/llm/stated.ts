@@ -347,19 +347,40 @@ function givesRole(role: Role, person: string, message: string, writer: string):
   const refs = referencesTo(person, writer);
   return sentences(message).some((sentence) => {
     if (sentence.asks) return false;
-    const spans = (r: Role) =>
-      [...sentence.text.matchAll(new RegExp(ROLE_WORDS[r].source, "gi"))].map((match) => ({
-        start: match.index,
-        end: match.index + match[0].length,
-      }));
-    const mentions = ROLES.flatMap(spans);
+    const mentions = roleMentions(sentence.text);
     const sentenceTokens = tokens(sentence.text);
-    return spans(role).some(
+    return mentions.some(
       (mention) =>
+        mention.role === role &&
         !negated(sentence.text, mention.start) &&
         [...subjectOf(sentenceTokens, mention, mentions, refs).words].some((word) => refs.has(word)),
     );
   });
+}
+
+/**
+ * Where each role is mentioned in a sentence, in order. A role and another name for it side by
+ * side, with only brackets, slashes or spaces between ("incident commander (IC)", "IC/incident
+ * commander"), are one mention, so the second can't take a person from the next clause.
+ */
+function roleMentions(text: string): (Span & { role: Role })[] {
+  const found = ROLES.flatMap((role) =>
+    [...text.matchAll(new RegExp(ROLE_WORDS[role].source, "gi"))].map((match) => ({
+      role,
+      start: match.index,
+      end: match.index + match[0].length,
+    })),
+  ).sort((a, b) => a.start - b.start);
+  const merged: (Span & { role: Role })[] = [];
+  for (const mention of found) {
+    const last = merged[merged.length - 1];
+    if (last?.role === mention.role && /^[^\p{L}\p{N},]*$/u.test(text.slice(last.end, mention.start))) {
+      last.end = Math.max(last.end, mention.end);
+    } else {
+      merged.push({ ...mention });
+    }
+  }
+  return merged;
 }
 
 /**
