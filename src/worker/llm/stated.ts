@@ -574,7 +574,7 @@ function givesRole(role: Role, person: string, message: string, writer: string):
     const sentenceTokens = tokens(sentence.text);
     return mentions.some((mention) => {
       if (mention.role !== role || negated(sentence.text, mention.start)) return false;
-      if (possessive(sentenceTokens, mention, refs)) return false;
+      if (possessive(sentenceTokens, mention, refs) || conditional(sentenceTokens, mention, mentions)) return false;
       const subject = subjectOf(sentenceTokens, mention, mentions, refs);
       return !subject.denied && [...subject.words].some((word) => refs.has(word));
     });
@@ -597,6 +597,42 @@ function possessive(sentence: Token[], mention: Span, refs: Set<string>): boolea
     !AFTER_NAME.has(next) &&
     !NEGATION.test(next)
   );
+}
+
+/** Words that open a condition: "if Sam is out", "unless Sam wants it", "when I'm off". */
+const CONDITION_WORDS = new Set(["if", "unless", "when", "whenever", "provided", "assuming"]);
+
+/** Whether the token at `index` opens a condition, "in case" included. */
+function opensCondition(sentence: Token[], index: number): boolean {
+  const word = sentence[index]?.word;
+  return CONDITION_WORDS.has(word ?? "") || (word === "case" && sentence[index - 1]?.word === "in");
+}
+
+/**
+ * Whether a role mention is only offered on a condition, so nobody holds it yet: "If Sam is out,
+ * I'm IC", "I'll be IC if Sam is unavailable", "Sam is IC and if needed I'll take comms". The
+ * condition must open the sentence or sit in the role's own clause: in "I'm IC, let me know if you
+ * need anything" or "I'm IC and will page Sam if needed" it belongs to something else.
+ */
+function conditional(sentence: Token[], mention: Span, mentions: Span[]): boolean {
+  if (opensCondition(sentence, 0)) return true;
+  // Back to the start of the role's clause.
+  for (let i = sentence.findLastIndex((token) => token.end <= mention.start); i >= 0; i -= 1) {
+    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+    if (opensCondition(sentence, i)) return true;
+  }
+  // On to its end, where "and" starts a new clause unless another role follows it ("IC and on comms").
+  for (let i = sentence.findIndex((token) => token.start >= mention.end); i >= 0 && i < sentence.length; i += 1) {
+    const word = sentence[i]!.word;
+    if (CLAUSE_BREAKS.has(word)) return false;
+    if (opensCondition(sentence, i)) return true;
+    if (AND_WORDS.has(word)) {
+      let k = i + 1;
+      while (k < sentence.length && LINKING_WORDS.has(sentence[k]!.word)) k += 1;
+      if (!mentions.some((other) => other.start === sentence[k]?.start)) return false;
+    }
+  }
+  return false;
 }
 
 /** Commander phrases that can lead another role instead: "in charge of comms", "taking point on ops". */

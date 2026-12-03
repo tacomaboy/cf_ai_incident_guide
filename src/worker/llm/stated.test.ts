@@ -227,6 +227,15 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm in charge of comms"],
     ["commander", "Priya", "I'm taking the lead on comms"],
     ["commander", "Sam", "Sam is taking point on ops"],
+    // A role offered on a condition isn't given yet.
+    ["commander", "Priya", "I'll be IC if Sam is unavailable."],
+    ["commander", "Priya", "If Sam is out, I'm IC"],
+    ["commander", "Priya", "I can take IC unless Sam wants it"],
+    ["commander", "Priya", "I'm IC in case Sam drops"],
+    ["commander", "Sam", "Sam is IC when I'm out"],
+    ["comms", "Priya", "Sam is IC and if needed I'll take comms"],
+    ["comms", "Priya", "I'll be IC and on comms if Sam is out"],
+    ["commander", "Priya", "I'll be IC and on comms if Sam is out"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -405,6 +414,9 @@ describe("roleStated", () => {
     ["ops", "Priya", "I'm in charge of comms and ops"],
     ["commander", "Priya", "I'm in charge, Sam is on comms"],
     ["comms", "Sam", "I'm in charge, Sam is on comms"],
+    ["commander", "Priya", "I'm IC, let me know if you need anything"],
+    ["commander", "Priya", "I'm IC and will page Sam if needed"],
+    ["commander", "Sam", "Sam is IC and if needed I'll take comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -595,6 +607,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("answers the role a leadership question is about", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "me", "Who is in charge of comms?", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't ask to record a role offered on a condition", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'll be IC if Sam is unavailable.", "", "Priya")).toEqual([]);
   });
 
   it("doesn't ask to record a role the writer is only talking to", () => {
