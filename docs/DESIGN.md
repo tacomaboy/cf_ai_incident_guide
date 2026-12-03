@@ -382,6 +382,21 @@ Related descriptions scored 0.76 to 0.80 and unrelated ones 0.48 to 0.62, so the
 
 The Worker does the deleting, because `Agent.destroy()` drops the agent's tables, clears its alarm and ends its isolate, so the agent can't answer the request that asked for it. Before destroying, the agent terminates running Workflow runs, cancels its reminders, and sends a `deleted` event so open pages stop and say so. The UI has **Delete incident** under the record and **Delete workspace** on the workspace page, both behind a confirmation. Tested: the wrong workspace gets 403, and the right one deletes the record, the feed and the index entry. Deleting a workspace emptied its index and wiped its incidents, and left other workspaces alone.
 
+## Testing (#8)
+
+`npm test` runs two Vitest projects (`vitest.config.ts`), and CI runs both on every pull request.
+
+- **Unit tests, in Node** (`src/**/*.test.ts`): the pure logic, where most of the rules live: what a message states (severity, roles, asking to resolve), role matching and confirmation, recovering tool calls written as text, and the chat middleware run against a mock model.
+- **Workers tests, in `workerd`** (`test/*.test.ts`, through `@cloudflare/vitest-plugin`): the real Worker, both agents and both Workflows, on the production runtime with local Durable Object storage and the local Workflows engine. They send the web app's own requests (chat turns, role decisions, deletion, the event stream) and check the record, the activity feed, the reminders the agent books and each Workflow step.
+
+**Workers AI is faked.** The AI binding only runs on Cloudflare, and a real model would make the tests slow, spend the daily allowance and answer differently each run. `test/fake-ai.ts` spies on `env.AI.run`, which the tests, the agents and the Workflows share: each test lists what the model replies, step by step and tool calls included, in the OpenAI chat-completion shape the Agents SDK's provider reads, and the Workflows' prompts get fixed answers. So the tests check what the code does with an answer, including a wrong one (a severity nobody gave, a role nobody stated, resolving unasked), not what Llama 3.3 would say; the real model is checked by hand on the deployed app, as written up above. Embeddings are word-count vectors, so texts that share words come out similar.
+
+**Where the test runtime differs from production:**
+
+- **Deleting.** In production `Agent.destroy()` ends the agent and the next request starts a blank one (checked on the deployed app). The test runtime keeps the wiped instance running, so the tests check that its tables are gone instead of reading the record back.
+- **Restarting.** `evictDurableObject` won't evict an agent that a finished Workflow run still holds a stub to, so the restart test calls `onStart()`, which is what a restart runs, and checks that the agent catches up on a callback it missed.
+- **A failing step** is mocked with the Workflows test API (`introspectWorkflow`, `mockStepError`). The local engine also prints that error as an uncaught exception; that is expected.
+
 ## Requirements coverage
 
 | Assignment asks for | Covered by |

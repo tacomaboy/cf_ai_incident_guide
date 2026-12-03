@@ -1,0 +1,130 @@
+import { env } from "cloudflare:workers";
+import { vi } from "vitest";
+import { EMBEDDING_MODEL } from "../src/worker/llm/embeddings";
+import { CHAT_MODEL } from "../src/worker/llm/model";
+
+/**
+ * Workers AI, faked for the tests. The Agents SDK's model provider calls
+ * `env.AI.run(model, input, { returnRawResponse: true })` with an OpenAI-style chat request and
+ * reads an OpenAI `chat.completion` back (a JSON body is accepted for streamed turns too), so the
+ * fake answers in that shape. The AI binding is one object shared by the tests, the agents and the
+ * Workflows, so spying on it here reaches all of them.
+ */
+
+/** A chat-model request, as the provider sends it. */
+export type ChatRequest = {
+  messages: { role: string; content?: unknown; tool_calls?: unknown }[];
+  tools?: { type: string; function: { name: string } }[];
+  stream?: boolean;
+};
+
+/** One model step: some text, tool calls, or both. */
+export type ModelReply = { text?: string; calls?: { name: string; args: Record<string, unknown> }[] };
+
+type Run = (model: string, input: unknown, options?: unknown) => Promise<unknown>;
+
+/** What the Workflows' model calls answer unless a test says otherwise. */
+export const WORKFLOW_REPLIES = {
+  title: "Checkout API returning errors",
+  analysis: [
+    "## Summary",
+    "Checkout failed for most customers until the bad deploy was rolled back.",
+    "## Impact",
+    "Customers couldn't complete purchases.",
+    "## Root cause and contributing factors",
+    "A deploy broke checkout.",
+    "## What went well",
+    "- The rollback was quick.",
+    "## What could be better",
+    "- Detection was slow.",
+  ].join("\n"),
+  actions: "- Add an alert on checkout error rate\n- Add a canary stage to deploys",
+};
+
+/**
+ * Replaces Workers AI until vi.restoreAllMocks(). Chat turns take their replies from `turns` in
+ * order, one per model step (a tool call and the reply after it are two steps), and an Error
+ * there fails that call; once they run out, the model says "Noted.". The Workflows' prompts (title, analysis, action items) get
+ * `workflow`'s answers, or an error where one is an Error. Embeddings are word-count vectors, so
+ * texts that share words come out similar.
+ */
+export function fakeWorkersAI(
+  turns: (ModelReply | Error)[] = [],
+  workflow: Partial<Record<keyof typeof WORKFLOW_REPLIES, string | Error>> = {},
+) {
+  const queue = [...turns];
+  const chats: ChatRequest[] = [];
+  const answers = { ...WORKFLOW_REPLIES, ...workflow };
+  const run = vi.spyOn(env.AI as unknown as { run: Run }, "run").mockImplementation(async (model, input) => {
+    if (model === EMBEDDING_MODEL) {
+      const texts = (input as { text: string[] }).text;
+      return { shape: [texts.length, DIMENSIONS], data: texts.map(wordVector) };
+    }
+    if (model !== CHAT_MODEL) throw new Error(`The fake doesn't know the model ${model}.`);
+    const request = input as ChatRequest;
+    const system = systemPrompt(request);
+    const prompt = system.startsWith("You name production incidents")
+      ? answers.title
+      : system.startsWith("You write blameless incident postmortems")
+        ? answers.analysis
+        : system.startsWith("You turn a postmortem into follow-up work")
+          ? answers.actions
+          : null;
+    if (prompt instanceof Error) throw prompt;
+    if (prompt !== null) return Response.json(completion({ text: prompt }));
+    chats.push(request);
+    const next = queue.shift() ?? { text: "Noted." };
+    if (next instanceof Error) throw next;
+    return Response.json(completion(next));
+  });
+  return {
+    run,
+    /** Every chat-turn request the model received, in order. */
+    chats,
+    /** Replies not used yet. */
+    unused: () => queue.length,
+  };
+}
+
+/** The system prompt of a chat request. */
+export function systemPrompt(request: ChatRequest): string {
+  const system = request.messages.find((message) => message.role === "system")?.content;
+  return typeof system === "string" ? system : JSON.stringify(system ?? "");
+}
+
+let callCount = 0;
+
+function completion(reply: ModelReply) {
+  const toolCalls = (reply.calls ?? []).map((call) => ({
+    id: `call_${(callCount += 1)}`,
+    type: "function",
+    function: { name: call.name, arguments: JSON.stringify(call.args) },
+  }));
+  return {
+    id: "chatcmpl-fake",
+    object: "chat.completion",
+    created: 1_780_000_000,
+    model: CHAT_MODEL,
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", content: reply.text ?? "", ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) },
+        finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
+      },
+    ],
+    usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+  };
+}
+
+const DIMENSIONS = 64;
+
+/** Each word adds one to a dimension picked by its hash. */
+function wordVector(text: string): number[] {
+  const vector = new Array<number>(DIMENSIONS).fill(0);
+  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let hash = 0;
+    for (const char of word) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    vector[hash % DIMENSIONS]! += 1;
+  }
+  return vector;
+}

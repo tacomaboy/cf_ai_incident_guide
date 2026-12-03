@@ -66,16 +66,27 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 |---|---|
 | `npm run dev` | Vite dev server with the Worker running in `workerd` |
 | `npm run build` | Builds the React app and the Worker into `dist/` |
-| `npm run typecheck` | Type-checks the app, the Worker and the Vite config |
-| `npm test` | Unit tests (Vitest) for the pure Worker logic, such as the record-tool guards |
+| `npm run typecheck` | Type-checks the app, the Worker, the tests and the Vite config |
+| `npm test` | All the tests (Vitest): unit tests in Node, then the Worker, agents and Workflows inside the Workers runtime (see [Testing](#testing)) |
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
+
+### Testing
+
+`npm test` needs no Cloudflare login or network, and runs two projects ([#8](https://github.com/tacomaboy/cf_ai_incident_guide/issues/8)):
+
+| Project | Runs | Covers |
+|---|---|---|
+| `unit` | `src/**/*.test.ts`, in Node | The pure logic: what a message states (severity, roles, asking to resolve), role matching, recovering tool calls written as text, the chat middleware |
+| `workers` | `test/*.test.ts`, in `workerd` through [`@cloudflare/vitest-plugin`](https://developers.cloudflare.com/workers/testing/vitest-integration/) | The Worker's routes, both agents' state through chat turns and role decisions, reminders, rate limits, deletion, the live event stream, and both Workflows run by the local Workflows engine |
+
+The `workers` tests replace Workers AI with a scripted fake ([`test/fake-ai.ts`](test/fake-ai.ts)): each test lists the model's replies, tool calls included, so the tests are fast and free and check what the code does with an answer, including the wrong ones the guards must refuse. See [Testing](docs/DESIGN.md#testing-8) in the design doc for what the test runtime can't do.
 
 ### Deploying
 
 `npm run deploy` builds the app and deploys it to your account's `workers.dev` subdomain with the Wrangler login above. The first deploy creates both agents' Durable Objects, both Workflows and the rate limiters from `wrangler.jsonc`; no secrets are needed until Slack, Jira or GitHub are connected.
 
-CI (`.github/workflows/ci.yml`) type-checks, unit-tests and builds every pull request and every push to `main`, then deploys each push to `main`. Deploying from CI needs two repository secrets (Settings → Secrets and variables → Actions); until they exist, the deploy job skips with a warning:
+CI (`.github/workflows/ci.yml`) type-checks, tests and builds every pull request and every push to `main`, then deploys each push to `main`. Deploying from CI needs two repository secrets (Settings → Secrets and variables → Actions); until they exist, the deploy job skips with a warning:
 
 | Secret | Value |
 |---|---|
@@ -113,7 +124,9 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/worker/activity.ts` | An incident's activity feed in SQLite: chat messages, the Guide's replies and notices |
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
 | `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI and for opening incidents |
-| `.github/workflows/ci.yml` | CI: typecheck, unit tests and build on every PR, deploy on every push to `main` |
+| `.github/workflows/ci.yml` | CI: typecheck, tests and build on every PR, deploy on every push to `main` |
+| `test/` | Tests in the Workers runtime, the Workers AI fake they share, and the web app's requests as helpers |
+| `vitest.config.ts` | The two test projects: `unit` in Node, `workers` in `workerd` |
 | `src/worker/llm/embeddings.ts` | Text embeddings (Workers AI, `@cf/baai/bge-base-en-v1.5`) for finding similar past incidents |
 | `wrangler.jsonc` | Bindings: Workers AI, the two agents' Durable Objects, the two Workflows, static assets |
 

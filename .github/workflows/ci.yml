@@ -1,6 +1,7 @@
 name: CI
 
-# Every pull request and every push to main is type-checked, unit-tested and built.
+# Every pull request and every push to main is type-checked, tested (in Node and in the Workers
+# runtime) and built.
 # A push to main is then deployed to Cloudflare, once the repository has the two secrets below.
 
 on:

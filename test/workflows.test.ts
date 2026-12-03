@@ -1,0 +1,196 @@
+import { env } from "cloudflare:workers";
+import { introspectWorkflow, runInDurableObject } from "cloudflare:test";
+import { getAgentByName } from "agents";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { IncidentAgent } from "../src/worker/agents/incident-agent";
+import { agent, chat, feed, newId, record, request, settled } from "./app";
+import { fakeWorkersAI, WORKFLOW_REPLIES } from "./fake-ai";
+
+/**
+ * The two Workflows, run by the local Workflows engine against the real agents: IncidentOpenWorkflow
+ * when an incident opens, PostmortemWorkflow when it resolves.
+ */
+
+afterEach(() => vi.restoreAllMocks());
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+describe("IncidentOpenWorkflow", () => {
+  it("registers the incident, skips the channels not connected yet, and finds similar past incidents", async () => {
+    fakeWorkersAI();
+    const workspace = `ws-${crypto.randomUUID()}`;
+    const team = await getAgentByName(env.TeamAgent, workspace);
+    await team.registerIncident({ id: "past-checkout", title: "Checkout API returning errors", openedAt: minutesAgo(600) });
+    await team.incidentResolved({
+      id: "past-checkout",
+      title: "Checkout API returning errors",
+      service: "checkout",
+      severity: "SEV1",
+      openedAt: minutesAgo(600),
+      resolvedAt: minutesAgo(540),
+      summary: "Checkout returned errors after a bad deploy.",
+      openActionItems: ["Add a canary stage to deploys"],
+    });
+    const id = newId();
+
+    await chat(id, "Checkout API is returning errors again", { workspace });
+
+    const state = await settled(id);
+    expect(state.number).toBe(2);
+    expect(state.opening.status).toBe("done");
+    expect(state.opening.steps.map(({ name, status }) => `${name} ${status}`)).toEqual([
+      "record done",
+      "jira skipped",
+      "slack skipped",
+      "link skipped",
+      "signals skipped",
+      "changes skipped",
+      "similar done",
+    ]);
+    expect(state.opening.steps.at(-1)?.detail).toBe("INC-1");
+    expect(state.similarIncidents).toEqual([
+      expect.objectContaining({ id: "past-checkout", number: 1, openActionItems: ["Add a canary stage to deploys"] }),
+    ]);
+    expect(await feed(id)).toContain(
+      "notice: This looks like incidents the team has had before:\n- **INC-1** Checkout API returning errors (1 open action item)",
+    );
+  });
+
+  it("is caught up on when the agent restarts after missing its callback", async () => {
+    fakeWorkersAI();
+    const id = newId();
+    await chat(id, "Search is down");
+    const done = await settled(id);
+    const stub = await agent(id);
+    // The run finished, but say its callback never arrived, as when a redeploy restarts the agent.
+    await runInDurableObject(stub, (instance: IncidentAgent) => {
+      instance.setState({ ...instance.state, opening: { ...instance.state.opening, status: "running" } });
+    });
+    expect((await record(id)).opening.status).toBe("running");
+
+    // What a restart runs. (evictDurableObject can't restart it here: the finished run's stub
+    // still holds a reference to the agent.)
+    await runInDurableObject(stub, (instance: IncidentAgent) => instance.onStart());
+
+    expect((await record(id)).opening).toEqual(done.opening);
+    const jobs = await request(`/agents/incident-agent/${id}/jobs`);
+    expect(await jobs.json()).toEqual({ opening: "complete", postmortem: null });
+  });
+});
+
+describe("PostmortemWorkflow", () => {
+  /** Opens an incident that started 40 minutes ago, was mitigated 10 minutes ago, and resolves it. */
+  async function resolveAnIncident(workspace: string) {
+    const ai = fakeWorkersAI([
+      {
+        calls: [
+          { name: "add_timeline_event", args: { kind: "detection", text: "Checkout returns 500s.", at: minutesAgo(40) } },
+        ],
+      },
+      { calls: [{ name: "set_service", args: { service: "checkout" } }] },
+      { text: "Recorded." },
+      { calls: [{ name: "set_status", args: { status: "monitoring", at: minutesAgo(10) } }] },
+      { text: "Monitoring." },
+      { calls: [{ name: "resolve_incident", args: {} }] },
+      { text: "Resolved. Writing the postmortem." },
+    ]);
+    const id = newId();
+    await chat(id, "Checkout has been failing for 40 minutes", { workspace });
+    await settled(id);
+    await chat(id, "We rolled back 10 minutes ago and it's recovering", { workspace });
+    await chat(id, "It's resolved", { workspace });
+    return { id, ai };
+  }
+
+  it("writes the postmortem with times computed in code, and files what was learned with the workspace", async () => {
+    const workspace = `ws-${crypto.randomUUID()}`;
+    const { id, ai } = await resolveAnIncident(workspace);
+
+    const state = await settled(id);
+    expect(ai.unused()).toBe(0);
+    expect(state.status).toBe("resolved");
+    expect(state.postmortem.status).toBe("done");
+    expect(state.postmortem.steps.map(({ name, status }) => `${name} ${status}`)).toEqual([
+      "snapshot done",
+      "timeline done",
+      "analysis done",
+      "actions done",
+      "assemble done",
+      "publish done",
+    ]);
+    const markdown = state.postmortem.markdown ?? "";
+    expect(markdown).toContain("Time to detect: **40 min** · Time to mitigate: **30 min**");
+    expect(markdown).toContain(WORKFLOW_REPLIES.analysis.split("\n")[1]);
+    expect(markdown).toContain("## Action items");
+    expect(state.actionItems.map((item) => item.text)).toEqual([
+      "Add an alert on checkout error rate",
+      "Add a canary stage to deploys",
+    ]);
+    // Resolving cancels the reminders.
+    const callbacks = await runInDurableObject(await agent(id), (instance: IncidentAgent) =>
+      instance.getSchedules().map((schedule) => schedule.callback),
+    );
+    expect(callbacks).toEqual([]);
+
+    const team = await getAgentByName(env.TeamAgent, workspace);
+    const found = await team.findSimilar({
+      id: "a-later-incident",
+      text: "Checkout API returning errors: checkout failed for most customers after a deploy",
+      service: "checkout",
+    });
+    expect(found).toEqual([
+      expect.objectContaining({
+        id,
+        summary: "Checkout failed for most customers until the bad deploy was rolled back.",
+        openActionItems: ["Add an alert on checkout error rate", "Add a canary stage to deploys"],
+      }),
+    ]);
+  });
+
+  it("shows a failed step on the record, and can be started again", async () => {
+    const introspector = await introspectWorkflow(env.POSTMORTEM_WORKFLOW);
+    let id: string;
+    try {
+      // The analysis step fails on every attempt. The local engine also prints this error as an
+      // uncaught exception; that is expected.
+      await introspector.modifyAll(async (m) => {
+        await m.disableRetryDelays();
+        await m.mockStepError({ name: "analysis" }, new Error("4006: you have used up your daily free allocation of 10,000 neurons"));
+      });
+      ({ id } = await resolveAnIncident(`ws-${crypto.randomUUID()}`));
+
+      const failed = await settled(id);
+      expect(failed.postmortem.status).toBe("failed");
+      expect(failed.postmortem.steps.map(({ name, status }) => `${name} ${status}`)).toEqual([
+        "snapshot done",
+        "timeline done",
+        "analysis failed",
+        "actions pending",
+        "assemble pending",
+        "publish pending",
+      ]);
+      expect(await feed(id)).toContain(
+        "warning: Writing the postmortem failed: this Cloudflare account has used up its free daily Workers AI allowance. It resets at midnight UTC.",
+      );
+    } finally {
+      await introspector.dispose();
+    }
+
+    const again = await request(`/agents/incident-agent/${id}/postmortem`, { method: "POST" });
+    expect(again.status).toBe(202);
+    const done = await settled(id);
+    expect(done.postmortem.status).toBe("done");
+    expect(done.postmortem.markdown).toContain("## Summary");
+  });
+
+  it("can't be started before the incident is resolved", async () => {
+    fakeWorkersAI();
+    const id = newId();
+    await chat(id, "Search is down");
+
+    const early = await request(`/agents/incident-agent/${id}/postmortem`, { method: "POST" });
+
+    expect(early.status).toBe(409);
+    expect(await early.text()).toBe("Resolve the incident first.");
+  });
+});
