@@ -151,3 +151,31 @@ export class SeenEvents {
     this.ready = true;
   }
 }
+
+/**
+ * The newest time a channel reported a change to each field (status, severity), kept even when
+ * the value already matched the record. Webhooks can arrive out of order: without this, a change
+ * that was undone in Jira could arrive after its undo and win.
+ */
+export class FieldChangeTimes {
+  private ready = false;
+
+  constructor(private readonly sql: Sql) {}
+
+  /** Notes a reported change at `at` (ms). Returns the newest time noted for the field before it. */
+  note(field: string, at: number): number | undefined {
+    this.ensure();
+    const [row] = this.sql`SELECT at FROM inbound_field_at WHERE field = ${field}` as { at: number }[];
+    if (Number.isFinite(at)) {
+      this.sql`INSERT INTO inbound_field_at (field, at) VALUES (${field}, ${at})
+               ON CONFLICT (field) DO UPDATE SET at = MAX(at, excluded.at)`;
+    }
+    return row?.at;
+  }
+
+  private ensure(): void {
+    if (this.ready) return;
+    this.sql`CREATE TABLE IF NOT EXISTS inbound_field_at (field TEXT PRIMARY KEY, at INTEGER NOT NULL)`;
+    this.ready = true;
+  }
+}

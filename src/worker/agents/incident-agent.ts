@@ -35,7 +35,7 @@ import {
 import { decideRole, displayName } from "../../shared/roles";
 import { ActivityLog, type NewActivity } from "../activity";
 import { eventsBetween } from "../channels/events";
-import { Outbox, SeenEvents } from "../channels/outbox";
+import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
 import { channelsFor } from "../channels/registry";
 import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
@@ -96,6 +96,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private readonly outbox = new Outbox((strings, ...values) => this.sql(strings, ...values));
   /** Inbound event ids already handled. */
   private readonly seen = new SeenEvents((strings, ...values) => this.sql(strings, ...values));
+  private readonly fieldTimes = new FieldChangeTimes((strings, ...values) => this.sql(strings, ...values));
   /** Channels with a delivery run going, so each channel's events go out one at a time. */
   private readonly delivering = new Set<string>();
   /** The channel health the browsers were last sent. */
@@ -496,8 +497,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const current = this.state;
     // The record wins: a resolved incident stays resolved, and an older change doesn't undo a newer one.
     if (current.status === "resolved") return false;
-    const last = lastChangeAt(current, event.field);
-    if (last !== undefined && Date.parse(event.at) < last) return false;
+    // The newest change to this field so far: on the timeline, or reported by a channel even when it
+    // matched the record, so a change undone in Jira can't win by arriving after its undo.
+    const at = Date.parse(event.at);
+    const reported = this.fieldTimes.note(event.field, at);
+    const last = Math.max(lastChangeAt(current, event.field) ?? -Infinity, reported ?? -Infinity);
+    if (at < last) return false;
     const label = this.channels().find((channel) => channel.id === event.channel)?.label ?? event.channel;
     const author = displayName(event.author);
     const where = `in ${label}${author ? ` by ${author}` : ""}`;

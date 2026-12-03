@@ -313,6 +313,35 @@ describe("events from the channels", () => {
     expect(await stub.receiveInbound([{ ...field, id: "d0:status", at: earlier, value: "monitoring" }])).toEqual({ applied: 0 });
     expect((await record(id)).status).toBe("identified");
   });
+
+  it("keeps a change undone in Jira undone when the webhooks arrive out of order", async () => {
+    const id = await withPager();
+    await change(id, (incident) => ({ ...incident, severity: "SEV2" }));
+    const stub = await agent(id);
+    const jira = { channel: "jira", source: "jira", author: "Priya", kind: "field" } as const;
+    const t1 = new Date(Date.now() - 60_000).toISOString();
+    const t2 = new Date().toISOString();
+
+    // In Jira: moved to identified and SEV1 at t1, and back to investigating and SEV2 at t2. The
+    // undo arrives first and matches the record; the change it undid arrives after it.
+    expect(
+      await stub.receiveInbound([
+        { ...jira, id: "d2:status", at: t2, field: "status", value: "investigating" },
+        { ...jira, id: "d2:priority", at: t2, field: "severity", value: "SEV2" },
+      ]),
+    ).toEqual({ applied: 0 });
+    expect(
+      await stub.receiveInbound([
+        { ...jira, id: "d1:status", at: t1, field: "status", value: "identified" },
+        { ...jira, id: "d1:priority", at: t1, field: "severity", value: "SEV1" },
+      ]),
+    ).toEqual({ applied: 0 });
+
+    const state = await record(id);
+    expect(state.status).toBe("investigating");
+    expect(state.severity).toBe("SEV2");
+    expect(state.timeline.filter((entry) => entry.source === "jira")).toEqual([]);
+  });
 });
 
 describe("webhooks", () => {
