@@ -182,7 +182,7 @@ async function checkSlack(env) {
   } else if (env.SLACK_BOT_TOKEN) {
     await checkSlackToken(env.SLACK_BOT_TOKEN);
   } else {
-    out("skip", "SLACK_BOT_TOKEN isn't set");
+    out("FIX", "SLACK_BOT_TOKEN isn't set (OAuth & Permissions > Bot User OAuth Token, starting xoxb-)");
   }
 
   if (env.SLACK_SIGNING_SECRET) {
@@ -236,15 +236,26 @@ export async function checkJiraStatuses(key, base, auth) {
       out("FIX", `Jira project statuses request failed: HTTP ${res.status}`);
       return false;
     }
+    // Each issue type has a workflow of its own, so statuses are checked per type: the Incident type
+    // when the project has one, as the Guide's tickets will use it (#16), and otherwise every
+    // standard (non-subtask) type, since a ticket could be any of them.
     const issueTypes = await res.json();
-    const names = new Set(
-      issueTypes.flatMap((type) => (type.statuses ?? []).map((status) => status.name.toLowerCase())),
-    );
-    const missing = JIRA_STATUSES_REQUIRED.filter((name) => !names.has(name));
-    if (missing.length === 0) {
-      out("ok", `Project ${key} has the four statuses`);
+    const incident = issueTypes.filter((type) => type.name?.toLowerCase() === "incident");
+    const checked = incident.length > 0 ? incident : issueTypes.filter((type) => !type.subtask);
+    if (checked.length === 0) {
+      out("FIX", `Project ${key} has no issue types to check`);
+      return true;
+    }
+    const problems = checked.flatMap((type) => {
+      const names = new Set((type.statuses ?? []).map((status) => status.name.toLowerCase()));
+      const missing = JIRA_STATUSES_REQUIRED.filter((name) => !names.has(name));
+      return missing.length > 0 ? [`${type.name} is missing ${listWithAnd(missing.map(capitalise))}`] : [];
+    });
+    const which = incident.length > 0 ? "its Incident issue type" : `all ${checked.length} of its issue types`;
+    if (problems.length === 0) {
+      out("ok", `Project ${key} has the four statuses on ${which}`);
     } else {
-      out("FIX", `Project ${key} is missing statuses: ${missing.map(capitalise).join(", ")}`);
+      out("FIX", `Project ${key}'s statuses: ${problems.join("; ")}`);
     }
     return true;
   } catch (error) {
@@ -298,7 +309,7 @@ async function checkJira(env) {
   heading("Jira");
   const missing = ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"].filter((name) => !env[name]);
   if (missing.length > 0) {
-    out("skip", `Set ${listWithAnd(missing)} to check Jira`);
+    out("FIX", `Set ${listWithAnd(missing)} to check Jira`);
     return;
   }
 
@@ -394,7 +405,8 @@ export function createPrompter() {
       done();
     },
   });
-  const rl = createInterface({ input: process.stdin, output, terminal: true });
+  // No history: with it, pressing Up at a visible prompt would show an earlier, hidden answer.
+  const rl = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
   rl.on("SIGINT", () => {
     rl.close();
     process.stdout.write("\n");

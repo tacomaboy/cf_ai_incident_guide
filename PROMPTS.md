@@ -518,3 +518,21 @@ Yes, build it
 ```text
 done
 ```
+
+### 2026-12-03 22:44 UTC · session `f5da5245`
+
+```text
+Keep the current one
+```
+
+### 2026-12-03 22:46 UTC · session `f5da5245`
+
+```text
+I added a comment to Task 2 on INC-2
+```
+
+### 2026-12-03 22:50 UTC · session `f5da5245`
+
+```text
+done, comment added
+```
