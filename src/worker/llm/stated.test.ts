@@ -155,6 +155,11 @@ describe("roleStated", () => {
     ["commander", "Priya", "Sam is covering for me as IC"],
     ["commander", "Sam", "I'm standing in for Sam as IC"],
     ["commander", "Priya Shah", "Ana is replacing Priya Shah as IC"],
+    // Looking after a role stops at the next clause's person, even past a lowercase name.
+    ["commander", "Priya", "IC is sam and I'm on comms"],
+    ["comms", "Sam", "IC is sam and I'm on comms"],
+    ["commander", "Priya", "IC is sam so I'm on comms"],
+    ["commander", "Priya", "IC is sam and priya is on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -256,6 +261,10 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm standing in for Sam as IC"],
     ["commander", "Ana", "Ana is replacing Priya Shah as IC"],
     ["commander", "Sam", "Sam relieved me as IC"],
+    ["commander", "Sam", "IC is sam and I'm on comms"],
+    ["comms", "Priya", "IC is sam and I'm on comms"],
+    ["commander", "Priya", "IC: I'm on it"],
+    ["commander", "Sam", "IC will be handled by Sam"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -394,6 +403,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to replace someone who took the role over from the writer", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "Sam has taken over from me as IC", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't take the next clause's person for a lowercase name after the role", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC is sam and I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
   });
 
   it("answers only the role the Guide asked about", () => {

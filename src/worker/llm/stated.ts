@@ -333,6 +333,7 @@ function subjectAfter(
       continue;
     }
     let handedTo = false;
+    let skipped = false;
     for (let n = 0; n < after.length; n += 1) {
       const i = after[n]!;
       const word = sentence[i]!.word;
@@ -344,8 +345,12 @@ function subjectAfter(
       }
       if (!couldBeAPerson(sentence, i, refs)) {
         if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
+        if (!LINKING_WORDS.has(word)) skipped = true;
         continue;
       }
+      // Past a word that wasn't taken for a person ("sam" in "IC is sam and I'm on comms", when
+      // checking someone else), a person who starts a clause of their own belongs to that clause.
+      if (skipped && opensClause(sentence, i)) break;
       const at = (k: number) => sentence[after[k]!]!;
       // Where the name starting at `k` ends: "Shah" in "Priya Shah".
       const nameEnd = (k: number) => {
