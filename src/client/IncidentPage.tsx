@@ -7,6 +7,7 @@ import { AlertBar } from "./AlertBar";
 import { agentPath, authorName, deleteIncident, setAuthorName, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
 import { RecordPanel } from "./RecordPanel";
+import { useRoleDecider } from "./RoleConfirm";
 import { useIncidentStream, type StreamState } from "./useIncidentStream";
 
 const STREAM_LABELS: Record<StreamState, string> = {
@@ -20,6 +21,9 @@ const STREAM_LABELS: Record<StreamState, string> = {
 export function IncidentPage({ id }: { id: string }) {
   const { incident, feed, state } = useIncidentStream(id);
   const [tab, setTab] = useState<"chat" | "record">("chat");
+  // "Posting as": shown on this page's messages, and who it may confirm a role for (#37).
+  const [name, setName] = useState(authorName);
+  const decider = useRoleDecider(id, name);
 
   const transport = useMemo(
     () =>
@@ -81,7 +85,9 @@ export function IncidentPage({ id }: { id: string }) {
         </div>
       </header>
 
-      {incident && state !== "deleted" && <AlertBar alerts={incident.alerts ?? {}} />}
+      {incident && state !== "deleted" && (
+        <AlertBar alerts={incident.alerts ?? {}} proposedRoles={incident.proposedRoles ?? {}} decider={decider} />
+      )}
 
       <nav className="tabs" aria-label="Incident views">
         <button type="button" aria-pressed={tab === "chat"} onClick={() => setTab("chat")}>
@@ -110,11 +116,17 @@ export function IncidentPage({ id }: { id: string }) {
                 void sendMessage({ text, metadata: { source: "web", ...(name ? { author: name } : {}) } });
               }}
               empty={entries.length === 0}
+              name={name}
+              onNameChange={setName}
             />
           )}
         </section>
         <aside className="record-column" aria-label="Incident record">
-          {incident ? <RecordPanel incident={incident} /> : <p className="empty">Loading the record…</p>}
+          {incident ? (
+            <RecordPanel incident={incident} decider={state === "deleted" ? undefined : decider} />
+          ) : (
+            <p className="empty">Loading the record…</p>
+          )}
           {incident && state !== "deleted" && <DeleteIncident id={id} />}
         </aside>
       </div>
@@ -169,15 +181,18 @@ function Composer({
   onDismissError,
   onSend,
   empty,
+  name,
+  onNameChange,
 }: {
   disabled: boolean;
   error: string | undefined;
   onDismissError: () => void;
   onSend: (text: string) => void;
   empty: boolean;
+  name: string;
+  onNameChange: (name: string) => void;
 }) {
   const [text, setText] = useState("");
-  const [name, setName] = useState(authorName);
   const canSend = !disabled && text.trim() !== "";
 
   const submit = (event?: FormEvent) => {
@@ -222,7 +237,7 @@ function Composer({
             value={name}
             maxLength={40}
             placeholder="your name"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => onNameChange(event.target.value)}
             onBlur={() => setAuthorName(name)}
           />
         </label>

@@ -1,4 +1,5 @@
 import { ROLES, SEVERITIES, type Incident, type Role, type Severity } from "../../shared/incident";
+import { UNNAMED_WRITER, samePerson } from "../../shared/roles";
 
 /**
  * What a person actually stated, read from their latest message (and, for a short answer, the
@@ -106,9 +107,6 @@ function words(text: string): string[] {
     word.endsWith("'s") ? [word.slice(0, -2), "is"] : [word],
   );
 }
-
-/** What the prompt tells the model to call the writer when the message carries no name. */
-const UNNAMED_WRITER = "the reporter";
 
 /** How a message can refer to `person`: their name's words, plus "I"/"me" when they wrote it. */
 function referencesTo(person: string, writer: string): Set<string> {
@@ -810,10 +808,11 @@ const ROLE_TITLES: Record<Role, string> = { commander: "as incident commander", 
  * What the latest message states that the record doesn't hold yet: one severity, and roles the
  * writer takes ("I'm IC", or "me" when asked). Llama 3.3 sometimes replies without recording
  * them (#33), so each step's instructions name what is still missing. Roles given to someone
- * else ("Sam is IC") aren't listed: telling which name goes with which role needs the model.
+ * else ("Sam is IC") aren't listed: telling which name goes with which role needs the model. A role
+ * the writer holds, or has already been asked to confirm (#37), isn't listed either.
  */
 export function statedButUnrecorded(
-  record: Pick<Incident, "severity" | "roles">,
+  record: Pick<Incident, "severity" | "roles"> & Partial<Pick<Incident, "proposedRoles">>,
   message: string,
   previousGuideReply: string,
   author?: string,
@@ -823,8 +822,9 @@ export function statedButUnrecorded(
   if (severities.length === 1 && record.severity !== severities[0]) missing.push(`severity ${severities[0]}`);
   const writer = author ?? UNNAMED_WRITER;
   for (const role of ROLES) {
-    const holder = record.roles[role]?.trim().toLowerCase();
-    if (holder !== writer.toLowerCase() && roleStated(role, writer, message, previousGuideReply, author)) {
+    const named = [record.roles[role], record.proposedRoles?.[role]?.person];
+    const settled = named.some((name) => name !== undefined && samePerson(name, writer));
+    if (!settled && roleStated(role, writer, message, previousGuideReply, author)) {
       missing.push(`${writer} ${ROLE_TITLES[role]}`);
     }
   }

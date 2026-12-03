@@ -109,7 +109,7 @@ When the agent changes the record, it writes the change and one outbox row per s
 
 The web app only needs the server to push to it; everything the user does is an ordinary request. So it uses plain HTTP and Server-Sent Events rather than WebSockets:
 
-- **Browser to Guide:** `POST` requests for chat messages and actions (resolve, confirm a suspect), handled by the `IncidentAgent`'s HTTP request handler.
+- **Browser to Guide:** `POST` requests for chat messages and actions (confirm or reject a role, confirm a suspect), handled by the `IncidentAgent`'s HTTP request handler.
 - **Chat replies** stream back as SSE on the response to the chat `POST`, in the AI SDK's UI message stream format, so the React client can use the standard chat hook.
 - **Live updates:** each open incident page holds one `EventSource` on the agent's `/events` endpoint. It carries record changes, activity (including Slack messages and Jira changes), Workflow progress and reminders.
 - **Nothing lost on reconnect:** each event's SSE `id` is its activity-feed sequence number. `EventSource` reconnects by itself and sends `Last-Event-ID`; the agent replays everything after that id, then carries on live.
@@ -129,7 +129,7 @@ On connect the agent sends the record, then the activity the browser hasn't seen
 - **Channel health** ("Jira out of sync") needs the outbox (#14).
 - **Confirm or rule out** buttons on suspected changes need the change checks (#17).
 
-**Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" assigns the role to whoever wrote it. Incident ids are random UUIDs, so links can't be guessed.
+**Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" proposes the role for whoever wrote it, and only that person can confirm it (see "Roles are confirmed by the person named" under "How the LLM updates the record"). Incident ids are random UUIDs, so links can't be guessed.
 
 **Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
 
@@ -218,7 +218,9 @@ type Incident = {
   detectedAt?: string;            // when it was reported: the moment the incident was opened
   mitigatedAt?: string;           // first move to monitoring; later, the metric recovery
   resolvedAt?: string;
-  roles: { commander?: string; comms?: string; ops?: string };
+  roles: { commander?: string; comms?: string; ops?: string };          // holders who confirmed (#37)
+  proposedRoles: { commander?: { person: string; at: string }; ... };  // waiting for the person named to confirm
+  declinedRoles: { commander?: string[]; ... };                         // who said no, so they aren't proposed again
   impact?: string;                // in words
   impactMetrics?: { failedRequests: number; percentAffected: number; minutes: number }; // computed from Cloudflare data
   links: { slackChannelId?: string; slackUrl?: string; jiraKey?: string; jiraUrl?: string };
@@ -284,6 +286,14 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
   Unit tests run a mock model through the middleware and `streamText`. A step that writes the call as text runs the tool and then gets the reply from the next step. Live on Llama 3.3, "Checkout is down, SEV2, I'm IC." recorded SEV2 and the writer as commander in 5 of 5 runs, and "me" after "Who is running the incident?" made the writer commander. The written-out call happened once in about fifteen turns and couldn't be triggered on demand, so it is tested with the mock model only.
 
+- **Roles are confirmed by the person named (#37).** The rules above keep catching new phrasings in review, and the worst misread would replace a holder who was recorded correctly. So `assign_role` no longer records a holder: it proposes one (`proposedRoles`, `src/shared/roles.ts`), and the person named confirms or rejects it.
+  - **Only the person named.** The page whose "Posting as" name matches the proposal gets Confirm and Reject, in the record and in a bar at the top ("Are you on comms?"); everyone else sees "awaiting confirmation". `POST /agents/incident-agent/:id/roles` (`{ role, decision, author }`) checks the name again. There is no sign-in, so names are taken as given; a production system would tie them to signed-in user ids. Case, spacing and stray punctuation don't count, a one-word proposal matches a page whose name starts with it ("Sam" for "Sam Lee"), and a page with no name is "the reporter".
+  - **Self-claims too.** "I'm IC" waits for the writer's own click, because the misreads this catches are mostly self-claims ("Who's on comms? I'm IC").
+  - **Confirmed holders stay.** A proposal never replaces a confirmed holder: they keep the role until the new person confirms. A newer statement replaces a proposal that is still waiting, and restating the confirmed holder withdraws it.
+  - **Reject sticks.** Rejecting clears the proposal and adds the person to `declinedRoles`; `assign_role` then refuses to propose them for that role again unless they claim it themselves. The decline is kept under the proposal's name and the rejecting page's, and matched the way pages are, so after "Sam Lee" rejects a proposal for "Sam", neither "Sam" nor "Sam Lee" is proposed again ("Sam Patel" still can be). Confirming takes them off that list.
+  - **What everyone sees.** Each decision is a notice in the feed ("Sam confirmed they're on comms."). The model sees `rolesAwaitingConfirmation` and `rolesDeclined` in the record and treats a waiting role as answered, and the record-a-role hint (#33) skips a role the writer has already been asked to confirm.
+  - Slack confirmation (a button in the incident channel) comes with #15.
+
 **Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
 
 **Model access.** The model is reached through `createAI` from the Agents SDK (`agents/models/ai-sdk`), which wraps the `AI` binding as an AI SDK provider. The older `workers-ai-provider` package says it is deprecated in favor of this. The model id lives in one place, `src/worker/llm/model.ts`.
@@ -325,7 +335,7 @@ Alerts change the record, so every open browser shows and hides the bar together
 - **After an update.** A posted update clears the alert and books the next due time.
 - **Severity changes.** Going up a severity can bring a pending due time forward. Dropping to SEV3 or none, or resolving, clears it.
 - **Stale schedules.** A superseded schedule still fires, but sees that `nextUpdateDue` no longer matches it, and does nothing.
-- **The commander nudge** is one schedule, five minutes after opening (one minute in demo mode), that sets `alerts.noCommanderSince` if nobody is commander. Naming one clears it.
+- **The commander nudge** is one schedule, five minutes after opening (one minute in demo mode), that sets `alerts.noCommanderSince` if nobody is commander. A commander confirming clears it; while one is waiting to confirm, the bar says who.
 
 **In the chat.** The system prompt includes `statusUpdateOverdueSince`. While an update is overdue, the Guide ends its reply with one short question about whether an update has gone out, and records it as a `comms` event when someone says so, which clears the alert.
 

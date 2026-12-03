@@ -1,14 +1,48 @@
-import { useEffect, useState } from "react";
-import type { Alerts } from "../shared/incident";
+import { useEffect, useState, type ReactNode } from "react";
+import { ROLES, type Alerts, type Incident } from "../shared/incident";
+import { ROLE_PHRASES, isNamed } from "../shared/roles";
+import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
 
 /**
  * One bar at the top of the incident page for whatever needs attention right now: a status
- * update that is due, or nobody running the incident. It shows while the alert holds and is gone
- * the moment it doesn't (the record clears it for every open browser); nothing goes to the feed.
+ * update that is due, nobody running the incident, or a role this page's person was named for and
+ * hasn't confirmed (#37). It shows while the alert holds and is gone the moment it doesn't (the
+ * record clears it for every open browser); nothing goes to the feed.
  */
-export function AlertBar({ alerts }: { alerts: Alerts }) {
+export function AlertBar({
+  alerts,
+  proposedRoles = {},
+  decider,
+}: {
+  alerts: Alerts;
+  proposedRoles?: Incident["proposedRoles"];
+  decider?: RoleDecider;
+}) {
   const now = useNow(15_000);
-  const items: { key: string; title: string; since: string; elapsed: string; hint: string; urgent: boolean }[] = [];
+  const items: {
+    key: string;
+    title: string;
+    since: string;
+    elapsed: string;
+    hint: string;
+    urgent: boolean;
+    actions?: ReactNode;
+  }[] = [];
+
+  for (const role of ROLES) {
+    const proposal = proposedRoles[role];
+    if (!proposal || !decider || !isNamed(proposal.person, decider.name)) continue;
+    const minutes = minutesSince(proposal.at, now);
+    items.push({
+      key: `role-${role}`,
+      title: `Are you ${ROLE_PHRASES[role]}?`,
+      since: proposal.at,
+      elapsed: minutes < 1 ? "just now" : `asked ${formatMinutes(minutes)} ago`,
+      hint: "The Guide was told you are. Confirm it, or reject it if that's wrong.",
+      urgent: false,
+      actions: <RoleDecisionButtons role={role} decider={decider} />,
+    });
+  }
 
   if (alerts.statusUpdateDueSince) {
     const minutes = minutesSince(alerts.statusUpdateDueSince, now);
@@ -28,7 +62,9 @@ export function AlertBar({ alerts }: { alerts: Alerts }) {
       title: "No incident commander",
       since: alerts.noCommanderSince,
       elapsed: minutes < 1 ? "just now" : `for ${formatMinutes(minutes)}`,
-      hint: "Tell the Guide who is running this incident.",
+      hint: proposedRoles.commander
+        ? `Waiting for ${proposedRoles.commander.person} to confirm they're running it.`
+        : "Tell the Guide who is running this incident.",
       urgent: minutes >= 5,
     });
   }
@@ -46,6 +82,7 @@ export function AlertBar({ alerts }: { alerts: Alerts }) {
             {item.elapsed}
           </time>
           <span className="alert-hint">{item.hint}</span>
+          {item.actions}
         </div>
       ))}
     </div>
