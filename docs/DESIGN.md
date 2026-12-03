@@ -270,6 +270,13 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
   - The model adds an action item only when someone names follow-up work.
 
   The live rerun now reports 13 min to detect and 10 min to mitigate, matching what was said.
+- **Severity and roles only as stated (#31).** Given only "The payments page is down for everyone.", the model set SEV1 and made the sender incident commander. Severity sets the update cadence, and with Slack and Jira it would page people, so both are now decided in code (`src/worker/llm/stated.ts`), the way resolving is:
+  - `set_severity` works only for a severity the latest message gives ("SEV2", "sev 1", "sev-two", "severity three", "P1"), or the one the Guide suggested when the message agrees ("yes", "sounds good"). "Critical" and "major" don't count: they don't map to one level for everyone.
+  - `assign_role` works only for a role the latest message mentions ("I'm IC", "I'm running this", "Sam is handling comms"), or one the Guide just asked about when the message is a short answer that names someone ("Priya is", "me"). "Yes, SEV1" answers the severity question, so it assigns no one.
+  - A rejected call tells the model to suggest a severity with its reason, or to ask who holds the role. The prompt asks for the same.
+
+  Tested on Llama 3.3 through the local server: the payments message records neither, and the Guide suggests SEV1 and asks who is running the incident; "Yes, SEV1" then sets SEV1 and nothing else. "Checkout is down, SEV2, I'm IC." and "sev 1, Sam is IC and I'm on comms" record exactly what was said on the first try. "Search is timing out for about half of queries." gets the question about who is running it; "Priya is" then makes Priya commander, and the Guide suggests SEV2 because about half of searches fail. Wherever something was left unstated, the model still tried to set it, and the guard rejected every attempt.
+- **One tool call per assistant message.** Llama 3.3 usually makes one tool call per step but sometimes makes two, and its chat template rejects a history holding that ("This model only supports single tool-calls at once!"). Because the conversation is stored, every later turn of that incident then failed too. A middleware in `src/worker/llm/model.ts` replays each call as its own assistant message followed by its result, which also repairs incidents already affected.
 
 **Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
 
