@@ -253,7 +253,7 @@ export async function checkJiraStatuses(key, base, auth) {
     });
     const which =
       checked.length === 1
-        ? `its ${checked[0].name} issue type`
+        ? `its ${checked[0].name ?? "one"} issue type`
         : incident.length > 0
           ? "its Incident issue types"
           : `all ${checked.length} of its issue types`;
