@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roleStated, severitiesStated } from "./stated";
+import { roleStated, severitiesStated, statedButUnrecorded } from "./stated";
 
 const suggestion = "I'd call this SEV1: every customer is affected. Who is running the incident?";
 const askIc = "Who is running the incident?";
@@ -98,6 +98,160 @@ describe("roleStated", () => {
     ["commander", "Priya", "Nobody is IC yet"],
     ["commander", "Priya", "Sam is IC"],
     ["commander", "Sam", "I'm IC"],
+    // Two people in one sentence: each role goes only to its own subject.
+    ["commander", "Priya", "sev 1, Sam is IC and I'm on comms"],
+    ["comms", "Sam", "sev 1, Sam is IC and I'm on comms"],
+    ["commander", "Priya", "I'm on comms and Sam is IC"],
+    ["comms", "Sam", "I'm on comms and Sam is IC"],
+    ["commander", "Priya", "I think Sam is IC"],
+    ["commander", "Priya", "sam is IC and I'm on comms"],
+    // Roles joined by "and" go to the first role's subject, not to someone else.
+    ["comms", "Sam", "I'm IC and on comms"],
+    ["comms", "Priya", "Sam is IC and on comms"],
+    ["ops", "Priya", "IC is me and Sam is on ops"],
+    ["commander", "Sam", "IC is me and Sam is on ops"],
+    // Words between a person and the role don't make anyone else the subject.
+    ["commander", "Sam", "I'm taking over as IC"],
+    ["comms", "Priya", "Sam is responsible for comms"],
+    ["commander", "Priya", "sam will take point"],
+    ["commander", "Priya", "priya thinks Sam is IC"],
+    ["commander", "Priya", "ic is sam"],
+    // A role-first assignment keeps its own person out of the next one.
+    ["comms", "Sam", "IC is Sam and comms is Priya"],
+    ["commander", "Priya", "IC is Sam and comms is Priya"],
+    ["ops", "Sam", "IC and comms: Sam, ops is Priya"],
+    // A joined role that names its own person right after it doesn't take the one before.
+    ["comms", "Sam", "Sam is IC and comms is Priya"],
+    ["commander", "Priya", "Sam is IC and comms is Priya"],
+    ["comms", "Sam", "Sam is IC, comms is Priya"],
+    ["comms", "Priya", "I'm IC and comms is still open"],
+    // A word that only describes the role ("Current", "New") isn't its person.
+    ["commander", "Priya", "Current IC is Sam"],
+    // People after a role share it only while they don't start a clause of their own.
+    ["commander", "Priya", "IC is Sam and Priya is on comms"],
+    ["comms", "Sam", "IC is Sam and Priya is on comms"],
+    ["commander", "Priya", "IC is Sam and I'm on comms"],
+    // A surname doesn't hide the clause its person starts.
+    ["commander", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
+    ["comms", "Sam", "IC is Sam and Priya Shah is on comms"],
+    // A correction keeps its person for the second role, not the negation for the first.
+    ["commander", "Priya", "I'm not IC, just on comms"],
+    ["commander", "Priya", "I'm not IC but on comms"],
+    ["comms", "Priya", "I'm IC but not on comms"],
+    ["comms", "Priya", "Sam isn't IC, just on comms"],
+    ["comms", "Sam", "Sam is IC but comms is Priya"],
+    // A role and its short form side by side are one mention.
+    ["commander", "Priya", "Sam is incident commander (IC) and I'm on comms"],
+    ["comms", "Sam", "Sam is incident commander (IC) and I'm on comms"],
+    // A handed-off role goes to whoever receives it, not the one handing it over.
+    ["commander", "Priya", "I'm handing IC over to Sam"],
+    ["commander", "Priya", "I've handed off IC to Sam"],
+    ["comms", "Priya", "I'll pass comms to Ana"],
+    ["commander", "Sam", "Sam handed IC to me"],
+    ["comms", "Priya", "I'm handing IC and comms to Sam"],
+    // In a takeover, the person the role passes from isn't its holder.
+    ["commander", "Priya", "Sam has taken over from me as IC"],
+    ["commander", "Priya", "Sam is replacing me as IC"],
+    ["commander", "Priya", "Sam is covering for me as IC"],
+    ["commander", "Sam", "I'm standing in for Sam as IC"],
+    ["commander", "Priya Shah", "Ana is replacing Priya Shah as IC"],
+    // Looking after a role stops at the next clause's person, even past a lowercase name.
+    ["commander", "Priya", "IC is sam and I'm on comms"],
+    ["comms", "Sam", "IC is sam and I'm on comms"],
+    ["commander", "Priya", "IC is sam so I'm on comms"],
+    ["commander", "Priya", "IC is sam and priya is on comms"],
+    // A "not" between a role and the person after it denies them the role.
+    ["commander", "Priya", "IC isn't me, I'm on comms"],
+    ["commander", "Priya", "IC is not Priya"],
+    ["commander", "Sam", "IC isn't Sam"],
+    ["commander", "Sam", "Current IC isn't Sam"],
+    ["commander", "Priya", "IC is Sam, not me"],
+    // A comma joins people only in a list that ends with "and"; otherwise it may just address someone.
+    ["comms", "Priya", "Priya, Sam is on comms"],
+    ["comms", "Sam", "Comms is Priya, Sam"],
+    ["comms", "Priya", "Checkout is down, Sam and Ana are on comms"],
+    // A person who starts a clause of their own isn't added to the role before.
+    ["commander", "Priya", "IC is Sam and I handle comms"],
+    ["commander", "Priya", "IC is Sam and Priya handles comms"],
+    ["commander", "Priya", "IC is Sam and Priya on comms"],
+    ["comms", "Sam", "IC is Sam and I handle comms"],
+    // After a handoff, the next role belongs to whoever handed it over.
+    ["comms", "Sam", "I'm handing IC to Sam and taking comms"],
+    ["comms", "Priya", "I'm assigning IC to Sam and comms to Ana"],
+    ["commander", "Priya", "I'm assigning IC to Sam and comms to Ana"],
+    ["ops", "Priya", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
+    // A role someone held in the past isn't theirs now.
+    ["commander", "Priya", "I was IC yesterday. Sam is IC now."],
+    ["commander", "Priya", "I used to be IC"],
+    ["comms", "Sam", "Sam was on comms earlier"],
+    ["commander", "Priya", "IC was me yesterday"],
+    // Asking for someone to take a role isn't taking it.
+    ["commander", "Priya", "I'm looking for an IC"],
+    ["commander", "Sam", "Sam needs an IC"],
+    ["comms", "Priya", "I'm waiting for someone on comms"],
+    ["comms", "Priya", "I'm IC and looking for someone on comms"],
+    // An opening "As IC," belongs to the clause's own person.
+    ["commander", "Sam", "As IC, I'm coordinating the response"],
+    ["commander", "Priya", "As IC, Sam is coordinating"],
+    ["ops", "Priya", "Sam is on comms & ops"],
+    ["comms", "Priya", "Sam & Ana are on comms"],
+    // Talking to or working with a role holder isn't holding the role.
+    ["commander", "Priya", "I'm talking to the IC"],
+    ["commander", "Priya", "I'm coordinating with the IC"],
+    ["commander", "Priya", "I'm paging the IC"],
+    ["comms", "Priya", "I'll ping comms"],
+    ["commander", "Priya", "I'm on comms with the IC"],
+    ["commander", "Priya", "IC is talking to me"],
+    // A joined role keeps the first role's past tense unless it says "now".
+    ["commander", "Priya", "I was IC and now on comms"],
+    ["comms", "Priya", "I was IC and comms"],
+    ["comms", "Priya", "I'm IC and was on comms"],
+    ["commander", "Priya", "I'm on a call with the IC"],
+    ["commander", "Priya", "I'm looping in the IC"],
+    ["commander", "Sam", "Sam reports to the IC"],
+    ["comms", "Ana", "Comms update from Ana"],
+    ["commander", "Priya", "I'll update the IC"],
+    ["commander", "Priya", "I'm checking in with the IC"],
+    ["commander", "Priya", "IC is coordinating with me"],
+    ["comms", "Priya", "I'm IC and support handles comms"],
+    ["comms", "Priya", "I'm IC and coordinating with comms"],
+    ["comms", "Priya", "I'm IC and Sam is coordinating comms"],
+    ["comms", "Priya", "I was IC and coordinating comms"],
+    // "The IC's assistant" is someone else's; "IC's Sam" is "IC is Sam".
+    ["commander", "Priya", "I'm the IC's assistant"],
+    ["commander", "Priya", "I'm the IC's backup"],
+    ["commander", "Priya", "The IC's backup is me"],
+    ["commander", "Priya", "I'm on the incident commander's call"],
+    ["commander", "Priya", "IC's Sam"],
+    // "In charge of comms" is about comms, not command.
+    ["commander", "Priya", "I'm in charge of comms"],
+    ["commander", "Priya", "I'm taking the lead on comms"],
+    ["commander", "Sam", "Sam is taking point on ops"],
+    // A role offered on a condition isn't given yet.
+    ["commander", "Priya", "I'll be IC if Sam is unavailable."],
+    ["commander", "Priya", "If Sam is out, I'm IC"],
+    ["commander", "Priya", "I can take IC unless Sam wants it"],
+    ["commander", "Priya", "I'm IC in case Sam drops"],
+    ["commander", "Sam", "Sam is IC when I'm out"],
+    ["comms", "Priya", "Sam is IC and if needed I'll take comms"],
+    ["comms", "Priya", "I'll be IC and on comms if Sam is out"],
+    ["commander", "Priya", "I'll be IC and on comms if Sam is out"],
+    ["commander", "Priya", "IC for this incident is Sam"],
+    ["comms", "Priya", "Comms owner is Sam"],
+    ["commander", "Priya", "Sam, the IC, is investigating"],
+    ["commander", "Sam", "Sam, the IC, and Ana are on the call"],
+    ["commander", "Ana", "Sam, the IC, and Ana are on the call"],
+    ["commander", "Priya", "I report to Sam, the IC."],
+    // Said to Sam, about the IC.
+    ["commander", "Sam", "Sam, the IC is out"],
+    ["commander", "Sam", "Sam, the IC will page you"],
+    // A role handed to someone isn't the hander's, even when the recipient can't be read.
+    ["commander", "Priya", "I'm assigning IC to Will Smith"],
+    ["commander", "Will Smith", "Taking over from Will Smith as IC"],
+    ["commander", "Priya", "I'm passing IC to whoever is free"],
+    ["commander", "Priya", "I'm passing IC to the next person on the rota"],
+    ["comms", "Priya", "I'm handing IC to Sam and comms to the next person"],
+    ["comms", "Priya", "I'm handing IC to Sam and comms to whoever is free"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -107,6 +261,196 @@ describe("roleStated", () => {
     ["commander", "Sam", "Sam is IC and I'm on comms"],
     ["comms", "Priya", "Sam is IC and I'm on comms"],
     ["commander", "Priya", "Who is IC? I am, I'm running this."],
+    ["commander", "Sam", "I'm on comms and Sam is IC"],
+    ["comms", "Priya", "I'm on comms and Sam is IC"],
+    ["commander", "Sam", "I think Sam is IC"],
+    ["comms", "Sam", "Sam and Ana are on comms"],
+    ["comms", "Ana", "Sam and Ana are on comms"],
+    ["comms", "Priya", "I'm handling comms"],
+    ["commander", "Priya", "I'm the IC"],
+    ["commander", "Sam", "Sam's our IC"],
+    ["commander", "Sam", "IC is Sam"],
+    ["commander", "Priya", "IC: Priya"],
+    ["commander", "Priya", "IC is me, Sam is on ops"],
+    ["ops", "Sam", "IC is me, Sam is on ops"],
+    ["commander", "Priya", "I'm IC and on comms"],
+    ["comms", "Priya", "I'm IC and on comms"],
+    ["comms", "Sam", "Sam is on comms and ops"],
+    ["ops", "Sam", "Sam is on comms and ops"],
+    ["commander", "Priya", "IC is me and Sam is on ops"],
+    ["ops", "Sam", "IC is me and Sam is on ops"],
+    ["comms", "Priya", "sev 1, Sam and I are on comms"],
+    ["comms", "Sam", "sev 1, Sam and I are on comms"],
+    ["commander", "Priya", "I'm taking over as IC"],
+    ["comms", "Sam", "Sam is responsible for comms"],
+    ["comms", "Sam", "sam is responsible for comms"],
+    ["commander", "Sam", "Sam will take point"],
+    ["commander", "Priya", "I'm the one running this"],
+    ["commander", "Priya", "I'm taking over as IC and on comms"],
+    ["comms", "Priya", "I'm taking over as IC and on comms"],
+    ["ops", "Priya", "Payments are down and I'm hands-on"],
+    ["commander", "Sam", "IC is Sam and comms is Priya"],
+    ["comms", "Priya", "IC is Sam and comms is Priya"],
+    ["commander", "Sam", "IC and comms: Sam, ops is Priya"],
+    ["comms", "Sam", "IC and comms: Sam, ops is Priya"],
+    ["ops", "Priya", "IC and comms: Sam, ops is Priya"],
+    ["commander", "Priya", "IC and comms is me"],
+    ["comms", "Priya", "IC and comms is me"],
+    ["commander", "Sam", "Sam is IC and comms is Priya"],
+    ["comms", "Priya", "Sam is IC and comms is Priya"],
+    ["comms", "Priya", "Sam is IC, comms is Priya"],
+    ["commander", "Priya", "I'm IC and comms is mine"],
+    ["comms", "Priya", "I'm IC and comms is mine"],
+    // A list of roles separated by commas keeps one person.
+    ["commander", "Priya", "I'm IC, comms and ops"],
+    ["comms", "Priya", "I'm IC, comms and ops"],
+    ["ops", "Priya", "I'm IC, comms and ops"],
+    ["comms", "Sam", "Sam is on comms, ops and IC"],
+    ["commander", "Sam", "Sam is on comms, ops and IC"],
+    ["commander", "Sam", "IC, comms and ops: Sam"],
+    ["ops", "Sam", "IC, comms and ops: Sam"],
+    ["commander", "Sam", "Current IC is Sam"],
+    ["commander", "Sam", "New IC: Sam"],
+    ["commander", "Priya", "New IC is me"],
+    ["comms", "Sam", "Comms: Sam and Priya"],
+    ["comms", "Priya", "Comms: Sam and Priya"],
+    ["comms", "Priya", "Comms is Sam and Priya"],
+    ["comms", "Priya", "IC is Sam and Priya is on comms"],
+    ["comms", "Priya", "IC is Sam and I'm on comms"],
+    ["ops", "Ana", "Comms is Sam and Priya, ops is Ana"],
+    // Names of more than one word.
+    ["comms", "Sam", "Sam and Priya Shah are on comms"],
+    ["comms", "Priya Shah", "Sam and Priya Shah are on comms"],
+    ["comms", "Sam Lee", "Sam Lee and Priya Shah are on comms"],
+    ["comms", "Priya Shah", "Sam Lee and Priya Shah are on comms"],
+    ["comms", "Sam", "Comms: Priya Shah and Sam"],
+    ["comms", "Priya Shah", "Comms: Priya Shah and Sam"],
+    ["commander", "Sam", "IC is Sam and Priya Shah is on comms"],
+    ["comms", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
+    // Corrections that contrast two roles.
+    ["comms", "Priya", "I'm not IC, just on comms"],
+    ["comms", "Priya", "I'm not IC but on comms"],
+    ["comms", "Priya", "I'm not IC, only comms"],
+    ["comms", "Sam", "Sam isn't IC, just on comms"],
+    ["commander", "Priya", "I'm IC but not on comms"],
+    ["comms", "Priya", "Sam is IC but comms is Priya"],
+    ["commander", "Sam", "Sam is incident commander (IC) and I'm on comms"],
+    ["comms", "Priya", "Sam is incident commander (IC) and I'm on comms"],
+    ["commander", "Sam", "Incident commander (IC) is Sam"],
+    ["commander", "Sam", "Sam is IC/incident commander"],
+    ["commander", "Sam", "I'm handing IC over to Sam"],
+    ["commander", "Sam", "I've handed off IC to Sam"],
+    ["comms", "Ana", "I'll pass comms to Ana"],
+    ["commander", "Priya", "Sam handed IC to me"],
+    ["commander", "Sam", "I'm handing IC and comms to Sam"],
+    ["comms", "Sam", "I'm handing IC and comms to Sam"],
+    ["comms", "Ana", "Sam is IC, I'm handing comms to Ana"],
+    ["commander", "Sam", "I'm handing over to Sam as IC"],
+    ["commander", "Priya", "I'm taking IC from Sam"],
+    ["commander", "Sam", "Sam has taken over from me as IC"],
+    ["commander", "Sam", "Sam is replacing me as IC"],
+    ["commander", "Sam", "Sam is covering for me as IC"],
+    ["commander", "Priya", "I'm standing in for Sam as IC"],
+    ["commander", "Ana", "Ana is replacing Priya Shah as IC"],
+    ["commander", "Sam", "Sam relieved me as IC"],
+    ["commander", "Sam", "IC is sam and I'm on comms"],
+    ["comms", "Priya", "IC is sam and I'm on comms"],
+    ["commander", "Priya", "IC: I'm on it"],
+    ["commander", "Sam", "IC will be handled by Sam"],
+    ["comms", "Priya", "IC isn't me, I'm on comms"],
+    ["commander", "Sam", "IC is Sam, not me"],
+    // Lists of people separated by commas.
+    ["comms", "Priya", "Priya, Sam and Ana are on comms"],
+    ["comms", "Sam", "Priya, Sam and Ana are on comms"],
+    ["comms", "Ana", "Priya, Sam and Ana are on comms"],
+    ["comms", "Priya", "Priya, Sam, and Ana are on comms"],
+    ["comms", "Priya", "Comms: Priya, Sam and Ana"],
+    ["comms", "Sam", "Comms: Priya, Sam and Ana"],
+    ["comms", "Ana", "Comms: Priya, Sam, and Ana"],
+    ["comms", "Sam", "Priya, Sam is on comms"],
+    ["commander", "Sam", "IC is Sam and I handle comms"],
+    ["comms", "Priya", "IC is Sam and I handle comms"],
+    ["comms", "Priya", "IC is Sam and Priya handles comms"],
+    ["comms", "Priya", "IC is Sam and Priya on comms"],
+    ["comms", "Priya", "Comms: Sam and Priya for now"],
+    ["comms", "Priya", "Comms: Sam and I"],
+    ["commander", "Sam", "I'm handing IC to Sam and taking comms"],
+    ["comms", "Priya", "I'm handing IC to Sam and taking comms"],
+    ["comms", "Ana", "I'm handing IC to Sam and comms is Ana"],
+    ["commander", "Sam", "I'm assigning IC to Sam and comms to Ana"],
+    ["comms", "Ana", "I'm assigning IC to Sam and comms to Ana"],
+    ["comms", "Ana", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
+    ["ops", "Bo", "I'm handing IC to Sam, comms to Ana and ops to Bo"],
+    ["commander", "Sam", "I was IC yesterday. Sam is IC now."],
+    ["commander", "Sam", "Sam was made IC"],
+    ["commander", "Sam", "Sam was named IC an hour ago"],
+    ["commander", "Sam", "IC was given to Sam"],
+    ["commander", "Priya", "I'm IC and looking for someone on comms"],
+    ["commander", "Priya", "As IC, I'm coordinating the response"],
+    ["commander", "Sam", "As IC, Sam is coordinating"],
+    ["commander", "Sam", "Sam, as IC, is coordinating"],
+    ["commander", "Priya", "As the IC for this incident, I'm coordinating"],
+    // "&" and "/" join roles and people like "and".
+    ["comms", "Priya", "I'm IC & on comms"],
+    ["comms", "Priya", "I'm IC/comms"],
+    ["commander", "Priya", "I'm IC/comms"],
+    ["ops", "Sam", "Sam is on comms & ops"],
+    ["commander", "Sam", "IC & comms: Sam"],
+    ["comms", "Sam", "Sam & Ana are on comms"],
+    ["comms", "Ana", "Sam & Ana are on comms"],
+    ["comms", "Ana", "Comms: Sam & Ana"],
+    ["comms", "Priya", "I'm on comms with the IC"],
+    ["comms", "Priya", "I'm assigned to comms"],
+    ["comms", "Ana", "Comms goes to Ana"],
+    ["comms", "Priya", "I was IC and now on comms"],
+    ["commander", "Priya", "I'm IC and was on comms"],
+    ["comms", "Priya", "I'll deal with comms"],
+    ["comms", "Priya", "I'll stay with comms"],
+    ["commander", "Priya", "I'm the on-call IC"],
+    ["commander", "Sam", "Sam checked in as IC"],
+    ["commander", "Priya", "I was asked to be IC"],
+    // Coordinating or checking a role's work, with no "with" or "the", is doing it.
+    ["comms", "Priya", "I'm coordinating comms"],
+    ["ops", "Sam", "Sam is coordinating ops"],
+    ["comms", "Priya", "I'll be updating comms"],
+    // A responsibility joined to a role keeps that role's person.
+    ["comms", "Priya", "I'm IC and coordinating comms"],
+    ["comms", "Priya", "I'm IC and responsible for comms"],
+    ["comms", "Sam", "Sam is IC and driving comms"],
+    ["ops", "Priya", "I'm not IC, just coordinating ops"],
+    ["comms", "Sam", "I'm IC and Sam is coordinating comms"],
+    ["commander", "Sam", "IC's Sam"],
+    ["commander", "Priya", "IC's me"],
+    ["commander", "Sam", "The IC's still Sam"],
+    ["commander", "Sam", "IC's now Sam Lee"],
+    ["comms", "Priya", "I'm in charge of comms"],
+    ["comms", "Priya", "I'm taking the lead on comms"],
+    ["ops", "Sam", "Sam is taking point on ops"],
+    ["comms", "Priya", "I'm in charge of the comms"],
+    ["ops", "Priya", "I'm in charge of comms and ops"],
+    ["commander", "Priya", "I'm in charge, Sam is on comms"],
+    ["comms", "Sam", "I'm in charge, Sam is on comms"],
+    ["commander", "Priya", "I'm IC, let me know if you need anything"],
+    ["commander", "Priya", "I'm IC and will page Sam if needed"],
+    ["commander", "Sam", "Sam is IC and if needed I'll take comms"],
+    // A lower-case word after the role that describes it isn't the holder.
+    ["commander", "Sam", "IC for this incident is Sam"],
+    ["comms", "Sam", "Comms owner is Sam"],
+    ["comms", "Priya", "Comms owner is me"],
+    ["ops", "Ana", "Ops on-call is Ana"],
+    ["commander", "Sam", "IC this time is Sam"],
+    // A role set off by commas after a person is theirs.
+    ["commander", "Sam", "Sam, the IC, is investigating"],
+    ["commander", "Priya", "I, the IC, am investigating"],
+    ["commander", "Sam", "Sam, our acting IC, is investigating"],
+    ["comms", "Ana", "Ana, the comms lead, is drafting the update"],
+    ["commander", "Sam", "Sam Lee, the IC for today, is on the bridge"],
+    ["commander", "Sam", "I report to Sam, the IC."],
+    ["commander", "Sam", "Thanks Sam, the IC for this incident"],
+    ["commander", "Will Smith", "I'm assigning IC to Will Smith"],
+    ["commander", "Will Smith", "Will Smith is IC"],
+    ["commander", "Will Smith", "IC is Will Smith"],
+    ["comms", "Priya", "Now I'm on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -147,8 +491,199 @@ describe("roleStated", () => {
       expect(roleStated("comms", "Priya", "Priya is", askIc, "Priya")).toBe(false);
     });
 
+    it.each([
+      ["Sam is IC. Who is on comms?", "comms"],
+      ["Sam is IC, who is on comms?", "comms"],
+      ["Sam is IC and who is on comms?", "comms"],
+      ["Who is IC, and who is on comms?", "commander"],
+      ["Who is IC, and who is on comms?", "comms"],
+      ["Who is on comms and ops?", "ops"],
+      ["Is Sam IC, or are you?", "commander"],
+      ["Are you on comms?", "comms"],
+      ["Let me know who is on comms.", "comms"],
+    ] as const)("counts a role the Guide asked about: %j asks about %s", (reply, role) => {
+      expect(roleStated(role, "Priya", "me", reply, "Priya")).toBe(true);
+    });
+
+    it.each([
+      ["Sam is IC. Who is on comms?", "commander"],
+      ["Sam is IC, who is on comms?", "commander"],
+      ["Sam is IC and who is on comms?", "commander"],
+      ["Noted, Sam is running the incident.", "commander"],
+    ] as const)("doesn't count a role the Guide only stated: %j doesn't ask about %s", (reply, role) => {
+      expect(roleStated(role, "Priya", "me", reply, "Priya")).toBe(false);
+    });
+
     it("calls an unnamed writer what the prompt calls them", () => {
       expect(roleStated("commander", "the reporter", "me", askIc)).toBe(true);
     });
+  });
+});
+
+describe("statedButUnrecorded", () => {
+  const empty = { severity: null, roles: {} };
+
+  it("lists what the message states and the record lacks", () => {
+    expect(statedButUnrecorded(empty, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([
+      "severity SEV2",
+      "Priya as incident commander",
+    ]);
+  });
+
+  it("lists nothing once the record holds it", () => {
+    const record = { severity: "SEV2" as const, roles: { commander: "priya" } };
+    expect(statedButUnrecorded(record, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([]);
+  });
+
+  it("lists a short answer to the Guide's question", () => {
+    expect(statedButUnrecorded(empty, "me", "Who is running this incident?", "Priya")).toEqual([
+      "Priya as incident commander",
+    ]);
+  });
+
+  it("lists a severity the person agreed to", () => {
+    expect(statedButUnrecorded(empty, "yes", "Every customer is affected. Should I set SEV1?", "Priya")).toEqual([
+      "severity SEV1",
+    ]);
+  });
+
+  it("lists a change of severity", () => {
+    expect(statedButUnrecorded({ severity: "SEV2", roles: {} }, "Make it SEV1 now", "", "Priya")).toEqual([
+      "severity SEV1",
+    ]);
+  });
+
+  it.each([
+    ["nothing is stated", "The payments page is down for everyone."],
+    ["the severity is a question", "Is this a SEV1?"],
+    ["the role goes to someone else", "Sam is IC"],
+    ["the writer denies the role", "I'm not IC"],
+  ])("lists nothing when %s", (_, message) => {
+    expect(statedButUnrecorded(empty, message, "", "Priya")).toEqual([]);
+  });
+
+  it("names an unnamed writer as the prompt does", () => {
+    expect(statedButUnrecorded(empty, "I'm on comms", "")).toEqual(["the reporter on comms"]);
+  });
+});
+
+describe("statedButUnrecorded with two people in one sentence", () => {
+  const message = "sev 1, Sam is IC and I'm on comms";
+
+  it("doesn't ask to replace a commander someone else was named as", () => {
+    expect(statedButUnrecorded({ severity: "SEV1", roles: { commander: "Sam" } }, message, "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
+  });
+
+  it("lists nothing once the writer's own role is recorded", () => {
+    const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
+    expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to replace the person a role was handed to", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm handing IC over to Sam", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to replace someone who took the role over from the writer", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "Sam has taken over from me as IC", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't take the next clause's person for a lowercase name after the role", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC is sam and I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't ask to record a role the writer denied after naming it", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC isn't me, I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't join a writer who starts their own clause to the role before", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC is Sam and I handle comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("keeps the writer's next role after handing one over", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm handing IC to Sam and taking comms", "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
+  });
+
+  it("doesn't ask to replace people roles were handed to one after another", () => {
+    const record = { severity: null, roles: { commander: "Sam", comms: "Ana" } };
+    expect(statedButUnrecorded(record, "I'm assigning IC to Sam and comms to Ana", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer only held before", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I was IC yesterday. Sam is IC now.", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer is looking for someone to fill", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm looking for an IC", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer only names someone else's thing by", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm the IC's assistant", "", "Priya")).toEqual([]);
+  });
+
+  it("records the role a leadership phrase is about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm in charge of comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("answers the role a leadership question is about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "me", "Who is in charge of comms?", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't ask to record a role offered on a condition", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'll be IC if Sam is unavailable.", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer handed to someone", () => {
+    const record = { severity: null, roles: { commander: "Will Smith" } };
+    expect(statedButUnrecorded(record, "I'm assigning IC to Will Smith", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer is only talking to", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm talking to the IC", "", "Priya")).toEqual([]);
+  });
+
+  it("answers only the role the Guide asked about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "me", "Sam is IC. Who is on comms?", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("reads a role and its short form in brackets as one", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "Sam is incident commander (IC) and I'm on comms", "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
+  });
+});
+
+describe("statedButUnrecorded with roles joined by \"and\"", () => {
+  it("lists every role the writer takes", () => {
+    expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm IC and on comms", "", "Priya")).toEqual([
+      "Priya as incident commander",
+      "Priya on comms",
+    ]);
+  });
+});
+
+describe("statedButUnrecorded with a role-taking phrase", () => {
+  it("lists a role the writer takes over", () => {
+    expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm taking over as IC", "", "Priya")).toEqual([
+      "Priya as incident commander",
+    ]);
   });
 });

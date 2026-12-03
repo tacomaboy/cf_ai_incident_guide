@@ -6,6 +6,7 @@ import {
   wrapLanguageModel,
   type LanguageModelMiddleware,
 } from "ai";
+import { recoverTextToolCalls } from "./text-tool-calls";
 
 /** The one place the chat model is chosen. */
 export const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -14,17 +15,22 @@ const RETRIES = 2;
 const RETRY_DELAY_MS = 500;
 
 export function chatModel(env: Env) {
-  return wrapLanguageModel({
-    model: createAI({ binding: env.AI })(CHAT_MODEL),
-    middleware: {
-      specificationVersion: "v4",
-      transformParams: async ({ params }) => ({ ...params, prompt: oneToolCallPerMessage(params.prompt) }),
-      // Retried here because these fail before any output, so a retry can't repeat anything.
-      wrapGenerate: ({ doGenerate }) => withRetry(doGenerate),
-      wrapStream: ({ doStream }) => withRetry(doStream),
-    },
-  });
+  return wrapLanguageModel({ model: createAI({ binding: env.AI })(CHAT_MODEL), middleware: chatMiddleware });
 }
+
+/** What the chat model's calls go through; exported so tests can wrap a mock model with it. */
+export const chatMiddleware: LanguageModelMiddleware = {
+  specificationVersion: "v4",
+  transformParams: async ({ params }) => ({ ...params, prompt: oneToolCallPerMessage(params.prompt) }),
+  // Retried here because these fail before any output, so a retry can't repeat anything.
+  wrapGenerate: ({ doGenerate }) => withRetry(doGenerate),
+  wrapStream: async ({ doStream, params }) => {
+    const result = await withRetry(doStream);
+    const toolNames = (params.tools ?? []).flatMap((tool) => (tool.type === "function" ? [tool.name] : []));
+    const toolsAllowed = toolNames.length > 0 && params.toolChoice?.type !== "none";
+    return { ...result, stream: recoverTextToolCalls(result.stream, { toolNames, toolsAllowed }) };
+  },
+};
 
 type Prompt = Parameters<NonNullable<LanguageModelMiddleware["transformParams"]>>[0]["params"]["prompt"];
 

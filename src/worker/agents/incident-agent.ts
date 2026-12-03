@@ -31,7 +31,7 @@ import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
-import { roleStated, severitiesStated } from "../llm/stated";
+import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
 import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
 /** One chat request: the new message and a few settings. */
@@ -217,14 +217,21 @@ export class IncidentAgent extends Agent<Env, Incident> {
         mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
       }),
       stopWhen: isStepCount(MAX_STEPS),
-      prepareStep: ({ stepNumber }) => ({
+      prepareStep: ({ stepNumber }) => {
         // The record as it is now, before every step: the model sees its own tool calls take
         // effect, and similar past incidents found while it works (by the opening Workflow, or a
         // search set off when the service became known).
-        instructions: chatInstructions(this.state, new Date(), zone),
+        const instructions = chatInstructions(this.state, new Date(), zone);
         // However many tools it calls, the turn ends in words.
-        ...(stepNumber >= MAX_STEPS - 1 ? { toolChoice: "none" as const } : {}),
-      }),
+        if (stepNumber >= MAX_STEPS - 1) return { instructions, toolChoice: "none" as const };
+        const missing = statedButUnrecorded(this.state, typed, lastReplyText, name);
+        return {
+          instructions:
+            missing.length === 0
+              ? instructions
+              : `${instructions}\n\nThe latest message states this, and the record doesn't hold it yet: ${missing.join("; ")}. Record it with your tools before you reply.`,
+        };
+      },
       temperature: 0.2,
       maxOutputTokens: 1024,
       timeout: { totalMs: 90_000 },

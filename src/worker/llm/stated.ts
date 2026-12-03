@@ -1,4 +1,4 @@
-import { SEVERITIES, type Role, type Severity } from "../../shared/incident";
+import { ROLES, SEVERITIES, type Incident, type Role, type Severity } from "../../shared/incident";
 
 /**
  * What a person actually stated, read from their latest message (and, for a short answer, the
@@ -86,7 +86,7 @@ const AGREEMENT_WORDS =
   /\b(?:yes|yep|yeah|yup|sure|ok(?:ay)?|agreed?|please|thanks|go ahead|do it|set (?:it|that)|sounds (?:right|good)|that'?s (?:right|correct)|right|correct|confirmed?)\b/gi;
 
 /** Words that point at the writer, for an answer such as "me" or "I'll take it". */
-const FIRST_PERSON = new Set(["me", "myself", "i", "i'm", "i'll", "i've"]);
+const FIRST_PERSON = new Set(["me", "myself", "mine", "i", "i'm", "i'll", "i've"]);
 
 /**
  * The only other words a short answer may hold besides the name ("Priya is", "Sam's on it",
@@ -118,19 +118,637 @@ function referencesTo(person: string, writer: string): Set<string> {
 }
 
 /**
+ * Small words that are never the person and may sit between two roles one person holds: "I'm IC
+ * and on comms", "Sam is on comms and ops", "Ana will be handling comms and ops", "I'm IC and
+ * coordinating comms", "I'm IC and responsible for comms".
+ */
+const LINKING_WORDS = new Set(
+  (
+    "is am are was were will be been being now also currently going to the our my on as in of for " +
+    "handling handles handle covering covers cover owning owns own doing does do managing manages manage " +
+    "running runs run taking takes take took leading leads lead has have had got can " +
+    "coordinating coordinates coordinate driving drives drive heading heads head overseeing oversees oversee " +
+    "supervising supervises supervise working works work responsible accountable"
+  ).split(" "),
+);
+
+/** Right after a word, these mark it as someone being or doing something: "sam is", "ana will". */
+const COPULAS = new Set("is are am was were will be has have can should would could".split(" "));
+
+/** Where one part of a sentence ends and the next, with its own subject, begins. */
+const CLAUSE_BREAKS = new Set([",", "but"]);
+
+type Token = { word: string; raw: string; start: number; end: number };
+type Span = { start: number; end: number };
+
+/** Words that join two roles or two people: "IC and comms", "IC & comms", "IC/comms", "Sam + Ana". */
+const AND_WORDS = new Set(["and", "&", "/", "+"]);
+
+/** A sentence's words (lower case, "Sam's" as "sam"), commas and "&", "/", "+", with where each is. */
+function tokens(text: string): Token[] {
+  return [...text.matchAll(/[\p{L}\p{N}']+|[,&/+]/gu)].map((match) => ({
+    word: match[0].toLowerCase().replace(/'s$/, ""),
+    raw: match[0],
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+/**
+ * Whether the word at `index` can be the person a role is about: "I" or "me", the person's own
+ * name, a capitalised word ("Sam"), or a word followed by "is", "will" and the like ("sam is").
+ * Any other word ("over" in "taking over as IC", "responsible") is passed over, so it can't
+ * hide the person behind it.
+ */
+function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  if (refs.has(word) || FIRST_PERSON.has(word)) return true;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word)) return false;
+  if (LINKING_WORDS.has(word)) return startsAName(sentence, index);
+  return /^\p{Lu}/u.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
+}
+
+/**
+ * Whether a capitalised small word starts a name, as "Will" does in "IC to Will Smith": the next
+ * word is capitalised too and isn't a small word, "I" or a role ("The IC").
+ */
+function startsAName(sentence: Token[], index: number): boolean {
+  const next = sentence[index + 1];
+  if (!/^\p{Lu}/u.test(sentence[index]!.raw) || next === undefined || !/^\p{Lu}/u.test(next.raw)) return false;
+  return (
+    ![CLAUSE_BREAKS, AND_WORDS, LINKING_WORDS, FIRST_PERSON].some((set) => set.has(next.word)) &&
+    !ROLES.some((role) => ROLE_WORDS[role].test(next.raw))
+  );
+}
+
+/**
+ * Whether a possible person's only sign of being one is a capital letter. Such a word may just
+ * describe the role, like "Current" in "Current IC is Sam".
+ */
+function onlyCapitalised(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  return (
+    !refs.has(word) && !FIRST_PERSON.has(word) && !/'s$/i.test(raw) && !COPULAS.has(sentence[index + 1]?.word ?? "")
+  );
+}
+
+/** Whether a word starts a clause of its own: "I'm", "Priya's", or "Ana" in "Ana is on ops". */
+function opensClause(sentence: Token[], index: number): boolean {
+  const { word, raw } = sentence[index]!;
+  if (["i'm", "i'll", "i've", "i'd"].includes(word) || /'s$/i.test(raw)) return true;
+  const next = sentence[index + 1]?.word;
+  if (next === undefined || ROLE_JOINERS.has(next)) return false;
+  // "Ana is on ops", or a verb of its own: "I deal with comms".
+  return COPULAS.has(next) || !(LINKING_WORDS.has(next) || AFTER_NAME.has(next));
+}
+
+/** Words that may follow a person without starting a clause: "Sam and Priya for now", "Ana too". */
+const AFTER_NAME = new Set("too also both together today tonight now right here until till then again".split(" "));
+
+/**
+ * Whether the word at `index` can be part of a name: capitalised, a word of the person's own name
+ * ("shah"), or a small word that starts one ("Will" in "Will Smith").
+ */
+function namePart(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
+  if (LINKING_WORDS.has(word)) return startsAName(sentence, index);
+  return refs.has(word) || /^\p{Lu}/u.test(raw);
+}
+
+/** Words that may come between a role and the person named for it: "IC is Sam", "comms will be Ana". */
+const BEFORE_NAME = new Set([...COPULAS, "now", "currently", "still", "also", "going", "to", "been", "being"]);
+
+/** Words that join one role to the next for the same person: "IC and comms", "not IC but comms". */
+const ROLE_JOINERS = new Set([...AND_WORDS, ",", "but"]);
+
+/** Words that may sit in a correction between two roles: "I'm not IC, just on comms". */
+const CORRECTION_WORDS = new Set(["just", "only", "instead", "rather"]);
+
+/**
+ * Only joiners and linking words between two roles: "I'm IC and on comms", "on comms and ops",
+ * "IC, comms and ops", "I'm not IC, just on comms". A "not" before the first role doesn't carry
+ * over, because negation stops at the comma or "but".
+ */
+function joinsRoles(between: Token[]): boolean {
+  return (
+    between.some((token) => ROLE_JOINERS.has(token.word)) &&
+    between.every(
+      (token) => ROLE_JOINERS.has(token.word) || LINKING_WORDS.has(token.word) || CORRECTION_WORDS.has(token.word),
+    )
+  );
+}
+
+/** Positions in `sentence` of the tokens from `from` up to `to`. */
+function positions(sentence: Token[], from: number, to: number): number[] {
+  return sentence.flatMap((token, i) => (token.start >= from && token.end <= to ? [i] : []));
+}
+
+/** Who a role mention is about, and, when that person comes after the role, where they end. */
+type Subject = { words: Set<string>; endsAt?: number; denied?: boolean; actor?: Subject };
+
+/**
+ * Who a role mention is about, judged for `refs` (the person being assigned): the nearest
+ * possible person before it in its clause ("Sam is IC", "I'm taking over as IC"), with anyone
+ * joined to them by "and" at the start of the clause ("Sam and Ana are on comms"); or, with
+ * nobody before it, the first possible person after it ("IC is Sam", "IC: Priya", and across
+ * joined roles, "IC and comms: Sam"). A word before it that is only capitalised gives way to a
+ * person named right after it ("Current IC is Sam"). The search stops at the previous or next role mention, so
+ * in "Sam is IC and I'm on comms" the IC is Sam and comms is the writer, and it skips a person
+ * the previous role already took from after it, so in "IC is Sam and comms is Priya" comms is
+ * Priya. A role joined to the one before it with no new person ("I'm IC and on comms", "Sam is
+ * on comms and ops", "I'm IC, comms and ops") has that role's subject, unless it names its own
+ * right after it: in "Sam is IC and comms is Priya", comms is Priya.
+ */
+function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
+  const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
+  const joined = previous ? positions(sentence, previous.end, mention.start).map((i) => sentence[i]!) : [];
+  if (previous && joinsRoles(joined)) {
+    if (namesItsOwn(sentence, mention, mentions, refs)) return subjectAfter(sentence, mention, mentions, refs);
+    // The same person, though not always in the same tense: "I was IC and now on comms", "I'm IC
+    // and was on comms".
+    const shared = subjectOf(sentence, previous, mentions, refs);
+    const between = joined.map((token) => token.word);
+    const now = between.includes("now") || between.includes("currently");
+    return { ...shared, denied: heldBefore(between) || (shared.denied === true && !now) };
+  }
+  const prior = previous ? subjectOf(sentence, previous, mentions, refs) : undefined;
+  const before = positions(sentence, Math.max(previous?.end ?? 0, prior?.endsAt ?? 0), mention.start);
+
+  // "I'm handing IC to Sam and taking comms": a role joined after a handoff goes to whoever
+  // handed the first one over, unless it is handed on too ("and comms to Ana").
+  if (prior?.actor && joinsRoles(before.map((i) => sentence[i]!)) && !namesItsOwn(sentence, mention, mentions, refs)) {
+    const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
+    if (recipient.words.size > 0) return { ...recipient, actor: prior.actor };
+    return handedTo(sentence, mention) ? { words: new Set() } : prior.actor;
+  }
+
+  // "I'm handing IC over to Sam": a role handed to someone is theirs, not the one handing it.
+  // Handed "to" someone who can't be read ("to the next person"), it is nobody's yet.
+  const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
+  if (before.slice(breakAt + 1).some((i) => HANDOFF_VERBS.test(sentence[i]!.word))) {
+    const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
+    if (recipient.words.size > 0) {
+      return { ...recipient, actor: subjectBefore(sentence, before, mention, mentions, refs) };
+    }
+    if (handedTo(sentence, mention)) return { words: new Set() };
+  }
+  return (
+    introducedBy(sentence, before, mention, mentions, refs) ??
+    subjectBefore(sentence, before, mention, mentions, refs) ??
+    subjectAfter(sentence, mention, mentions, refs)
+  );
+}
+
+/** Words that may say what a role covers at the end of a sentence: "Sam, the IC for this incident." */
+const ROLE_SCOPE_WORDS = new Set(
+  "for of on in at this that the today tonight now here incident response outage call bridge".split(" "),
+);
+
+/** Words that may describe a role in an opening "as" phrase: "As the acting IC, ...". */
+const ROLE_DESCRIPTORS = new Set("acting interim new current temporary".split(" "));
+
+/**
+ * A role in an opening "as" phrase belongs to the person of the clause around it: "As IC, I'm
+ * coordinating", "As the IC for this incident, Sam will", "Sam, as IC, is coordinating". So does
+ * a role set off by commas right after a person: "Sam, the IC, is investigating", "I, the IC,
+ * am", unless the commas list people ("Sam, the IC, and Ana").
+ */
+function introducedBy(
+  sentence: Token[],
+  before: number[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+): Subject | undefined {
+  const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
+  const lead = before.slice(breakAt + 1).map((i) => sentence[i]!.word);
+  const introduced = lead.includes("as");
+  const fits = introduced
+    ? lead.every((word) => LINKING_WORDS.has(word) || ROLE_DESCRIPTORS.has(word))
+    : lead.length > 0 && lead.every((word) => DETERMINERS.has(word));
+  if (!fits) return undefined;
+  // The person just before the phrase's comma, all of their name: "Sam Lee" in "Sam Lee, as IC".
+  const afterPerson =
+    breakAt >= 1 && sentence[before[breakAt]!]!.word === "," && couldBeAPerson(sentence, before[breakAt - 1]!, refs);
+  const person = new Set<string>();
+  for (let k = breakAt - 1; afterPerson && k >= 0; k -= 1) {
+    const token = sentence[before[k]!]!;
+    if (k < breakAt - 1 && !namePart(sentence, before[k]!, refs)) break;
+    person.add(token.word);
+  }
+  // Up to the comma that closes the phrase, nobody else: "IC for this incident,".
+  const rest = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity);
+  const comma = rest.find((i) => sentence[i]!.word === ",");
+  const closed = comma !== undefined && !rest.some((i) => i < comma && couldBeAPerson(sentence, i, refs));
+  if (!introduced) {
+    if (!afterPerson) return undefined;
+    // "Sam, the IC, is investigating": closed by a comma that doesn't go on to list people.
+    const next = comma === undefined ? undefined : sentence[comma + 1]?.word;
+    if (closed && next !== undefined && !AND_WORDS.has(next) && next !== "or") return { words: person };
+    // "I report to Sam, the IC.": closed by the end of the sentence, with nothing after the role
+    // but what it covers. In "Sam, the IC is out" the role starts a clause said to Sam.
+    const ends =
+      comma === undefined &&
+      nextMention(mentions, mention.end) === undefined &&
+      rest.every((i) => ROLE_SCOPE_WORDS.has(sentence[i]!.word));
+    return ends ? { words: person } : undefined;
+  }
+  // "Sam, as IC, ...": the person just before the phrase.
+  if (afterPerson) return { words: person };
+  // "As IC, I'm coordinating": the person who opens the clause after the phrase's comma.
+  if (!closed) return undefined;
+  const opener = subjectAfter(sentence, sentence[comma!]!, mentions, refs, { mode: "named" });
+  return opener.words.size > 0 ? opener : undefined;
+}
+
+/** The person a role is about found before it, among the tokens at `before`, if any. */
+function subjectBefore(
+  sentence: Token[],
+  before: number[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+): Subject | undefined {
+  for (let n = before.length - 1; n >= 0; n -= 1) {
+    const i = before[n]!;
+    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+    if (!couldBeAPerson(sentence, i, refs)) continue;
+    const at = (k: number) => sentence[before[k]!]!;
+    // Where the name ending at `k` starts: "Priya" in "Priya Shah".
+    const nameStart = (k: number) => {
+      if (namePart(sentence, before[k]!, refs)) while (k >= 1 && namePart(sentence, before[k - 1]!, refs)) k -= 1;
+      return k;
+    };
+    // "Sam has taken over from me as IC", "Sam is replacing me as IC": the person the role passes
+    // from isn't its holder, so look further back.
+    if (nameStart(n) >= 1 && OUTGOING.test(at(nameStart(n) - 1).word)) {
+      n = nameStart(n);
+      continue;
+    }
+    if (onlyCapitalised(sentence, i, refs)) {
+      // "Current IC is Sam", "New IC: Sam": a person named right after the role wins.
+      const named = subjectAfter(sentence, mention, mentions, refs, { mode: "named" });
+      if (named.words.size > 0) return named;
+    }
+    const subject = new Set<string>();
+    let first = nameStart(n);
+    for (let k = first; k <= n; k += 1) subject.add(at(k).word);
+    // Joined people share the role only if they open the clause: in "IC is me and Sam is on
+    // ops", the "me" belongs to IC, not to ops. A comma joins them only in a list that ends with
+    // "and" ("Priya, Sam and Ana"); in "Priya, Sam is on comms" it may just address Priya.
+    for (let sawAnd = false; ; ) {
+      let last = first - 1;
+      if (AND_WORDS.has(at(last)?.word ?? "")) {
+        sawAnd = true;
+        last -= at(last - 1)?.word === "," ? 2 : 1;
+      } else if (at(last)?.word === "," && sawAnd) {
+        last -= 1;
+      } else {
+        break;
+      }
+      if (last < 0 || CLAUSE_BREAKS.has(at(last).word) || LINKING_WORDS.has(at(last).word)) break;
+      const start = nameStart(last);
+      const beyond = start >= 1 ? at(start - 1).word : undefined;
+      if (beyond !== undefined && !AND_WORDS.has(beyond) && !CLAUSE_BREAKS.has(beyond)) break;
+      for (let k = start; k <= last; k += 1) subject.add(at(k).word);
+      first = start;
+    }
+    // "I was IC yesterday", "I used to be IC": a role held before isn't theirs now. "I'm looking
+    // for an IC": a role someone asks for isn't theirs either, nor is one they talk to ("I'm
+    // talking to the IC").
+    const between = before.slice(n + 1).map((k) => sentence[k]!.word);
+    return {
+      words: subject,
+      denied: heldBefore(between) || between.some((word) => ASKING_WORDS.has(word)) || contacts(between),
+    };
+  }
+  return undefined;
+}
+
+/** Verbs for dealing with whoever holds a role, with the role as their object: "I'll ping comms". */
+const CONTACT_WORDS = new Set(
+  (
+    "ping pings pinging pinged page pages paging paged call calls calling called message messages messaging " +
+    "messaged email emails emailing emailed contact contacts contacting contacted ask asks asking asked tell tells " +
+    "telling told notify notifies notifying notified escalate escalates escalating escalated reach reaches " +
+    "reaching reached brief briefs briefing briefed inform informs informing informed consult consults " +
+    "consulting consulted dm text texts texting texted"
+  ).split(" "),
+);
+
+/**
+ * Verbs that deal with a role's holder only through "to", "with", "in" or "the" ("talking to the
+ * IC", "update the IC"). With the bare role they can mean doing its work: "I'm coordinating comms".
+ */
+const CONTACT_THROUGH_WORDS = new Set(
+  (
+    "talk talks talking talked speak speaks speaking spoke chat chats chatting chatted coordinate coordinates " +
+    "coordinating coordinated sync syncs syncing synced check checks checking checked update updates updating " +
+    "updated report reports reporting reported loop loops looping looped"
+  ).split(" "),
+);
+
+/** Words that may come before a role in its own right: "the IC", "our new IC". */
+const DETERMINERS = new Set([..."the a an our my your their his her this that".split(" "), ...ROLE_DESCRIPTORS]);
+
+/**
+ * Whether the words between a person and a role make it someone they deal with, not a role they
+ * hold: "talking to the IC", "I'll ping comms", "looping in the IC", "on a call with the IC". A
+ * role with no "the" after "with" can be work they do ("I'll deal with comms"), so can a bare
+ * role after "coordinating" and the like ("I'm coordinating comms"), and "on call" is a rota
+ * ("I'm the on-call IC").
+ */
+function contacts(between: string[]): boolean {
+  let k = between.length - 1;
+  let determined = false;
+  for (; k >= 0 && DETERMINERS.has(between[k]!); k -= 1) determined = true;
+  if (determined && (between[k] === "with" || between[k] === "about")) return true;
+  let through = determined;
+  if (["to", "in", "with"].includes(between[k] ?? "")) {
+    k -= 1;
+    through = true;
+  }
+  const verb = between[k] ?? "";
+  if (verb === "call" && between[k - 1] === "on") return false;
+  return CONTACT_WORDS.has(verb) || (through && CONTACT_THROUGH_WORDS.has(verb));
+}
+
+/** Words between a person and a role that ask for someone to fill it: "I'm looking for an IC". */
+const ASKING_WORDS = new Set(
+  (
+    "look looking looks need needs needed want wants wanted seek seeking seeks search searching find finding " +
+    "wait waiting waits require requires required request requesting hire hiring without lacking missing"
+  ).split(" "),
+);
+
+/** After "was" or "were", words that make it a current assignment: "Sam was made IC". */
+const MADE_WORDS = new Set("made named appointed assigned given put picked chosen handed passed moved asked".split(" "));
+
+/** Whether words between a person and a role put it in the past: "was", "used to be", "had been". */
+function heldBefore(between: string[]): boolean {
+  return between.some(
+    (word, k) =>
+      ((word === "was" || word === "were") && !MADE_WORDS.has(between[k + 1] ?? "")) ||
+      (word === "used" && between[k + 1] === "to") ||
+      (word === "had" && between[k + 1] === "been") ||
+      word === "formerly" ||
+      word === "previously",
+  );
+}
+
+/** The first role mention that starts at or after `from`. */
+function nextMention(mentions: Span[], from: number): Span | undefined {
+  return mentions.filter((other) => other.start >= from).sort((a, b) => a.start - b.start)[0];
+}
+
+/**
+ * Whether a role is followed straight away by its own person or by "is", "will" and the like:
+ * "comms is Priya", "comms: Sam", "comms is still open". Then the role says who holds it, or that
+ * nobody does, and doesn't share the subject of a role before it.
+ */
+function namesItsOwn(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): boolean {
+  const first = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity)[0];
+  return first !== undefined && (COPULAS.has(sentence[first]!.word) || couldBeAPerson(sentence, first, refs));
+}
+
+/** Words right before someone a role passes from: "taken over from me", "replacing Sam". */
+const OUTGOING = /^(?:from|for|replac(?:e|es|ing|ed)|reliev(?:e|es|ing|ed)|succeed(?:s|ing|ed)?)$/;
+
+/** Verbs that hand a role to someone else: "I'm handing IC over to Sam", "I'll pass comms to Ana". */
+const HANDOFF_VERBS =
+  /^(?:hand(?:s|ing|ed)?|pass(?:es|ing|ed)?|giv(?:e|es|ing|en)|gave|transfer(?:s|ring|red)?|delegat(?:e|es|ing|ed)|assign(?:s|ing|ed)?)$/;
+
+/** Words that may come between a handed-off role and "to": "handing IC over to Sam". */
+const HANDOFF_PARTICLES = new Set(["over", "off", "on", "back", "across"]);
+
+/** Whether "to" follows a role, past "over" and the like: "IC over to", "comms to". */
+function handedTo(sentence: Token[], mention: Span): boolean {
+  let i = sentence.findIndex((token) => token.start >= mention.end);
+  while (i >= 0 && HANDOFF_PARTICLES.has(sentence[i]?.word ?? "")) i += 1;
+  return i >= 0 && sentence[i]?.word === "to";
+}
+
+/**
+ * The first possible person after a role, past any roles joined to it ("IC and comms: Sam"), with
+ * anyone joined to them by "and" ("Comms: Sam and Priya") who doesn't start a clause of their own
+ * ("IC is Sam and Priya is on comms"). In `mode` "named", only "is", "will be" and the like may
+ * come before the person; in "handed", only "to" (after "over", "off" and the like), as in "IC
+ * over to Sam".
+ */
+function subjectAfter(
+  sentence: Token[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+  { mode = "any" }: { mode?: "any" | "named" | "handed" } = {},
+): Subject {
+  for (let from = mention.end; ; ) {
+    const next = nextMention(mentions, from);
+    const after = positions(sentence, from, next?.start ?? Infinity);
+    if (next && joinsRoles(after.map((i) => sentence[i]!))) {
+      from = next.end;
+      continue;
+    }
+    let handedTo = false;
+    let skipped = false;
+    let denied = false;
+    for (let n = 0; n < after.length; n += 1) {
+      const i = after[n]!;
+      const word = sentence[i]!.word;
+      if (CLAUSE_BREAKS.has(word)) break;
+      if (mode === "handed" && !handedTo) {
+        if (word === "to") handedTo = true;
+        else if (!HANDOFF_PARTICLES.has(word)) break;
+        continue;
+      }
+      if (!couldBeAPerson(sentence, i, refs)) {
+        if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
+        if (!LINKING_WORDS.has(word)) skipped = true;
+        // "IC isn't me", "IC is not Priya", "IC was me yesterday": the role isn't (now) the
+        // person's after it. "IC is talking to me": the person only deals with whoever holds it.
+        if (
+          NEGATION.test(word) ||
+          CONTACT_WORDS.has(word) ||
+          CONTACT_THROUGH_WORDS.has(word) ||
+          heldBefore(after.slice(n, n + 2).map((j) => sentence[j]!.word))
+        ) {
+          denied = true;
+        }
+        continue;
+      }
+      // "Comms owner is Sam", "IC for this incident is Sam": a lower-case word that is only a
+      // possible person because "is" follows describes the role when a person comes after "is".
+      if (!refs.has(word) && !FIRST_PERSON.has(word) && !/^\p{Lu}/u.test(sentence[i]!.raw)) {
+        let k = n + 1;
+        while (k < after.length && BEFORE_NAME.has(sentence[after[k]!]!.word)) k += 1;
+        if (k > n + 1 && k < after.length && couldBeAPerson(sentence, after[k]!, refs)) continue;
+      }
+      const at = (k: number) => sentence[after[k]!]!;
+      // Where the name starting at `k` ends: "Shah" in "Priya Shah".
+      const nameEnd = (k: number) => {
+        if (namePart(sentence, after[k]!, refs)) {
+          while (k + 1 < after.length && namePart(sentence, after[k + 1]!, refs)) k += 1;
+        }
+        return k;
+      };
+      // Whether the person whose name ends at `k` starts a clause of their own ("and I handle
+      // comms", "and Ana is on ops"), or has only small words between them and the next role
+      // ("and Priya on comms"), so they belong to what follows.
+      const startsNext = (k: number) =>
+        opensClause(sentence, after[k]!) ||
+        (next !== undefined &&
+          after.slice(k + 1).every((j) => LINKING_WORDS.has(sentence[j]!.word) || AFTER_NAME.has(sentence[j]!.word)));
+      // Past a word that wasn't taken for a person ("sam" in "IC is sam and I'm on comms", when
+      // checking someone else), such a person belongs to the clause they start.
+      if (skipped && startsNext(nameEnd(n))) break;
+      const words = new Set<string>();
+      let end = nameEnd(n);
+      for (let k = n; k <= end; k += 1) words.add(at(k).word);
+      // People joined by "and", or by commas in a list that ends with "and": "Priya, Sam and Ana".
+      const listed: string[] = [];
+      for (let k = end; ; ) {
+        let start = k + 1;
+        if (at(start)?.word === ",") start += 1;
+        const viaAnd = AND_WORDS.has(at(start)?.word ?? "");
+        if (viaAnd) start += 1;
+        if (start === k + 1 || start >= after.length || !couldBeAPerson(sentence, after[start]!, refs)) break;
+        const last = nameEnd(start);
+        if (startsNext(last)) break;
+        for (let j = start; j <= last; j += 1) listed.push(at(j).word);
+        if (viaAnd) {
+          for (const word of listed.splice(0)) words.add(word);
+          end = last;
+        }
+        k = last;
+      }
+      return { words, endsAt: at(end).end, denied };
+    }
+    return { words: new Set() };
+  }
+}
+
+/**
  * True when a sentence of the message gives `role` to `person`: it mentions the role without
- * asking ("Who is IC?") or negating ("I'm not IC"), and it names that person ("Sam is IC") or,
- * for the writer, says "I" ("I'm IC").
+ * asking ("Who is IC?") or negating ("I'm not IC"), and the mention is about that person
+ * ("Sam is IC") or, for the writer, about "I" ("I'm IC").
  */
 function givesRole(role: Role, person: string, message: string, writer: string): boolean {
-  const mention = new RegExp(ROLE_WORDS[role].source, "gi");
   const refs = referencesTo(person, writer);
-  return sentences(message).some(
-    (sentence) =>
-      !sentence.asks &&
-      [...sentence.text.matchAll(mention)].some((match) => !negated(sentence.text, match.index)) &&
-      words(sentence.text).some((word) => refs.has(word)),
+  return sentences(message).some((sentence) => {
+    if (sentence.asks) return false;
+    const mentions = roleMentions(sentence.text);
+    const sentenceTokens = tokens(sentence.text);
+    return mentions.some((mention) => {
+      if (mention.role !== role || negated(sentence.text, mention.start)) return false;
+      if (possessive(sentenceTokens, mention, refs) || conditional(sentenceTokens, mention, mentions)) return false;
+      const subject = subjectOf(sentenceTokens, mention, mentions, refs);
+      return !subject.denied && [...subject.words].some((word) => refs.has(word));
+    });
+  });
+}
+
+/**
+ * Whether a role mention is possessive, naming something of whoever holds the role ("I'm the
+ * IC's assistant", "on the incident commander's call") rather than who holds it. "'s" before a
+ * person or a small word is "is": "IC's Sam", "IC's me", "IC's still Sam".
+ */
+function possessive(sentence: Token[], mention: Span, refs: Set<string>): boolean {
+  const index = sentence.findIndex((token) => token.start < mention.end && token.end > mention.end);
+  if (index < 0 || !/'s$/i.test(sentence[index]!.raw) || index + 1 >= sentence.length) return false;
+  const { word: next, raw } = sentence[index + 1]!;
+  // Only a name or "me" makes it "is": "backup" in "The IC's backup is me" is the IC's.
+  return (
+    !refs.has(next) &&
+    !FIRST_PERSON.has(next) &&
+    !/^\p{Lu}/u.test(raw) &&
+    !BEFORE_NAME.has(next) &&
+    !LINKING_WORDS.has(next) &&
+    !AFTER_NAME.has(next) &&
+    !NEGATION.test(next)
   );
+}
+
+/** Words that open a condition: "if Sam is out", "unless Sam wants it", "when I'm off". */
+const CONDITION_WORDS = new Set(["if", "unless", "when", "whenever", "provided", "assuming"]);
+
+/** Whether the token at `index` opens a condition, "in case" included. */
+function opensCondition(sentence: Token[], index: number): boolean {
+  const word = sentence[index]?.word;
+  return CONDITION_WORDS.has(word ?? "") || (word === "case" && sentence[index - 1]?.word === "in");
+}
+
+/**
+ * Whether a role mention is only offered on a condition, so nobody holds it yet: "If Sam is out,
+ * I'm IC", "I'll be IC if Sam is unavailable", "Sam is IC and if needed I'll take comms". The
+ * condition must open the sentence or sit in the role's own clause: in "I'm IC, let me know if you
+ * need anything" or "I'm IC and will page Sam if needed" it belongs to something else.
+ */
+function conditional(sentence: Token[], mention: Span, mentions: Span[]): boolean {
+  if (opensCondition(sentence, 0)) return true;
+  // Back to the start of the role's clause.
+  for (let i = sentence.findLastIndex((token) => token.end <= mention.start); i >= 0; i -= 1) {
+    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+    if (opensCondition(sentence, i)) return true;
+  }
+  // On to its end, where "and" starts a new clause unless another role follows it ("IC and on comms").
+  for (let i = sentence.findIndex((token) => token.start >= mention.end); i >= 0 && i < sentence.length; i += 1) {
+    const word = sentence[i]!.word;
+    if (CLAUSE_BREAKS.has(word)) return false;
+    if (opensCondition(sentence, i)) return true;
+    if (AND_WORDS.has(word)) {
+      let k = i + 1;
+      while (k < sentence.length && LINKING_WORDS.has(sentence[k]!.word)) k += 1;
+      if (!mentions.some((other) => other.start === sentence[k]?.start)) return false;
+    }
+  }
+  return false;
+}
+
+/** Commander phrases that can lead another role instead: "in charge of comms", "taking point on ops". */
+const LEADS = /^(?:in charge|(?:taking|take|took) (?:point|command|the lead))$/i;
+
+/** What may sit between such a phrase and the role it leads: " of ", " on the ", " for our ". */
+const LEADS_INTO = /^\s+(?:of|on|for|over)\s+(?:(?:the|our|all)\s+)?$/i;
+
+/**
+ * Where each role is mentioned in a sentence, in order. A role and another name for it side by
+ * side, with only brackets, slashes or spaces between ("incident commander (IC)", "IC/incident
+ * commander"), are one mention, so the second can't take a person from the next clause. A
+ * commander phrase that leads another role ("I'm in charge of comms", "I'm taking the lead on
+ * comms") isn't a mention of its own: it is about that role.
+ */
+function roleMentions(text: string): (Span & { role: Role })[] {
+  return mergedMentions(text).filter(
+    (mention, i, all) =>
+      !(
+        mention.role === "commander" &&
+        all[i + 1] !== undefined &&
+        LEADS.test(text.slice(mention.start, mention.end)) &&
+        LEADS_INTO.test(text.slice(mention.end, all[i + 1]!.start))
+      ),
+  );
+}
+
+/** Each role mention, with a role and another name for it side by side merged into one. */
+function mergedMentions(text: string): (Span & { role: Role })[] {
+  const found = ROLES.flatMap((role) =>
+    [...text.matchAll(new RegExp(ROLE_WORDS[role].source, "gi"))].map((match) => ({
+      role,
+      start: match.index,
+      end: match.index + match[0].length,
+    })),
+  ).sort((a, b) => a.start - b.start);
+  const merged: (Span & { role: Role })[] = [];
+  for (const mention of found) {
+    const last = merged[merged.length - 1];
+    if (last?.role === mention.role && /^[^\p{L}\p{N},]*$/u.test(text.slice(last.end, mention.start))) {
+      last.end = Math.max(last.end, mention.end);
+    } else {
+      merged.push({ ...mention });
+    }
+  }
+  return merged;
 }
 
 /**
@@ -149,6 +767,26 @@ function answersWith(person: string, message: string, writer: string): boolean {
   return named;
 }
 
+/** A clause that asks something yes-or-no when its sentence ends in "?": "Is Sam IC, or are you?" */
+const YES_NO_OPENER = /^\s*(?:is|are|am|was|were|will|would|can|could|should|do|does|did|has|have)\b/i;
+
+/**
+ * Whether the Guide's reply asks about `role` ("Who is on comms?", "Let me know who is IC"), not
+ * just mentions it ("Sam is IC. Who is on comms?" asks only about comms). Each clause counts on
+ * its own, so "Sam is IC, who is on comms?" asks only about comms too.
+ */
+function askedAbout(role: Role, reply: string): boolean {
+  return sentences(reply).some((sentence) =>
+    sentence.text
+      .split(/[,;]|\b(?:and|but)\b/i)
+      .some(
+        (clause) =>
+          roleMentions(clause).some((mention) => mention.role === role) &&
+          (/\bwho\b|\?/i.test(clause) || (sentence.asks && YES_NO_OPENER.test(clause))),
+      ),
+  );
+}
+
 /**
  * Whether `role` may go to `person`: a sentence of the message gives it to them ("I'm IC",
  * "Ana is on comms"), or the Guide just asked about the role and the message is a short answer
@@ -163,5 +801,32 @@ export function roleStated(
 ): boolean {
   const writer = author ?? UNNAMED_WRITER;
   if (givesRole(role, person, message, writer)) return true;
-  return ROLE_WORDS[role].test(previousGuideReply) && answersWith(person, message, writer);
+  return askedAbout(role, previousGuideReply) && answersWith(person, message, writer);
+}
+
+const ROLE_TITLES: Record<Role, string> = { commander: "as incident commander", comms: "on comms", ops: "on ops" };
+
+/**
+ * What the latest message states that the record doesn't hold yet: one severity, and roles the
+ * writer takes ("I'm IC", or "me" when asked). Llama 3.3 sometimes replies without recording
+ * them (#33), so each step's instructions name what is still missing. Roles given to someone
+ * else ("Sam is IC") aren't listed: telling which name goes with which role needs the model.
+ */
+export function statedButUnrecorded(
+  record: Pick<Incident, "severity" | "roles">,
+  message: string,
+  previousGuideReply: string,
+  author?: string,
+): string[] {
+  const missing: string[] = [];
+  const severities = severitiesStated(message, previousGuideReply);
+  if (severities.length === 1 && record.severity !== severities[0]) missing.push(`severity ${severities[0]}`);
+  const writer = author ?? UNNAMED_WRITER;
+  for (const role of ROLES) {
+    const holder = record.roles[role]?.trim().toLowerCase();
+    if (holder !== writer.toLowerCase() && roleStated(role, writer, message, previousGuideReply, author)) {
+      missing.push(`${writer} ${ROLE_TITLES[role]}`);
+    }
+  }
+  return missing;
 }
