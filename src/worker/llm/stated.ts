@@ -1,4 +1,4 @@
-import { SEVERITIES, type Role, type Severity } from "../../shared/incident";
+import { ROLES, SEVERITIES, type Incident, type Role, type Severity } from "../../shared/incident";
 
 /**
  * What a person actually stated, read from their latest message (and, for a short answer, the
@@ -164,4 +164,31 @@ export function roleStated(
   const writer = author ?? UNNAMED_WRITER;
   if (givesRole(role, person, message, writer)) return true;
   return ROLE_WORDS[role].test(previousGuideReply) && answersWith(person, message, writer);
+}
+
+const ROLE_TITLES: Record<Role, string> = { commander: "as incident commander", comms: "on comms", ops: "on ops" };
+
+/**
+ * What the latest message states that the record doesn't hold yet: one severity, and roles the
+ * writer takes ("I'm IC", or "me" when asked). Llama 3.3 sometimes replies without recording
+ * them (#33), so each step's instructions name what is still missing. Roles given to someone
+ * else ("Sam is IC") aren't listed: telling which name goes with which role needs the model.
+ */
+export function statedButUnrecorded(
+  record: Pick<Incident, "severity" | "roles">,
+  message: string,
+  previousGuideReply: string,
+  author?: string,
+): string[] {
+  const missing: string[] = [];
+  const severities = severitiesStated(message, previousGuideReply);
+  if (severities.length === 1 && record.severity !== severities[0]) missing.push(`severity ${severities[0]}`);
+  const writer = author ?? UNNAMED_WRITER;
+  for (const role of ROLES) {
+    const holder = record.roles[role]?.trim().toLowerCase();
+    if (holder !== writer.toLowerCase() && roleStated(role, writer, message, previousGuideReply, author)) {
+      missing.push(`${writer} ${ROLE_TITLES[role]}`);
+    }
+  }
+  return missing;
 }

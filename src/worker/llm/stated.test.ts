@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roleStated, severitiesStated } from "./stated";
+import { roleStated, severitiesStated, statedButUnrecorded } from "./stated";
 
 const suggestion = "I'd call this SEV1: every customer is affected. Who is running the incident?";
 const askIc = "Who is running the incident?";
@@ -150,5 +150,52 @@ describe("roleStated", () => {
     it("calls an unnamed writer what the prompt calls them", () => {
       expect(roleStated("commander", "the reporter", "me", askIc)).toBe(true);
     });
+  });
+});
+
+describe("statedButUnrecorded", () => {
+  const empty = { severity: null, roles: {} };
+
+  it("lists what the message states and the record lacks", () => {
+    expect(statedButUnrecorded(empty, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([
+      "severity SEV2",
+      "Priya as incident commander",
+    ]);
+  });
+
+  it("lists nothing once the record holds it", () => {
+    const record = { severity: "SEV2" as const, roles: { commander: "priya" } };
+    expect(statedButUnrecorded(record, "Checkout is down, SEV2, I'm IC.", "", "Priya")).toEqual([]);
+  });
+
+  it("lists a short answer to the Guide's question", () => {
+    expect(statedButUnrecorded(empty, "me", "Who is running this incident?", "Priya")).toEqual([
+      "Priya as incident commander",
+    ]);
+  });
+
+  it("lists a severity the person agreed to", () => {
+    expect(statedButUnrecorded(empty, "yes", "Every customer is affected. Should I set SEV1?", "Priya")).toEqual([
+      "severity SEV1",
+    ]);
+  });
+
+  it("lists a change of severity", () => {
+    expect(statedButUnrecorded({ severity: "SEV2", roles: {} }, "Make it SEV1 now", "", "Priya")).toEqual([
+      "severity SEV1",
+    ]);
+  });
+
+  it.each([
+    ["nothing is stated", "The payments page is down for everyone."],
+    ["the severity is a question", "Is this a SEV1?"],
+    ["the role goes to someone else", "Sam is IC"],
+    ["the writer denies the role", "I'm not IC"],
+  ])("lists nothing when %s", (_, message) => {
+    expect(statedButUnrecorded(empty, message, "", "Priya")).toEqual([]);
+  });
+
+  it("names an unnamed writer as the prompt does", () => {
+    expect(statedButUnrecorded(empty, "I'm on comms", "")).toEqual(["the reporter on comms"]);
   });
 });
