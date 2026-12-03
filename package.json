@@ -10,7 +10,8 @@
     "preview": "vite build && vite preview",
     "deploy": "vite build && wrangler deploy",
     "types": "wrangler types",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "test": "vitest run"
   },
   "engines": {
     "node": ">=20"
@@ -32,6 +33,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "wrangler": "^4.170.0"
   }
 }

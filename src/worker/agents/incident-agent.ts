@@ -31,6 +31,7 @@ import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
+import { roleStated, severitiesStated } from "../llm/stated";
 import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
 /** One chat request: the new message and a few settings. */
@@ -43,7 +44,7 @@ const MAX_HISTORY = 40;
 const FEED_ON_CONNECT = 200;
 const MAX_REPLAY = 500;
 /**
- * Model calls per turn. Llama 3.3 makes one tool call per step, so a message holding five facts
+ * Model calls per turn. Llama 3.3 usually makes one tool call per step, so a message holding five facts
  * takes five steps before the reply; the last step is always the reply.
  */
 const MAX_STEPS = 10;
@@ -212,6 +213,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         source: "web",
         ...(name ? { author: name } : {}),
         mayResolve: userAskedToResolve(typed, lastReplyText),
+        severitiesStated: severitiesStated(typed, lastReplyText),
+        mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => ({

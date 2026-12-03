@@ -4,6 +4,8 @@ import {
   ROLES,
   SEVERITIES,
   type Incident,
+  type Role,
+  type Severity,
   type Source,
   type TimelineEntry,
   type TimelineKind,
@@ -29,7 +31,16 @@ export interface RecordAccess {
  * asked to resolve (see userAskedToResolve): resolving starts the postmortem, so the model may
  * only do it when asked.
  */
-export type ToolContext = { source: Source; author?: string; now?: () => Date; mayResolve: boolean };
+export type ToolContext = {
+  source: Source;
+  author?: string;
+  now?: () => Date;
+  mayResolve: boolean;
+  /** Severities the person's latest message gave (see severitiesStated); empty means none. */
+  severitiesStated: Severity[];
+  /** Whether the person's latest message gives this role to this person (see roleStated). */
+  mayAssignRole: (role: Role, person: string) => boolean;
+};
 
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
@@ -118,6 +129,18 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ severity }): Promise<ToolResult> => {
         const current = record.read();
         if (current.severity === severity) return { ok: true, message: `Severity was already ${severity}.` };
+        // Severity sets the update cadence (and, with Slack and Jira, who gets paged), so it is
+        // only ever what a person said: never the model's guess (#31).
+        const stated = context.severitiesStated;
+        if (!stated.includes(severity)) {
+          return {
+            ok: false,
+            error:
+              stated.length === 0
+                ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
+                : `They said ${stated.join(" or ")}, not ${severity}.`,
+          };
+        }
         const text = current.severity
           ? `Severity changed from ${current.severity} to ${severity}.`
           : `Severity set to ${severity}.`;
@@ -183,6 +206,13 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ role, person }): Promise<ToolResult> => {
         const clean = cleanText(person, MAX_NAME, "person");
         if (!clean.ok) return clean;
+        // Only a role somebody gave, never one assumed from who sent the message (#31).
+        if (!context.mayAssignRole(role, clean.value)) {
+          return {
+            ok: false,
+            error: `Nobody said ${clean.value} holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
+          };
+        }
         await update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));
         return { ok: true, message: `${clean.value} is ${role}.` };
       },

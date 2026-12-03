@@ -1,5 +1,11 @@
 import { createAI, CloudflareAIError } from "agents/models/ai-sdk";
-import { InvalidToolInputError, NoSuchToolError, RetryError, wrapLanguageModel } from "ai";
+import {
+  InvalidToolInputError,
+  NoSuchToolError,
+  RetryError,
+  wrapLanguageModel,
+  type LanguageModelMiddleware,
+} from "ai";
 
 /** The one place the chat model is chosen. */
 export const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -12,11 +18,46 @@ export function chatModel(env: Env) {
     model: createAI({ binding: env.AI })(CHAT_MODEL),
     middleware: {
       specificationVersion: "v4",
+      transformParams: async ({ params }) => ({ ...params, prompt: oneToolCallPerMessage(params.prompt) }),
       // Retried here because these fail before any output, so a retry can't repeat anything.
       wrapGenerate: ({ doGenerate }) => withRetry(doGenerate),
       wrapStream: ({ doStream }) => withRetry(doStream),
     },
   });
+}
+
+type Prompt = Parameters<NonNullable<LanguageModelMiddleware["transformParams"]>>[0]["params"]["prompt"];
+
+/**
+ * Llama 3.3's chat template rejects any assistant message holding more than one tool call
+ * ("This model only supports single tool-calls at once!"), yet the model now and then makes two
+ * in one step. The stored history keeps that message, so without this every later turn of the
+ * incident's chat fails too. Replays each call as its own assistant message followed by its own
+ * result, the shape the model produces when it makes one call per step.
+ */
+export function oneToolCallPerMessage(prompt: Prompt): Prompt {
+  const out: Prompt = [];
+  for (let i = 0; i < prompt.length; i += 1) {
+    const message = prompt[i]!;
+    const results = prompt[i + 1];
+    if (message.role !== "assistant" || results?.role !== "tool") {
+      out.push(message);
+      continue;
+    }
+    const calls = message.content.filter((part) => part.type === "tool-call");
+    if (calls.length < 2) {
+      out.push(message);
+      continue;
+    }
+    const rest = message.content.filter((part) => part.type !== "tool-call");
+    calls.forEach((call, n) => {
+      out.push({ ...message, content: n === 0 ? [...rest, call] : [call] });
+      const own = results.content.filter((part) => "toolCallId" in part && part.toolCallId === call.toolCallId);
+      if (own.length > 0) out.push({ ...results, content: own });
+    });
+    i += 1; // The tool message was split up with the calls.
+  }
+  return out;
 }
 
 /**
