@@ -236,6 +236,8 @@ describe("roleStated", () => {
     ["comms", "Priya", "Sam is IC and if needed I'll take comms"],
     ["comms", "Priya", "I'll be IC and on comms if Sam is out"],
     ["commander", "Priya", "I'll be IC and on comms if Sam is out"],
+    ["commander", "Priya", "IC for this incident is Sam"],
+    ["comms", "Priya", "Comms owner is Sam"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -417,6 +419,12 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm IC, let me know if you need anything"],
     ["commander", "Priya", "I'm IC and will page Sam if needed"],
     ["commander", "Sam", "Sam is IC and if needed I'll take comms"],
+    // A lower-case word after the role that describes it isn't the holder.
+    ["commander", "Sam", "IC for this incident is Sam"],
+    ["comms", "Sam", "Comms owner is Sam"],
+    ["comms", "Priya", "Comms owner is me"],
+    ["ops", "Ana", "Ops on-call is Ana"],
+    ["commander", "Sam", "IC this time is Sam"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

@@ -519,6 +519,13 @@ function subjectAfter(
         }
         continue;
       }
+      // "Comms owner is Sam", "IC for this incident is Sam": a lower-case word that is only a
+      // possible person because "is" follows describes the role when a person comes after "is".
+      if (!refs.has(word) && !FIRST_PERSON.has(word) && !/^\p{Lu}/u.test(sentence[i]!.raw)) {
+        let k = n + 1;
+        while (k < after.length && BEFORE_NAME.has(sentence[after[k]!]!.word)) k += 1;
+        if (k > n + 1 && k < after.length && couldBeAPerson(sentence, after[k]!, refs)) continue;
+      }
       const at = (k: number) => sentence[after[k]!]!;
       // Where the name starting at `k` ends: "Shah" in "Priya Shah".
       const nameEnd = (k: number) => {
@@ -589,9 +596,12 @@ function givesRole(role: Role, person: string, message: string, writer: string):
 function possessive(sentence: Token[], mention: Span, refs: Set<string>): boolean {
   const index = sentence.findIndex((token) => token.start < mention.end && token.end > mention.end);
   if (index < 0 || !/'s$/i.test(sentence[index]!.raw) || index + 1 >= sentence.length) return false;
-  const next = sentence[index + 1]!.word;
+  const { word: next, raw } = sentence[index + 1]!;
+  // Only a name or "me" makes it "is": "backup" in "The IC's backup is me" is the IC's.
   return (
-    !couldBeAPerson(sentence, index + 1, refs) &&
+    !refs.has(next) &&
+    !FIRST_PERSON.has(next) &&
+    !/^\p{Lu}/u.test(raw) &&
     !BEFORE_NAME.has(next) &&
     !LINKING_WORDS.has(next) &&
     !AFTER_NAME.has(next) &&
