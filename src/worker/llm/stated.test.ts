@@ -213,6 +213,10 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'll update the IC"],
     ["commander", "Priya", "I'm checking in with the IC"],
     ["commander", "Priya", "IC is coordinating with me"],
+    ["comms", "Priya", "I'm IC and support handles comms"],
+    ["comms", "Priya", "I'm IC and coordinating with comms"],
+    ["comms", "Priya", "I'm IC and Sam is coordinating comms"],
+    ["comms", "Priya", "I was IC and coordinating comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -374,6 +378,12 @@ describe("roleStated", () => {
     ["comms", "Priya", "I'm coordinating comms"],
     ["ops", "Sam", "Sam is coordinating ops"],
     ["comms", "Priya", "I'll be updating comms"],
+    // A responsibility joined to a role keeps that role's person.
+    ["comms", "Priya", "I'm IC and coordinating comms"],
+    ["comms", "Priya", "I'm IC and responsible for comms"],
+    ["comms", "Sam", "Sam is IC and driving comms"],
+    ["ops", "Priya", "I'm not IC, just coordinating ops"],
+    ["comms", "Sam", "I'm IC and Sam is coordinating comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

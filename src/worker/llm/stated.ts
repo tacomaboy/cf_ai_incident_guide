@@ -119,13 +119,16 @@ function referencesTo(person: string, writer: string): Set<string> {
 
 /**
  * Small words that are never the person and may sit between two roles one person holds: "I'm IC
- * and on comms", "Sam is on comms and ops", "Ana will be handling comms and ops".
+ * and on comms", "Sam is on comms and ops", "Ana will be handling comms and ops", "I'm IC and
+ * coordinating comms", "I'm IC and responsible for comms".
  */
 const LINKING_WORDS = new Set(
   (
     "is am are was were will be been being now also currently going to the our my on as in of for " +
     "handling handles handle covering covers cover owning owns own doing does do managing manages manage " +
-    "running runs run taking takes take took leading leads lead has have had got can"
+    "running runs run taking takes take took leading leads lead has have had got can " +
+    "coordinating coordinates coordinate driving drives drive heading heads head overseeing oversees oversee " +
+    "supervising supervises supervise working works work responsible accountable"
   ).split(" "),
 );
 
