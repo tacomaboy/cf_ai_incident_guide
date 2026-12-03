@@ -372,16 +372,26 @@ function subjectBefore(
   return undefined;
 }
 
-/** Verbs for dealing with whoever holds a role: "I'm talking to the IC", "I'll ping comms". */
+/** Verbs for dealing with whoever holds a role, with the role as their object: "I'll ping comms". */
 const CONTACT_WORDS = new Set(
   (
+    "ping pings pinging pinged page pages paging paged call calls calling called message messages messaging " +
+    "messaged email emails emailing emailed contact contacts contacting contacted ask asks asking asked tell tells " +
+    "telling told notify notifies notifying notified escalate escalates escalating escalated reach reaches " +
+    "reaching reached brief briefs briefing briefed inform informs informing informed consult consults " +
+    "consulting consulted dm text texts texting texted"
+  ).split(" "),
+);
+
+/**
+ * Verbs that deal with a role's holder only through "to", "with", "in" or "the" ("talking to the
+ * IC", "update the IC"). With the bare role they can mean doing its work: "I'm coordinating comms".
+ */
+const CONTACT_THROUGH_WORDS = new Set(
+  (
     "talk talks talking talked speak speaks speaking spoke chat chats chatting chatted coordinate coordinates " +
-    "coordinating coordinated sync syncs syncing synced check checks checking checked ping pings pinging pinged " +
-    "page pages paging paged call calls calling called message messages messaging messaged email emails emailing " +
-    "emailed contact contacts contacting contacted ask asks asking asked tell tells telling told update updates " +
-    "updating updated notify notifies notifying notified escalate escalates escalating escalated report reports " +
-    "reporting reported reach reaches reaching reached brief briefs briefing briefed inform informs informing " +
-    "informed consult consults consulting consulted loop loops looping looped dm text texts texting texted"
+    "coordinating coordinated sync syncs syncing synced check checks checking checked update updates updating " +
+    "updated report reports reporting reported loop loops looping looped"
   ).split(" "),
 );
 
@@ -391,16 +401,23 @@ const DETERMINERS = new Set([..."the a an our my your their his her this that".s
 /**
  * Whether the words between a person and a role make it someone they deal with, not a role they
  * hold: "talking to the IC", "I'll ping comms", "looping in the IC", "on a call with the IC". A
- * role with no "the" after "with" can be work they do ("I'll deal with comms"), and "on call" is
- * a rota ("I'm the on-call IC").
+ * role with no "the" after "with" can be work they do ("I'll deal with comms"), so can a bare
+ * role after "coordinating" and the like ("I'm coordinating comms"), and "on call" is a rota
+ * ("I'm the on-call IC").
  */
 function contacts(between: string[]): boolean {
   let k = between.length - 1;
   let determined = false;
   for (; k >= 0 && DETERMINERS.has(between[k]!); k -= 1) determined = true;
   if (determined && (between[k] === "with" || between[k] === "about")) return true;
-  if (["to", "in", "with"].includes(between[k] ?? "")) k -= 1;
-  return k >= 0 && CONTACT_WORDS.has(between[k]!) && !(between[k] === "call" && between[k - 1] === "on");
+  let through = determined;
+  if (["to", "in", "with"].includes(between[k] ?? "")) {
+    k -= 1;
+    through = true;
+  }
+  const verb = between[k] ?? "";
+  if (verb === "call" && between[k - 1] === "on") return false;
+  return CONTACT_WORDS.has(verb) || (through && CONTACT_THROUGH_WORDS.has(verb));
 }
 
 /** Words between a person and a role that ask for someone to fill it: "I'm looking for an IC". */
@@ -492,6 +509,7 @@ function subjectAfter(
         if (
           NEGATION.test(word) ||
           CONTACT_WORDS.has(word) ||
+          CONTACT_THROUGH_WORDS.has(word) ||
           heldBefore(after.slice(n, n + 2).map((j) => sentence[j]!.word))
         ) {
           denied = true;

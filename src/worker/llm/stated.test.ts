@@ -210,6 +210,9 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm looping in the IC"],
     ["commander", "Sam", "Sam reports to the IC"],
     ["comms", "Ana", "Comms update from Ana"],
+    ["commander", "Priya", "I'll update the IC"],
+    ["commander", "Priya", "I'm checking in with the IC"],
+    ["commander", "Priya", "IC is coordinating with me"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -367,6 +370,10 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm the on-call IC"],
     ["commander", "Sam", "Sam checked in as IC"],
     ["commander", "Priya", "I was asked to be IC"],
+    // Coordinating or checking a role's work, with no "with" or "the", is doing it.
+    ["comms", "Priya", "I'm coordinating comms"],
+    ["ops", "Sam", "Sam is coordinating ops"],
+    ["comms", "Priya", "I'll be updating comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
