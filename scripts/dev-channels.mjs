@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+// Runs `npm run dev` with the real Slack and Jira webhooks reaching it (#18), without a secrets file.
+// It asks for the dev Slack app's signing secret and the local workspace id (hidden), makes a new
+// secret for the dev Jira webhook, starts a Cloudflare quick tunnel to the dev server, and starts
+// the dev server with those values in its environment. Then it prints the tunnel's address for the
+// dev Slack app and the dev Jira webhook: a quick tunnel gets a new one every time it starts.
+//
+// Run:  npm run dev:channels        (Ctrl+C stops the tunnel and the dev server)
+// Setup: docs/demo-setup.md, section 4. Needs cloudflared.
+
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { UUID_PATTERN, createPrompter, heading, out } from "./check-channels.mjs";
+
+const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const VITE = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
+const PORT = 5173;
+// The tunnel and the dev server use 127.0.0.1, not localhost, which can resolve to ::1 first.
+const LOCAL_URL = `http://127.0.0.1:${PORT}`;
+const TUNNEL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+const SIGNING_SECRET_PATTERN = /^[0-9a-f]{32}$/;
+
+const children = [];
+
+function hint(text) {
+  console.log(`     ${text}`);
+}
+
+// Ends a child and everything it started: on Windows, killing Vite's process alone leaves workerd.
+function stopChild(child) {
+  if (child.exitCode !== null || !child.pid) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+  else child.kill("SIGTERM");
+}
+
+function stopAll(code) {
+  for (const child of children) stopChild(child);
+  process.exit(code);
+}
+
+function copyToClipboard(text) {
+  const [command, ...args] =
+    process.platform === "win32"
+      ? ["clip"]
+      : process.platform === "darwin"
+        ? ["pbcopy"]
+        : ["xclip", "-selection", "clipboard"];
+  const result = spawnSync(command, args, { input: text, stdio: ["pipe", "ignore", "ignore"] });
+  return result.status === 0;
+}
+
+function hasCloudflared() {
+  return spawnSync("cloudflared", ["--version"], { stdio: "ignore" }).status === 0;
+}
+
+// Asks until the value has the right shape, or Enter skips it.
+async function askShaped(prompter, name, problemOf) {
+  for (;;) {
+    const value = await prompter.ask(name, true);
+    if (!value) return "";
+    const problem = problemOf(value);
+    if (!problem) return value;
+    out("FIX", problem);
+    hint("Paste it again, or press Enter to skip it.");
+  }
+}
+
+// Starts the quick tunnel and resolves with its address once cloudflared prints it.
+function startTunnel() {
+  return new Promise((resolve, reject) => {
+    const tunnel = spawn("cloudflared", ["tunnel", "--no-autoupdate", "--url", LOCAL_URL], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(tunnel);
+    let seen = "";
+    const timer = setTimeout(() => reject(new Error("cloudflared didn't print a tunnel address within 60 seconds")), 60000);
+    const onData = (chunk) => {
+      seen += chunk;
+      const match = TUNNEL_PATTERN.exec(seen);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[0]);
+      }
+    };
+    tunnel.stdout.on("data", onData);
+    tunnel.stderr.on("data", onData);
+    tunnel.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`cloudflared stopped (exit code ${code})`));
+    });
+  });
+}
+
+async function main() {
+  if (!process.stdin.isTTY) {
+    out("FIX", "dev:channels needs a terminal to type into");
+    process.exitCode = 1;
+    return;
+  }
+  if (!hasCloudflared()) {
+    out("FIX", "cloudflared isn't installed. On Windows: winget install --id Cloudflare.cloudflared, then open a new terminal");
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log("Starts the dev server with Slack and Jira's webhooks reaching it through a Cloudflare quick tunnel.");
+  console.log("Secrets don't show as you paste them, and are only given to the dev server: nothing is written to disk.");
+  console.log("Use the dev Slack app's values here, never the deployed app's (docs/demo-setup.md, section 4).");
+
+  const prompter = createPrompter();
+  heading("Workspace");
+  hint(`The local app's workspace id: in the browser console of http://localhost:${PORT}, run`);
+  hint('copy(localStorage.getItem("incident-guide.workspace"))');
+  hint("(If you haven't opened the local app before, run npm run dev once, open it, and copy it from there.)");
+  const workspace = await askShaped(prompter, "CHANNELS_WORKSPACE", (value) =>
+    UUID_PATTERN.test(value) ? "" : `That is ${value.length} characters, but workspace ids are 36-character UUIDs`,
+  );
+  if (!workspace) {
+    prompter.close();
+    out("FIX", "Without a workspace id neither webhook is connected: run npm run dev instead");
+    process.exitCode = 1;
+    return;
+  }
+
+  heading("Slack");
+  hint('The dev Slack app ("Incident Guide (dev)") > Basic Information > App Credentials > Signing Secret');
+  const signingSecret = await askShaped(prompter, "SLACK_SIGNING_SECRET", (value) =>
+    SIGNING_SECRET_PATTERN.test(value)
+      ? ""
+      : `That is ${value.length} characters, but a signing secret is 32 characters of 0-9 and a-f`,
+  );
+
+  heading("Jira");
+  const jira = /^(y|yes|)$/i.test(await prompter.ask("Connect the dev Jira webhook too? (Y/n)"));
+  prompter.close();
+  const webhookSecret = jira ? randomBytes(32).toString("hex") : "";
+
+  heading("Tunnel");
+  let tunnelUrl;
+  try {
+    tunnelUrl = await startTunnel();
+  } catch (error) {
+    out("FIX", `The tunnel didn't start: ${error.message}`);
+    stopAll(1);
+    return;
+  }
+  out("ok", `${tunnelUrl} forwards to ${LOCAL_URL}`);
+
+  // CLOUDFLARE_INCLUDE_PROCESS_ENV makes the dev server read its secrets from the environment, as
+  // well as from .dev.vars. It passes on every environment variable, so the Worker must never list
+  // or return its bindings (nothing in src/worker does).
+  const env = { ...process.env, CLOUDFLARE_INCLUDE_PROCESS_ENV: "true", CHANNELS_WORKSPACE: workspace };
+  if (signingSecret) env.SLACK_SIGNING_SECRET = signingSecret;
+  if (webhookSecret) env.JIRA_WEBHOOK_SECRET = webhookSecret;
+  const vite = spawn(process.execPath, [VITE, "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
+    cwd: PROJECT_ROOT,
+    env,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  children.push(vite);
+  vite.on("exit", (code) => {
+    out(code === 0 ? "ok" : "FIX", `The dev server stopped (exit code ${code}): stopping the tunnel too`);
+    stopAll(code ?? 1);
+  });
+
+  heading("Point Slack and Jira at the tunnel");
+  if (signingSecret) {
+    hint("Dev Slack app > Event Subscriptions > Request URL, then Save Changes once it says Verified:");
+    hint(`  ${tunnelUrl}/webhooks/slack`);
+  } else {
+    out("skip", "No signing secret, so /webhooks/slack isn't connected this time");
+  }
+  if (webhookSecret) {
+    const copied = copyToClipboard(webhookSecret);
+    hint("Jira > Settings > System > WebHooks: create the dev webhook, or edit it (Change secret for the secret):");
+    hint("  Name:         Incident Guide (dev)");
+    hint(`  URL:          ${tunnelUrl}/webhooks/jira`);
+    hint(
+      copied
+        ? "  Secret:       paste it into Jira's field from your clipboard, where a new one was just copied"
+        : `  Secret:       ${webhookSecret}  (it couldn't be copied to your clipboard, so it is shown once here)`,
+    );
+    hint("  Issues (JQL): project = INC");
+    hint("  Events:       Issue updated, and Comment created");
+  }
+  hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event. Ctrl+C stops it all.");
+  console.log("");
+}
+
+process.on("SIGINT", () => stopAll(130));
+process.on("SIGTERM", () => stopAll(143));
+main();

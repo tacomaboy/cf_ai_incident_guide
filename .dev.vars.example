@@ -1,7 +1,10 @@
 # Secrets and settings for the integrations, by name.
 #
-# Local development: copy this file to .dev.vars (gitignored) and fill in what you have.
-# Production: set each one with `npx wrangler secret put NAME`.
+# Local development: copy this file to .dev.vars (gitignored) and fill in what you have. For the
+# Slack and Jira webhooks, `npm run dev:channels` asks for the dev values instead, so they needn't
+# be in a file (docs/demo-setup.md, section 4). Never put the deployed app's values here.
+# Production: `npm run setup:channels -- --url <app>` sets the Slack and Jira ones, checking each;
+# any one can also be set with `npx wrangler secret put NAME`.
 #
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
 # stands in for it (see "Demo environment" in docs/DESIGN.md).
