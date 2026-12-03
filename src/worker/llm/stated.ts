@@ -214,7 +214,7 @@ function positions(sentence: Token[], from: number, to: number): number[] {
 }
 
 /** Who a role mention is about, and, when that person comes after the role, where they end. */
-type Subject = { words: Set<string>; endsAt?: number };
+type Subject = { words: Set<string>; endsAt?: number; denied?: boolean };
 
 /**
  * Who a role mention is about, judged for `refs` (the person being assigned): the nearest
@@ -334,6 +334,7 @@ function subjectAfter(
     }
     let handedTo = false;
     let skipped = false;
+    let denied = false;
     for (let n = 0; n < after.length; n += 1) {
       const i = after[n]!;
       const word = sentence[i]!.word;
@@ -346,6 +347,8 @@ function subjectAfter(
       if (!couldBeAPerson(sentence, i, refs)) {
         if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
         if (!LINKING_WORDS.has(word)) skipped = true;
+        // "IC isn't me", "IC is not Priya": the role is denied to the person after it.
+        if (NEGATION.test(word)) denied = true;
         continue;
       }
       // Past a word that wasn't taken for a person ("sam" in "IC is sam and I'm on comms", when
@@ -368,7 +371,7 @@ function subjectAfter(
         for (let k = start; k <= last; k += 1) words.add(at(k).word);
         end = last;
       }
-      return { words, endsAt: at(end).end };
+      return { words, endsAt: at(end).end, denied };
     }
     return { words: new Set() };
   }
@@ -385,12 +388,11 @@ function givesRole(role: Role, person: string, message: string, writer: string):
     if (sentence.asks) return false;
     const mentions = roleMentions(sentence.text);
     const sentenceTokens = tokens(sentence.text);
-    return mentions.some(
-      (mention) =>
-        mention.role === role &&
-        !negated(sentence.text, mention.start) &&
-        [...subjectOf(sentenceTokens, mention, mentions, refs).words].some((word) => refs.has(word)),
-    );
+    return mentions.some((mention) => {
+      if (mention.role !== role || negated(sentence.text, mention.start)) return false;
+      const subject = subjectOf(sentenceTokens, mention, mentions, refs);
+      return !subject.denied && [...subject.words].some((word) => refs.has(word));
+    });
   });
 }
 

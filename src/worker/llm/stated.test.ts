@@ -160,6 +160,12 @@ describe("roleStated", () => {
     ["comms", "Sam", "IC is sam and I'm on comms"],
     ["commander", "Priya", "IC is sam so I'm on comms"],
     ["commander", "Priya", "IC is sam and priya is on comms"],
+    // A "not" between a role and the person after it denies them the role.
+    ["commander", "Priya", "IC isn't me, I'm on comms"],
+    ["commander", "Priya", "IC is not Priya"],
+    ["commander", "Sam", "IC isn't Sam"],
+    ["commander", "Sam", "Current IC isn't Sam"],
+    ["commander", "Priya", "IC is Sam, not me"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -265,6 +271,8 @@ describe("roleStated", () => {
     ["comms", "Priya", "IC is sam and I'm on comms"],
     ["commander", "Priya", "IC: I'm on it"],
     ["commander", "Sam", "IC will be handled by Sam"],
+    ["comms", "Priya", "IC isn't me, I'm on comms"],
+    ["commander", "Sam", "IC is Sam, not me"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -408,6 +416,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't take the next clause's person for a lowercase name after the role", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "IC is sam and I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't ask to record a role the writer denied after naming it", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC isn't me, I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
   });
 
   it("answers only the role the Guide asked about", () => {
