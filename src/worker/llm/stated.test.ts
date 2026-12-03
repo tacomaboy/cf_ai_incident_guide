@@ -134,6 +134,12 @@ describe("roleStated", () => {
     // A surname doesn't hide the clause its person starts.
     ["commander", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
     ["comms", "Sam", "IC is Sam and Priya Shah is on comms"],
+    // A correction keeps its person for the second role, not the negation for the first.
+    ["commander", "Priya", "I'm not IC, just on comms"],
+    ["commander", "Priya", "I'm not IC but on comms"],
+    ["comms", "Priya", "I'm IC but not on comms"],
+    ["comms", "Priya", "Sam isn't IC, just on comms"],
+    ["comms", "Sam", "Sam is IC but comms is Priya"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -209,6 +215,13 @@ describe("roleStated", () => {
     ["comms", "Priya Shah", "Comms: Priya Shah and Sam"],
     ["commander", "Sam", "IC is Sam and Priya Shah is on comms"],
     ["comms", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
+    // Corrections that contrast two roles.
+    ["comms", "Priya", "I'm not IC, just on comms"],
+    ["comms", "Priya", "I'm not IC but on comms"],
+    ["comms", "Priya", "I'm not IC, only comms"],
+    ["comms", "Sam", "Sam isn't IC, just on comms"],
+    ["commander", "Priya", "I'm IC but not on comms"],
+    ["comms", "Priya", "Sam is IC but comms is Priya"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

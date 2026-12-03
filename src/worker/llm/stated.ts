@@ -188,13 +188,24 @@ function namePart(token: Token, refs: Set<string>): boolean {
 /** Words that may come between a role and the person named for it: "IC is Sam", "comms will be Ana". */
 const BEFORE_NAME = new Set([...COPULAS, "now", "currently", "still", "also", "going", "to", "been", "being"]);
 
+/** Words that join one role to the next for the same person: "IC and comms", "not IC but comms". */
+const ROLE_JOINERS = new Set(["and", ",", "but"]);
+
+/** Words that may sit in a correction between two roles: "I'm not IC, just on comms". */
+const CORRECTION_WORDS = new Set(["just", "only", "instead", "rather"]);
+
 /**
- * Only "and", commas and linking words between two roles: "I'm IC and on comms", "on comms and
- * ops", "IC, comms and ops".
+ * Only joiners and linking words between two roles: "I'm IC and on comms", "on comms and ops",
+ * "IC, comms and ops", "I'm not IC, just on comms". A "not" before the first role doesn't carry
+ * over, because negation stops at the comma or "but".
  */
 function joinsRoles(between: Token[]): boolean {
-  const joiner = (token: Token) => token.word === "and" || token.word === ",";
-  return between.some(joiner) && between.every((token) => joiner(token) || LINKING_WORDS.has(token.word));
+  return (
+    between.some((token) => ROLE_JOINERS.has(token.word)) &&
+    between.every(
+      (token) => ROLE_JOINERS.has(token.word) || LINKING_WORDS.has(token.word) || CORRECTION_WORDS.has(token.word),
+    )
+  );
 }
 
 /** Positions in `sentence` of the tokens from `from` up to `to`. */
