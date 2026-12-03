@@ -36,7 +36,7 @@ export async function writeTitle(env: Env, description: string): Promise<string>
 export async function writeAnalysis(
   env: Env,
   incident: Incident,
-  times: { minutesToDetect: number; minutesToMitigate?: number; minutesTotal?: number },
+  times: { minutesToDetect?: number; minutesToMitigate?: number; minutesTotal?: number },
 ): Promise<string> {
   const { text } = await generateText({
     model: chatModel(env),

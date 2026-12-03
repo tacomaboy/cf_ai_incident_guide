@@ -1,11 +1,17 @@
 import type { ActionItem, Incident } from "../../shared/incident";
 
+/**
+ * Response times from the record's own times, never from the model. A figure is left undefined
+ * (shown as "not recorded") whenever the record can't support it, rather than clamped to 0.
+ */
 export type ResponseTimes = {
   onset: string;
+  /** False when nobody said when the problem started, so the onset is only when it was reported. */
+  onsetKnown: boolean;
   detected: string;
   mitigated?: string;
   resolved?: string;
-  minutesToDetect: number;
+  minutesToDetect?: number;
   minutesToMitigate?: number;
   minutesTotal?: number;
 };
@@ -50,27 +56,30 @@ export function responseTimes(incident: Incident): ResponseTimes {
   const detected = incident.detectedAt ?? incident.startedAt;
   const mitigated = incident.mitigatedAt ?? incident.resolvedAt;
   const resolved = incident.resolvedAt;
-
-  const onsetMs = Date.parse(onset);
-  const detectedMs = Date.parse(detected);
-  const mitigatedMs = mitigated ? Date.parse(mitigated) : undefined;
-  const resolvedMs = resolved ? Date.parse(resolved) : undefined;
-
-  const minutesToDetect = Math.max(0, Math.round((detectedMs - onsetMs) / 60000));
-  const minutesToMitigate =
-    mitigatedMs !== undefined ? Math.max(0, Math.round((mitigatedMs - onsetMs) / 60000)) : undefined;
-  const minutesTotal =
-    resolvedMs !== undefined ? Math.max(0, Math.round((resolvedMs - onsetMs) / 60000)) : undefined;
+  // The onset is only known if someone gave a start before the report: a start within a minute
+  // of the report is the report time itself, so it can't measure how long detection took.
+  const onsetKnown = Date.parse(detected) - Date.parse(onset) >= 60_000;
 
   return {
     onset,
+    onsetKnown,
     detected,
     mitigated,
     resolved,
-    minutesToDetect,
-    minutesToMitigate,
-    minutesTotal,
+    minutesToDetect: onsetKnown ? minutesBetween(onset, detected) : undefined,
+    minutesToMitigate: mitigated ? minutesBetween(onset, mitigated) : undefined,
+    minutesTotal: resolved ? minutesBetween(onset, resolved) : undefined,
   };
+}
+
+/** Whole minutes from `from` to `to`, or undefined when `to` comes first: the times contradict. */
+function minutesBetween(from: string, to: string): number | undefined {
+  const minutes = Math.round((Date.parse(to) - Date.parse(from)) / 60000);
+  return minutes >= 0 ? minutes : undefined;
+}
+
+function sinceOnset(minutes: number | undefined, why: string): string {
+  return minutes === undefined ? `not recorded (${why})` : formatMinutes(minutes);
 }
 
 export function assemblePostmortem(
@@ -114,22 +123,27 @@ export function assemblePostmortem(
   lines.push("");
   lines.push("| Moment | Time | Since onset |");
   lines.push("|---|---|---|");
-  lines.push(`| Onset | ${formatTime(times.onset, zone)} | |`);
-  lines.push(`| Detected | ${formatTime(times.detected, zone)} | ${formatMinutes(times.minutesToDetect)} |`);
+  const noStart = "the start time wasn't given";
+  const earlier = "recorded as before the onset";
+  lines.push(
+    `| Onset | ${formatTime(times.onset, zone)}${times.onsetKnown ? "" : " (when reported; the start time wasn't given)"} | |`,
+  );
+  lines.push(
+    `| Detected | ${formatTime(times.detected, zone)} | ${sinceOnset(times.minutesToDetect, noStart)} |`,
+  );
   if (times.mitigated) {
     lines.push(
-      `| Mitigated | ${formatTime(times.mitigated, zone)} | ${formatMinutes(times.minutesToMitigate ?? 0)} |`,
+      `| Mitigated | ${formatTime(times.mitigated, zone)} | ${sinceOnset(times.minutesToMitigate, earlier)} |`,
     );
   }
   if (times.resolved) {
-    lines.push(`| Resolved | ${formatTime(times.resolved, zone)} | ${formatMinutes(times.minutesTotal ?? 0)} |`);
+    lines.push(`| Resolved | ${formatTime(times.resolved, zone)} | ${sinceOnset(times.minutesTotal, earlier)} |`);
   }
   lines.push("");
-  const detectLine = `Time to detect: **${formatMinutes(times.minutesToDetect)}**`;
-  const mitigateLine =
-    times.minutesToMitigate !== undefined
-      ? ` · Time to mitigate: **${formatMinutes(times.minutesToMitigate)}**`
-      : "";
+  const detectLine = `Time to detect: **${times.minutesToDetect === undefined ? "not recorded" : formatMinutes(times.minutesToDetect)}**`;
+  const mitigateLine = times.mitigated
+    ? ` · Time to mitigate: **${times.minutesToMitigate === undefined ? "not recorded" : formatMinutes(times.minutesToMitigate)}**`
+    : "";
   lines.push(detectLine + mitigateLine);
 
   // 6. Analysis

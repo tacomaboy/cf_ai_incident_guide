@@ -161,6 +161,8 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 **Redeploys, as tested locally (2026-12-01).** Reloading the Worker's code while a postmortem was in its `analysis` step didn't lose the job: it finished about ten seconds later. Killing the dev server mid-step is different. The local engine (Miniflare) keeps the run marked `running` but doesn't resume it after a process restart; it only re-runs an instance when it is explicitly resumed or restarted. Cloudflare's Workflows resume interrupted runs from the last finished step, so the real check is a redeploy during a run on the deployed app (#7).
 
+**Redeploys, as tested in production (2026-12-03).** A script started `wrangler deploy` the moment the model began its `resolve_incident` call, so the deploy landed during the postmortem run. The run went from 01:57:55 to 01:58:01 UTC, and the new version went live at 01:57:58.9, during the `actions` step. `assemble` and `publish` ran after the deploy, each step ran once with no retries, and the agent (by then on the new version) received the completion callback. The record showed the postmortem done, with the draft saved. A redeploy mid-run doesn't lose the job.
+
 **Progress.** A shared base class (`TrackedWorkflow`) wraps each `step.do`. Before the step it reports `running`, and afterwards `done`, `skipped` or `failed` with a short detail, through the Agents SDK's `reportProgress` (an RPC to the agent). The agent writes that into the record's `opening` or `postmortem` job, and the SSE stream pushes it to every browser. Progress reports are best effort: a failed report never fails the step. A run's id is chosen by the agent and recorded before the run starts, so callbacks from a run the record no longer tracks are ignored.
 
 ## Listening to Slack
@@ -212,8 +214,8 @@ type Incident = {
   service?: string;               // drives the GitHub scan
   severity: "SEV1" | "SEV2" | "SEV3" | null;
   status: "investigating" | "identified" | "monitoring" | "resolved";
-  startedAt: string;              // ISO time; moved to the metric onset when that is earlier
-  detectedAt?: string;            // when a person or alert first noticed
+  startedAt: string;              // onset: when the problem started; the earliest detection time, later the metric onset
+  detectedAt?: string;            // when it was reported: the moment the incident was opened
   mitigatedAt?: string;           // first move to monitoring; later, the metric recovery
   resolvedAt?: string;
   roles: { commander?: string; comms?: string; ops?: string };
@@ -260,6 +262,14 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 - **No owners on suggested work.** In the postmortem, it gave suggested action items to people in the record who never agreed to them. Suggested items no longer get an owner; people assign work through the chat.
 - **Retrying transient failures.** About one call in fifteen failed locally inside the Agents SDK's model wrapper ("Cannot read properties of undefined (reading 'get')") before producing anything, so a middleware retries such failures twice (`src/worker/llm/model.ts`).
 - **Keeping what a failed turn did.** A turn that fails part-way still saves its finished tool calls to the conversation, so the next turn doesn't make them again.
+- **Start times are required and checked (#29).** In production, the model recorded "since 7:40 PM" as a detection without a time. The incident then started when it was reported, a rollback dated before that start was accepted, and postmortems said 0 min to detect and to mitigate. Now:
+  - A detection event without `at` is rejected with the reason; the model passes the stated start, or now if none was given. Four phrasings ("since 8:41 PM", "started around 8:28", "for the last 15 minutes", no time at all) each recorded the right start on the first try.
+  - A status change or a resolve dated before the recorded start is rejected, telling the model to record the real start first.
+  - Detection means reported: `detectedAt` is set when the incident opens, and a detection's time moves only the onset (`startedAt`).
+  - An event repeated within the same couple of minutes is recorded once.
+  - The model adds an action item only when someone names follow-up work.
+
+  The live rerun now reports 13 min to detect and 10 min to mitigate, matching what was said.
 
 **Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
 
@@ -270,7 +280,7 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 | Step | Kind | Output |
 |---|---|---|
 | `snapshot` | code | Record, activity feed (web, Slack and Jira), confirmed suspects and the Cloudflare metrics for the incident window, frozen at resolve time |
-| `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery (until #19, from the start, detection, first move to monitoring and resolve times), never by the model. |
+| `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery (until #19, from the start, detection, first move to monitoring and resolve times), never by the model. A figure the record can't support says "not recorded" instead of a number: time to detect needs a start given at least a minute before the report, and nothing is measured to a time recorded before the onset. |
 | `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers |
 | `actions` | LLM | Action items merged with those raised during the incident, deduplicated, with owners where named |
 | `assemble` | code | Markdown postmortem from a fixed template |
@@ -390,7 +400,7 @@ Both rate limiters use the Workers rate limiting binding, which counts per Cloud
 
 ## Open questions
 
-- Confirm on the deployed app that a redeploy during a Workflow run resumes it from the last finished step; the local engine can't show this (see "Redeploys, as tested locally"). The app is deployed (#7), but the check needs a postmortem run, so it waits for a day with Workers AI allowance left.
+- ~~Confirm on the deployed app that a redeploy during a Workflow run doesn't lose it.~~ Confirmed on 2026-12-03 (see "Redeploys, as tested in production").
 - ~~How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns?~~ Reliable enough to keep tools, with one call per step (see "What testing showed" above). Still to measure: how it does on batches of Slack messages (#15).
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
 - Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.

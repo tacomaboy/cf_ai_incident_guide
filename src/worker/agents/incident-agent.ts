@@ -271,7 +271,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
   // ---- Opening and Workflows ----
 
   private async open(workspace: string, timeZone: string, description: string): Promise<void> {
-    this.setState({ ...this.state, workspace, timeZone });
+    // Opening is when a person reported the problem: that is when it was detected. Its start
+    // (startedAt) begins at the same moment and moves earlier when a detection says "since 7:40".
+    const now = new Date().toISOString();
+    this.setState({ ...this.state, workspace, timeZone, startedAt: now, detectedAt: now });
     await this.startJob(OPEN_WORKFLOW, { incidentId: this.name, workspace, description });
     await this.schedule(this.demo() ? MINUTE : 5 * MINUTE, "commanderCheck");
   }
