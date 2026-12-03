@@ -239,13 +239,20 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
   const taken = previous ? subjectOf(sentence, previous, mentions, refs).endsAt : undefined;
   const before = positions(sentence, Math.max(previous?.end ?? 0, taken ?? 0), mention.start);
 
+  // "I'm handing IC over to Sam": a role handed to someone is theirs, not the one handing it.
+  const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
+  if (before.slice(breakAt + 1).some((i) => HANDOFF_VERBS.test(sentence[i]!.word))) {
+    const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
+    if (recipient.words.size > 0) return recipient;
+  }
+
   for (let n = before.length - 1; n >= 0; n -= 1) {
     const i = before[n]!;
     if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
     if (!couldBeAPerson(sentence, i, refs)) continue;
     if (onlyCapitalised(sentence, i, refs)) {
       // "Current IC is Sam", "New IC: Sam": a person named right after the role wins.
-      const named = subjectAfter(sentence, mention, mentions, refs, { strict: true });
+      const named = subjectAfter(sentence, mention, mentions, refs, { mode: "named" });
       if (named.words.size > 0) return named;
     }
     const at = (k: number) => sentence[before[k]!]!;
@@ -288,18 +295,26 @@ function namesItsOwn(sentence: Token[], mention: Span, mentions: Span[], refs: S
   return first !== undefined && (COPULAS.has(sentence[first]!.word) || couldBeAPerson(sentence, first, refs));
 }
 
+/** Verbs that hand a role to someone else: "I'm handing IC over to Sam", "I'll pass comms to Ana". */
+const HANDOFF_VERBS =
+  /^(?:hand(?:s|ing|ed)?|pass(?:es|ing|ed)?|giv(?:e|es|ing|en)|gave|transfer(?:s|ring|red)?|delegat(?:e|es|ing|ed)|assign(?:s|ing|ed)?)$/;
+
+/** Words that may come between a handed-off role and "to": "handing IC over to Sam". */
+const HANDOFF_PARTICLES = new Set(["over", "off", "on", "back", "across"]);
+
 /**
  * The first possible person after a role, past any roles joined to it ("IC and comms: Sam"), with
  * anyone joined to them by "and" ("Comms: Sam and Priya") who doesn't start a clause of their own
- * ("IC is Sam and Priya is on comms"). With `strict`, only "is", "will be" and the like may come
- * before the person.
+ * ("IC is Sam and Priya is on comms"). In `mode` "named", only "is", "will be" and the like may
+ * come before the person; in "handed", only "to" (after "over", "off" and the like), as in "IC
+ * over to Sam".
  */
 function subjectAfter(
   sentence: Token[],
   mention: Span,
   mentions: Span[],
   refs: Set<string>,
-  { strict = false } = {},
+  { mode = "any" }: { mode?: "any" | "named" | "handed" } = {},
 ): Subject {
   for (let from = mention.end; ; ) {
     const next = nextMention(mentions, from);
@@ -308,11 +323,18 @@ function subjectAfter(
       from = next.end;
       continue;
     }
+    let handedTo = false;
     for (let n = 0; n < after.length; n += 1) {
       const i = after[n]!;
-      if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
+      const word = sentence[i]!.word;
+      if (CLAUSE_BREAKS.has(word)) break;
+      if (mode === "handed" && !handedTo) {
+        if (word === "to") handedTo = true;
+        else if (!HANDOFF_PARTICLES.has(word)) break;
+        continue;
+      }
       if (!couldBeAPerson(sentence, i, refs)) {
-        if (strict && !BEFORE_NAME.has(sentence[i]!.word)) break;
+        if (mode === "handed" || (mode === "named" && !BEFORE_NAME.has(word))) break;
         continue;
       }
       const at = (k: number) => sentence[after[k]!]!;

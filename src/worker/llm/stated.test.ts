@@ -143,6 +143,12 @@ describe("roleStated", () => {
     // A role and its short form side by side are one mention.
     ["commander", "Priya", "Sam is incident commander (IC) and I'm on comms"],
     ["comms", "Sam", "Sam is incident commander (IC) and I'm on comms"],
+    // A handed-off role goes to whoever receives it, not the one handing it over.
+    ["commander", "Priya", "I'm handing IC over to Sam"],
+    ["commander", "Priya", "I've handed off IC to Sam"],
+    ["comms", "Priya", "I'll pass comms to Ana"],
+    ["commander", "Sam", "Sam handed IC to me"],
+    ["comms", "Priya", "I'm handing IC and comms to Sam"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -229,6 +235,15 @@ describe("roleStated", () => {
     ["comms", "Priya", "Sam is incident commander (IC) and I'm on comms"],
     ["commander", "Sam", "Incident commander (IC) is Sam"],
     ["commander", "Sam", "Sam is IC/incident commander"],
+    ["commander", "Sam", "I'm handing IC over to Sam"],
+    ["commander", "Sam", "I've handed off IC to Sam"],
+    ["comms", "Ana", "I'll pass comms to Ana"],
+    ["commander", "Priya", "Sam handed IC to me"],
+    ["commander", "Sam", "I'm handing IC and comms to Sam"],
+    ["comms", "Sam", "I'm handing IC and comms to Sam"],
+    ["comms", "Ana", "Sam is IC, I'm handing comms to Ana"],
+    ["commander", "Sam", "I'm handing over to Sam as IC"],
+    ["commander", "Priya", "I'm taking IC from Sam"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -357,6 +372,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("lists nothing once the writer's own role is recorded", () => {
     const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
     expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to replace the person a role was handed to", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm handing IC over to Sam", "", "Priya")).toEqual([]);
   });
 
   it("answers only the role the Guide asked about", () => {
