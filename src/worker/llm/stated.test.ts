@@ -245,6 +245,13 @@ describe("roleStated", () => {
     // Said to Sam, about the IC.
     ["commander", "Sam", "Sam, the IC is out"],
     ["commander", "Sam", "Sam, the IC will page you"],
+    // A role handed to someone isn't the hander's, even when the recipient can't be read.
+    ["commander", "Priya", "I'm assigning IC to Will Smith"],
+    ["commander", "Will Smith", "Taking over from Will Smith as IC"],
+    ["commander", "Priya", "I'm passing IC to whoever is free"],
+    ["commander", "Priya", "I'm passing IC to the next person on the rota"],
+    ["comms", "Priya", "I'm handing IC to Sam and comms to the next person"],
+    ["comms", "Priya", "I'm handing IC to Sam and comms to whoever is free"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -440,6 +447,10 @@ describe("roleStated", () => {
     ["commander", "Sam", "Sam Lee, the IC for today, is on the bridge"],
     ["commander", "Sam", "I report to Sam, the IC."],
     ["commander", "Sam", "Thanks Sam, the IC for this incident"],
+    ["commander", "Will Smith", "I'm assigning IC to Will Smith"],
+    ["commander", "Will Smith", "Will Smith is IC"],
+    ["commander", "Will Smith", "IC is Will Smith"],
+    ["comms", "Priya", "Now I'm on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -635,6 +646,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role offered on a condition", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I'll be IC if Sam is unavailable.", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer handed to someone", () => {
+    const record = { severity: null, roles: { commander: "Will Smith" } };
+    expect(statedButUnrecorded(record, "I'm assigning IC to Will Smith", "", "Priya")).toEqual([]);
   });
 
   it("doesn't ask to record a role the writer is only talking to", () => {

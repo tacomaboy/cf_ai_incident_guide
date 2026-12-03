@@ -163,8 +163,22 @@ function tokens(text: string): Token[] {
 function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): boolean {
   const { word, raw } = sentence[index]!;
   if (refs.has(word) || FIRST_PERSON.has(word)) return true;
-  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || LINKING_WORDS.has(word)) return false;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word)) return false;
+  if (LINKING_WORDS.has(word)) return startsAName(sentence, index);
   return /^\p{Lu}/u.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
+}
+
+/**
+ * Whether a capitalised small word starts a name, as "Will" does in "IC to Will Smith": the next
+ * word is capitalised too and isn't a small word, "I" or a role ("The IC").
+ */
+function startsAName(sentence: Token[], index: number): boolean {
+  const next = sentence[index + 1];
+  if (!/^\p{Lu}/u.test(sentence[index]!.raw) || next === undefined || !/^\p{Lu}/u.test(next.raw)) return false;
+  return (
+    ![CLAUSE_BREAKS, AND_WORDS, LINKING_WORDS, FIRST_PERSON].some((set) => set.has(next.word)) &&
+    !ROLES.some((role) => ROLE_WORDS[role].test(next.raw))
+  );
 }
 
 /**
@@ -191,10 +205,14 @@ function opensClause(sentence: Token[], index: number): boolean {
 /** Words that may follow a person without starting a clause: "Sam and Priya for now", "Ana too". */
 const AFTER_NAME = new Set("too also both together today tonight now right here until till then again".split(" "));
 
-/** Whether a word can be part of a name: capitalised, or a word of the person's own name ("shah"). */
-function namePart(token: Token, refs: Set<string>): boolean {
-  const { word, raw } = token;
-  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || LINKING_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
+/**
+ * Whether the word at `index` can be part of a name: capitalised, a word of the person's own name
+ * ("shah"), or a small word that starts one ("Will" in "Will Smith").
+ */
+function namePart(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
+  if (LINKING_WORDS.has(word)) return startsAName(sentence, index);
   return refs.has(word) || /^\p{Lu}/u.test(raw);
 }
 
@@ -261,16 +279,19 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
   // handed the first one over, unless it is handed on too ("and comms to Ana").
   if (prior?.actor && joinsRoles(before.map((i) => sentence[i]!)) && !namesItsOwn(sentence, mention, mentions, refs)) {
     const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
-    return recipient.words.size > 0 ? { ...recipient, actor: prior.actor } : prior.actor;
+    if (recipient.words.size > 0) return { ...recipient, actor: prior.actor };
+    return handedTo(sentence, mention) ? { words: new Set() } : prior.actor;
   }
 
   // "I'm handing IC over to Sam": a role handed to someone is theirs, not the one handing it.
+  // Handed "to" someone who can't be read ("to the next person"), it is nobody's yet.
   const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
   if (before.slice(breakAt + 1).some((i) => HANDOFF_VERBS.test(sentence[i]!.word))) {
     const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
     if (recipient.words.size > 0) {
       return { ...recipient, actor: subjectBefore(sentence, before, mention, mentions, refs) };
     }
+    if (handedTo(sentence, mention)) return { words: new Set() };
   }
   return (
     introducedBy(sentence, before, mention, mentions, refs) ??
@@ -313,7 +334,7 @@ function introducedBy(
   const person = new Set<string>();
   for (let k = breakAt - 1; afterPerson && k >= 0; k -= 1) {
     const token = sentence[before[k]!]!;
-    if (k < breakAt - 1 && !namePart(token, refs)) break;
+    if (k < breakAt - 1 && !namePart(sentence, before[k]!, refs)) break;
     person.add(token.word);
   }
   // Up to the comma that closes the phrase, nobody else: "IC for this incident,".
@@ -356,7 +377,7 @@ function subjectBefore(
     const at = (k: number) => sentence[before[k]!]!;
     // Where the name ending at `k` starts: "Priya" in "Priya Shah".
     const nameStart = (k: number) => {
-      if (namePart(at(k), refs)) while (k >= 1 && namePart(at(k - 1), refs)) k -= 1;
+      if (namePart(sentence, before[k]!, refs)) while (k >= 1 && namePart(sentence, before[k - 1]!, refs)) k -= 1;
       return k;
     };
     // "Sam has taken over from me as IC", "Sam is replacing me as IC": the person the role passes
@@ -501,6 +522,13 @@ const HANDOFF_VERBS =
 /** Words that may come between a handed-off role and "to": "handing IC over to Sam". */
 const HANDOFF_PARTICLES = new Set(["over", "off", "on", "back", "across"]);
 
+/** Whether "to" follows a role, past "over" and the like: "IC over to", "comms to". */
+function handedTo(sentence: Token[], mention: Span): boolean {
+  let i = sentence.findIndex((token) => token.start >= mention.end);
+  while (i >= 0 && HANDOFF_PARTICLES.has(sentence[i]?.word ?? "")) i += 1;
+  return i >= 0 && sentence[i]?.word === "to";
+}
+
 /**
  * The first possible person after a role, past any roles joined to it ("IC and comms: Sam"), with
  * anyone joined to them by "and" ("Comms: Sam and Priya") who doesn't start a clause of their own
@@ -559,7 +587,9 @@ function subjectAfter(
       const at = (k: number) => sentence[after[k]!]!;
       // Where the name starting at `k` ends: "Shah" in "Priya Shah".
       const nameEnd = (k: number) => {
-        if (namePart(at(k), refs)) while (k + 1 < after.length && namePart(at(k + 1), refs)) k += 1;
+        if (namePart(sentence, after[k]!, refs)) {
+          while (k + 1 < after.length && namePart(sentence, after[k + 1]!, refs)) k += 1;
+        }
         return k;
       };
       // Whether the person whose name ends at `k` starts a clause of their own ("and I handle
