@@ -599,12 +599,33 @@ function possessive(sentence: Token[], mention: Span, refs: Set<string>): boolea
   );
 }
 
+/** Commander phrases that can lead another role instead: "in charge of comms", "taking point on ops". */
+const LEADS = /^(?:in charge|(?:taking|take|took) (?:point|command|the lead))$/i;
+
+/** What may sit between such a phrase and the role it leads: " of ", " on the ", " for our ". */
+const LEADS_INTO = /^\s+(?:of|on|for|over)\s+(?:(?:the|our|all)\s+)?$/i;
+
 /**
  * Where each role is mentioned in a sentence, in order. A role and another name for it side by
  * side, with only brackets, slashes or spaces between ("incident commander (IC)", "IC/incident
- * commander"), are one mention, so the second can't take a person from the next clause.
+ * commander"), are one mention, so the second can't take a person from the next clause. A
+ * commander phrase that leads another role ("I'm in charge of comms", "I'm taking the lead on
+ * comms") isn't a mention of its own: it is about that role.
  */
 function roleMentions(text: string): (Span & { role: Role })[] {
+  return mergedMentions(text).filter(
+    (mention, i, all) =>
+      !(
+        mention.role === "commander" &&
+        all[i + 1] !== undefined &&
+        LEADS.test(text.slice(mention.start, mention.end)) &&
+        LEADS_INTO.test(text.slice(mention.end, all[i + 1]!.start))
+      ),
+  );
+}
+
+/** Each role mention, with a role and another name for it side by side merged into one. */
+function mergedMentions(text: string): (Span & { role: Role })[] {
   const found = ROLES.flatMap((role) =>
     [...text.matchAll(new RegExp(ROLE_WORDS[role].source, "gi"))].map((match) => ({
       role,
@@ -654,7 +675,7 @@ function askedAbout(role: Role, reply: string): boolean {
       .split(/[,;]|\b(?:and|but)\b/i)
       .some(
         (clause) =>
-          ROLE_WORDS[role].test(clause) &&
+          roleMentions(clause).some((mention) => mention.role === role) &&
           (/\bwho\b|\?/i.test(clause) || (sentence.asks && YES_NO_OPENER.test(clause))),
       ),
   );

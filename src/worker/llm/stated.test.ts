@@ -223,6 +223,10 @@ describe("roleStated", () => {
     ["commander", "Priya", "The IC's backup is me"],
     ["commander", "Priya", "I'm on the incident commander's call"],
     ["commander", "Priya", "IC's Sam"],
+    // "In charge of comms" is about comms, not command.
+    ["commander", "Priya", "I'm in charge of comms"],
+    ["commander", "Priya", "I'm taking the lead on comms"],
+    ["commander", "Sam", "Sam is taking point on ops"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -394,6 +398,13 @@ describe("roleStated", () => {
     ["commander", "Priya", "IC's me"],
     ["commander", "Sam", "The IC's still Sam"],
     ["commander", "Sam", "IC's now Sam Lee"],
+    ["comms", "Priya", "I'm in charge of comms"],
+    ["comms", "Priya", "I'm taking the lead on comms"],
+    ["ops", "Sam", "Sam is taking point on ops"],
+    ["comms", "Priya", "I'm in charge of the comms"],
+    ["ops", "Priya", "I'm in charge of comms and ops"],
+    ["commander", "Priya", "I'm in charge, Sam is on comms"],
+    ["comms", "Sam", "I'm in charge, Sam is on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -574,6 +585,16 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role the writer only names someone else's thing by", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I'm the IC's assistant", "", "Priya")).toEqual([]);
+  });
+
+  it("records the role a leadership phrase is about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm in charge of comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("answers the role a leadership question is about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "me", "Who is in charge of comms?", "Priya")).toEqual(["Priya on comms"]);
   });
 
   it("doesn't ask to record a role the writer is only talking to", () => {
