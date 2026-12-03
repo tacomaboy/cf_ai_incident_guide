@@ -185,6 +185,14 @@ describe("roleStated", () => {
     ["commander", "Priya", "I used to be IC"],
     ["comms", "Sam", "Sam was on comms earlier"],
     ["commander", "Priya", "IC was me yesterday"],
+    // Asking for someone to take a role isn't taking it.
+    ["commander", "Priya", "I'm looking for an IC"],
+    ["commander", "Sam", "Sam needs an IC"],
+    ["comms", "Priya", "I'm waiting for someone on comms"],
+    ["comms", "Priya", "I'm IC and looking for someone on comms"],
+    // An opening "As IC," belongs to the clause's own person.
+    ["commander", "Sam", "As IC, I'm coordinating the response"],
+    ["commander", "Priya", "As IC, Sam is coordinating"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -318,6 +326,11 @@ describe("roleStated", () => {
     ["commander", "Sam", "Sam was made IC"],
     ["commander", "Sam", "Sam was named IC an hour ago"],
     ["commander", "Sam", "IC was given to Sam"],
+    ["commander", "Priya", "I'm IC and looking for someone on comms"],
+    ["commander", "Priya", "As IC, I'm coordinating the response"],
+    ["commander", "Sam", "As IC, Sam is coordinating"],
+    ["commander", "Sam", "Sam, as IC, is coordinating"],
+    ["commander", "Priya", "As the IC for this incident, I'm coordinating"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -488,6 +501,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role the writer only held before", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I was IC yesterday. Sam is IC now.", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer is looking for someone to fill", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm looking for an IC", "", "Priya")).toEqual([]);
   });
 
   it("answers only the role the Guide asked about", () => {

@@ -261,7 +261,43 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
       return { ...recipient, actor: subjectBefore(sentence, before, mention, mentions, refs) };
     }
   }
-  return subjectBefore(sentence, before, mention, mentions, refs) ?? subjectAfter(sentence, mention, mentions, refs);
+  return (
+    introducedBy(sentence, before, mention, mentions, refs) ??
+    subjectBefore(sentence, before, mention, mentions, refs) ??
+    subjectAfter(sentence, mention, mentions, refs)
+  );
+}
+
+/** Words that may describe a role in an opening "as" phrase: "As the acting IC, ...". */
+const ROLE_DESCRIPTORS = new Set("acting interim new current temporary".split(" "));
+
+/**
+ * A role in an opening "as" phrase belongs to the person of the clause around it: "As IC, I'm
+ * coordinating", "As the IC for this incident, Sam will", "Sam, as IC, is coordinating".
+ */
+function introducedBy(
+  sentence: Token[],
+  before: number[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+): Subject | undefined {
+  const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
+  const lead = before.slice(breakAt + 1).map((i) => sentence[i]!.word);
+  if (!lead.includes("as") || !lead.every((word) => LINKING_WORDS.has(word) || ROLE_DESCRIPTORS.has(word))) {
+    return undefined;
+  }
+  // "Sam, as IC, ...": the person just before the phrase.
+  const named = before[breakAt - 1];
+  if (breakAt >= 1 && sentence[before[breakAt]!]!.word === "," && couldBeAPerson(sentence, named!, refs)) {
+    return { words: new Set([sentence[named!]!.word]) };
+  }
+  // "As IC, I'm coordinating": the person who opens the clause after the phrase's comma.
+  const rest = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity);
+  const comma = rest.find((i) => sentence[i]!.word === ",");
+  if (comma === undefined || rest.some((i) => i < comma && couldBeAPerson(sentence, i, refs))) return undefined;
+  const opener = subjectAfter(sentence, sentence[comma]!, mentions, refs, { mode: "named" });
+  return opener.words.size > 0 ? opener : undefined;
 }
 
 /** The person a role is about found before it, among the tokens at `before`, if any. */
@@ -316,11 +352,21 @@ function subjectBefore(
       for (let k = start; k <= last; k += 1) subject.add(at(k).word);
       first = start;
     }
-    // "I was IC yesterday", "I used to be IC": a role held before isn't theirs now.
-    return { words: subject, denied: heldBefore(before.slice(n + 1).map((k) => sentence[k]!.word)) };
+    // "I was IC yesterday", "I used to be IC": a role held before isn't theirs now. "I'm looking
+    // for an IC": a role someone asks for isn't theirs either.
+    const between = before.slice(n + 1).map((k) => sentence[k]!.word);
+    return { words: subject, denied: heldBefore(between) || between.some((word) => ASKING_WORDS.has(word)) };
   }
   return undefined;
 }
+
+/** Words between a person and a role that ask for someone to fill it: "I'm looking for an IC". */
+const ASKING_WORDS = new Set(
+  (
+    "look looking looks need needs needed want wants wanted seek seeking seeks search searching find finding " +
+    "wait waiting waits require requires required request requesting hire hiring without lacking missing"
+  ).split(" "),
+);
 
 /** After "was" or "were", words that make it a current assignment: "Sam was made IC". */
 const MADE_WORDS = new Set("made named appointed assigned given put picked chosen handed passed moved asked".split(" "));
