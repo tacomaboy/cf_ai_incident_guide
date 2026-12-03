@@ -482,3 +482,9 @@ FIX  /webhooks/jira isn't connected on https://cf-ai-incident-guide.jmdiaz.worke
 PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents>
 </pasted_content id="ffa8">
 ```
+
+### 2026-12-03 22:04 UTC · session `f5da5245`
+
+```text
+I don't think adding these secrets to a file is safe
+```

@@ -70,7 +70,7 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 | `npm test` | All the tests (Vitest): unit tests in Node, then the Worker, agents and Workflows inside the Workers runtime (see [Testing](#testing)) |
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
-| `npm run check:channels` | Checks the Slack and Jira settings in `.dev.vars`: the tokens, scopes, the `INC` project's statuses and priorities; with `-- --url <app>`, that the deployment's webhook routes are live ([docs/demo-setup.md](docs/demo-setup.md)) |
+| `npm run check:channels` | Checks the Slack and Jira settings in `.dev.vars`, or with `-- --ask` the ones you paste in (secrets hidden, nothing saved): the tokens, scopes, the `INC` project's statuses and priorities; with `-- --url <app>`, that the deployment's webhook routes are live ([docs/demo-setup.md](docs/demo-setup.md)) |
 
 ### Testing
 

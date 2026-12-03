@@ -5,9 +5,25 @@
 //
 // Run:  npm run check:channels
 //       npm run check:channels -- --url https://<app>   (also checks the deployed webhooks)
+//       npm run check:channels -- --ask                 (asks for each value instead, secrets hidden)
 // The setup steps are in docs/demo-setup.md. Exits with 1 if anything needs fixing.
 
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { Writable } from "node:stream";
+
+// What --ask asks for, in order, and whether the value is a secret (not shown as it's typed).
+const ASKED_SETTINGS = [
+  ["CHANNELS_WORKSPACE", true],
+  ["SLACK_SIGNING_SECRET", true],
+  ["SLACK_BOT_TOKEN", true],
+  ["JIRA_BASE_URL", false],
+  ["JIRA_PROJECT_KEY", false],
+  ["JIRA_EMAIL", false],
+  ["JIRA_API_TOKEN", true],
+  ["JIRA_WEBHOOK_SECRET", true],
+  ["JIRA_ACCOUNT_ID", false],
+];
 
 const SLACK_SCOPES_REQUIRED = [
   "app_mentions:read",
@@ -46,8 +62,9 @@ function listWithAnd(items) {
 }
 
 function parseArgs(argv) {
-  const options = { varsPath: ".dev.vars", varsNamed: false, url: "" };
+  const options = { varsPath: ".dev.vars", varsNamed: false, ask: false, url: "" };
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--ask") options.ask = true;
     if (argv[i] === "--vars" && i + 1 < argv.length) {
       options.varsPath = argv[++i];
       options.varsNamed = true;
@@ -103,9 +120,9 @@ function loadVarsFile(path, named) {
   return vars;
 }
 
-// process.env wins; the vars file only fills settings that are missing or empty.
+// process.env wins; the vars file (if any) only fills settings that are missing or empty.
 function buildEnv(varsPath, varsNamed) {
-  const env = { ...loadVarsFile(varsPath, varsNamed) };
+  const env = varsPath ? { ...loadVarsFile(varsPath, varsNamed) } : {};
   for (const [name, value] of Object.entries(process.env)) {
     if (value && value.trim() !== "") env[name] = value.trim();
   }
@@ -317,9 +334,52 @@ async function checkWebhooks(url) {
   }
 }
 
+// Asks in the terminal for each setting that isn't set yet, so the deployed values can be checked
+// without writing them to a file. A secret's characters aren't echoed, only its length afterwards;
+// values stay in this process's memory. Enter skips a setting.
+async function askForSettings(env) {
+  if (!process.stdin.isTTY) {
+    out("FIX", "--ask needs a terminal to type into");
+    return;
+  }
+  console.log("Paste each value, then press Enter (Enter alone skips it). Secrets don't show as you paste them.");
+  let muted = false;
+  const output = new Writable({
+    write(chunk, encoding, done) {
+      if (!muted) process.stdout.write(chunk, encoding);
+      done();
+    },
+  });
+  const rl = createInterface({ input: process.stdin, output, terminal: true });
+  rl.on("SIGINT", () => {
+    rl.close();
+    process.stdout.write("\n");
+    process.exit(130);
+  });
+  const question = (prompt) => new Promise((resolve) => rl.question(prompt, resolve));
+  for (const [name, secret] of ASKED_SETTINGS) {
+    if (env[name]) continue;
+    let value;
+    if (secret) {
+      process.stdout.write(`${name} (hidden): `);
+      muted = true;
+      value = (await question("")).trim();
+      muted = false;
+      process.stdout.write(value ? `(${value.length} characters)\n` : "(skipped)\n");
+    } else {
+      value = (await question(`${name}: `)).trim();
+    }
+    if (value) env[name] = value;
+  }
+  rl.close();
+}
+
 async function main() {
-  const { varsPath, varsNamed, url } = parseArgs(process.argv.slice(2));
-  const env = buildEnv(varsPath, varsNamed);
+  const { varsPath, varsNamed, ask, url } = parseArgs(process.argv.slice(2));
+  // With --ask, the values typed in are the ones checked, so .dev.vars (local development's values)
+  // is read only when it is named with --vars.
+  const env = buildEnv(ask && !varsNamed ? "" : varsPath, varsNamed);
+  if (ask) await askForSettings(env);
   await checkSlack(env);
   await checkJira(env);
   checkWorkspace(env);

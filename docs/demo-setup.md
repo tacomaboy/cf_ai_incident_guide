@@ -66,7 +66,7 @@ If #15 needs another scope, add it to the manifest and to the app (**OAuth & Per
    - **Events:** issue **updated**, and comment **created**
 
    Jira signs each delivery with the secret (`X-Hub-Signature: sha256=…`), and retries a failed one up to five times with the same delivery id, which the Guide uses to drop repeats.
-6. **Account id.** With the values above in `.dev.vars`, run `npm run check:channels`. It signs in as the integration user and prints its account id: that is `JIRA_ACCOUNT_ID`.
+6. **Account id.** Run `npm run check:channels -- --ask` and paste the values above when it asks (section 5). It signs in as the integration user and prints its account id: that is `JIRA_ACCOUNT_ID`.
 7. **Give the deployed app its secrets:**
 
    ```sh
@@ -85,17 +85,21 @@ Slack and Jira can't reach `localhost`, so local development uses a [Cloudflare 
 1. Install `cloudflared` once (on Windows: `winget install --id Cloudflare.cloudflared`).
 2. Run `npm run dev`, then in a second terminal `cloudflared tunnel --url http://localhost:5173`. It prints an address like `https://<random-words>.trycloudflare.com`. (`vite.config.ts` allows `*.trycloudflare.com` hosts for this.)
 3. Point a **second** Slack app and a **second** Jira webhook at that address (`/webhooks/slack`, `/webhooks/jira`), so the deployed app's keep working. Make the Slack app from the same manifest with another name, such as "Incident Guide (dev)", and the tunnel's address as its `request_url`.
-4. Put the local values in `.dev.vars` (copy `.dev.vars.example`): the dev app's token and signing secret, the dev webhook's secret, and your `localhost` workspace id.
+4. Put the local values in `.dev.vars` (copy `.dev.vars.example`): the dev app's token and signing secret, the dev webhook's secret, and your `localhost` workspace id. `npm run dev` reads the local Worker's secrets from this file, so keep the deployed app's values out of it: the dev Slack app and the dev webhook have secrets of their own. Local development doesn't need any of this unless you're trying the real Slack and Jira: without these settings, incidents use the simulated ones.
 
 A quick tunnel gets a new address every time it starts, so update the dev app's Request URL and the dev webhook when you restart it.
 
 ## 5. Checking it
 
 ```sh
+npm run check:channels -- --ask --url https://cf-ai-incident-guide.jmdiaz.workers.dev
 npm run check:channels
-npm run check:channels -- --url https://cf-ai-incident-guide.jmdiaz.workers.dev
 ```
 
-The script reads `.dev.vars` (or `--vars <file>`), signs in to Slack and Jira with those values, and prints `ok` or `FIX` for each part: the bot token and its scopes, the Jira sign-in, the `INC` project's statuses, the priorities, the integration user's account id and the workspace id. With `--url` it also checks that the deployment's webhook routes are live: each must refuse an unsigned request (401), where a route without its secrets answers 404. To check the deployed values, put them in a file of their own such as `.dev.vars.production` (ignored by git like `.dev.vars`) in the project folder, and pass `--vars .dev.vars.production`. The script's first line names the file and the settings it read from it (names only, never values), and it reports a `FIX` if the file isn't there or has no settings. It reads files saved as UTF-8 or UTF-16, which Windows PowerShell's `Out-File` and `>` write by default.
+The script signs in to Slack and Jira with the settings it is given, and prints `ok` or `FIX` for each part: the bot token and its scopes, the Jira sign-in, the `INC` project's statuses, the priorities, the integration user's account id and the workspace id. With `--url` it also checks that the deployment's webhook routes are live: each must refuse an unsigned request (401), where a route without its secrets answers 404.
+
+**Checking the deployed values (`--ask`).** Wrangler can't show a secret once it is put, so the script asks for each value in the terminal instead: paste it from where you copied it for `wrangler secret put`, and press Enter (Enter alone skips one). Secrets don't show as you paste them, only their length afterwards, and they are kept in memory only: nothing is written to disk. Don't keep the deployed values in a file; with `--ask`, the script doesn't read `.dev.vars` unless you name a file with `--vars`.
+
+**Checking local development's values.** Without `--ask`, the script reads `.dev.vars` (or `--vars <file>`), and its first line names the file and the settings it found (names only, never values).
 
 To watch webhooks arrive, run `npx wrangler tail` against the deployment (or watch `npm run dev`'s output): the Worker logs one line per webhook, for example `webhook slack: HTTP 200, 1 event, 0 routed to an incident`. Events reach an incident once #15 and #16 save its Slack channel and Jira ticket as routes; until then, "0 routed" is expected.
