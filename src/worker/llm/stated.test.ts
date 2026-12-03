@@ -120,6 +120,11 @@ describe("roleStated", () => {
     ["comms", "Sam", "IC is Sam and comms is Priya"],
     ["commander", "Priya", "IC is Sam and comms is Priya"],
     ["ops", "Sam", "IC and comms: Sam, ops is Priya"],
+    // A joined role that names its own person right after it doesn't take the one before.
+    ["comms", "Sam", "Sam is IC and comms is Priya"],
+    ["commander", "Priya", "Sam is IC and comms is Priya"],
+    ["comms", "Sam", "Sam is IC, comms is Priya"],
+    ["comms", "Priya", "I'm IC and comms is still open"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -164,6 +169,19 @@ describe("roleStated", () => {
     ["ops", "Priya", "IC and comms: Sam, ops is Priya"],
     ["commander", "Priya", "IC and comms is me"],
     ["comms", "Priya", "IC and comms is me"],
+    ["commander", "Sam", "Sam is IC and comms is Priya"],
+    ["comms", "Priya", "Sam is IC and comms is Priya"],
+    ["comms", "Priya", "Sam is IC, comms is Priya"],
+    ["commander", "Priya", "I'm IC and comms is mine"],
+    ["comms", "Priya", "I'm IC and comms is mine"],
+    // A list of roles separated by commas keeps one person.
+    ["commander", "Priya", "I'm IC, comms and ops"],
+    ["comms", "Priya", "I'm IC, comms and ops"],
+    ["ops", "Priya", "I'm IC, comms and ops"],
+    ["comms", "Sam", "Sam is on comms, ops and IC"],
+    ["commander", "Sam", "Sam is on comms, ops and IC"],
+    ["commander", "Sam", "IC, comms and ops: Sam"],
+    ["ops", "Sam", "IC, comms and ops: Sam"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

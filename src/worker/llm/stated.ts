@@ -86,7 +86,7 @@ const AGREEMENT_WORDS =
   /\b(?:yes|yep|yeah|yup|sure|ok(?:ay)?|agreed?|please|thanks|go ahead|do it|set (?:it|that)|sounds (?:right|good)|that'?s (?:right|correct)|right|correct|confirmed?)\b/gi;
 
 /** Words that point at the writer, for an answer such as "me" or "I'll take it". */
-const FIRST_PERSON = new Set(["me", "myself", "i", "i'm", "i'll", "i've"]);
+const FIRST_PERSON = new Set(["me", "myself", "mine", "i", "i'm", "i'll", "i've"]);
 
 /**
  * The only other words a short answer may hold besides the name ("Priya is", "Sam's on it",
@@ -161,12 +161,13 @@ function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): bo
   return /^\p{Lu}/u.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
 }
 
-/** Only "and" and linking words between two roles: "I'm IC and on comms", "on comms and ops". */
+/**
+ * Only "and", commas and linking words between two roles: "I'm IC and on comms", "on comms and
+ * ops", "IC, comms and ops".
+ */
 function joinsRoles(between: Token[]): boolean {
-  return (
-    between.some((token) => token.word === "and") &&
-    between.every((token) => token.word === "and" || LINKING_WORDS.has(token.word))
-  );
+  const joiner = (token: Token) => token.word === "and" || token.word === ",";
+  return between.some(joiner) && between.every((token) => joiner(token) || LINKING_WORDS.has(token.word));
 }
 
 /** Positions in `sentence` of the tokens from `from` up to `to`. */
@@ -186,12 +187,15 @@ type Subject = { words: Set<string>; endsAt?: number };
  * in "Sam is IC and I'm on comms" the IC is Sam and comms is the writer, and it skips a person
  * the previous role already took from after it, so in "IC is Sam and comms is Priya" comms is
  * Priya. A role joined to the one before it with no new person ("I'm IC and on comms", "Sam is
- * on comms and ops") has that role's subject.
+ * on comms and ops", "I'm IC, comms and ops") has that role's subject, unless it names its own
+ * right after it: in "Sam is IC and comms is Priya", comms is Priya.
  */
 function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
   const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
   if (previous && joinsRoles(positions(sentence, previous.end, mention.start).map((i) => sentence[i]!))) {
-    return subjectOf(sentence, previous, mentions, refs);
+    return namesItsOwn(sentence, mention, mentions, refs)
+      ? subjectAfter(sentence, mention, mentions, refs)
+      : subjectOf(sentence, previous, mentions, refs);
   }
   const taken = previous ? subjectOf(sentence, previous, mentions, refs).endsAt : undefined;
   const before = positions(sentence, Math.max(previous?.end ?? 0, taken ?? 0), mention.start);
@@ -212,17 +216,38 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
     }
     return { words: subject };
   }
+  return subjectAfter(sentence, mention, mentions, refs);
+}
 
-  // Nobody before it: look after it, past any roles joined to it ("IC and comms: Sam").
+/** The first role mention that starts at or after `from`. */
+function nextMention(mentions: Span[], from: number): Span | undefined {
+  return mentions.filter((other) => other.start >= from).sort((a, b) => a.start - b.start)[0];
+}
+
+/**
+ * Whether a role is followed straight away by its own person or by "is", "will" and the like:
+ * "comms is Priya", "comms: Sam", "comms is still open". Then the role says who holds it, or that
+ * nobody does, and doesn't share the subject of a role before it.
+ */
+function namesItsOwn(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): boolean {
+  const first = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity)[0];
+  return first !== undefined && (COPULAS.has(sentence[first]!.word) || couldBeAPerson(sentence, first, refs));
+}
+
+/** The first possible person after a role, past any roles joined to it ("IC and comms: Sam"). */
+function subjectAfter(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
   for (let from = mention.end; ; ) {
-    const next = mentions.filter((other) => other.start >= from).sort((a, b) => a.start - b.start)[0];
+    const next = nextMention(mentions, from);
     const after = positions(sentence, from, next?.start ?? Infinity);
+    if (next && joinsRoles(after.map((i) => sentence[i]!))) {
+      from = next.end;
+      continue;
+    }
     for (const i of after) {
-      if (CLAUSE_BREAKS.has(sentence[i]!.word)) return { words: new Set() };
+      if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
       if (couldBeAPerson(sentence, i, refs)) return { words: new Set([sentence[i]!.word]), endsAt: sentence[i]!.end };
     }
-    if (!next || !joinsRoles(after.map((i) => sentence[i]!))) return { words: new Set() };
-    from = next.end;
+    return { words: new Set() };
   }
 }
 
