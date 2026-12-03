@@ -31,7 +31,7 @@ import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
-import { rolesStated, severitiesStated } from "../llm/stated";
+import { roleStated, severitiesStated } from "../llm/stated";
 import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
 /** One chat request: the new message and a few settings. */
@@ -214,7 +214,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         ...(name ? { author: name } : {}),
         mayResolve: userAskedToResolve(typed, lastReplyText),
         severitiesStated: severitiesStated(typed, lastReplyText),
-        rolesStated: rolesStated(typed, lastReplyText),
+        mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => ({

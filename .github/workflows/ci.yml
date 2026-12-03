@@ -1,6 +1,6 @@
 name: CI
 
-# Every pull request and every push to main is type-checked and built.
+# Every pull request and every push to main is type-checked, unit-tested and built.
 # A push to main is then deployed to Cloudflare, once the repository has the two secrets below.
 
 on:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   check:
-    name: Typecheck and build
+    name: Typecheck, test and build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -23,6 +23,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   deploy:

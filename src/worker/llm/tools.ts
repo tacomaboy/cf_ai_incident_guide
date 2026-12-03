@@ -38,8 +38,8 @@ export type ToolContext = {
   mayResolve: boolean;
   /** Severities the person's latest message gave (see severitiesStated); empty means none. */
   severitiesStated: Severity[];
-  /** Roles the person's latest message mentioned (see rolesStated). */
-  rolesStated: Role[];
+  /** Whether the person's latest message gives this role to this person (see roleStated). */
+  mayAssignRole: (role: Role, person: string) => boolean;
 };
 
 type ToolResult = { ok: true; message: string } | { ok: false; error: string };
@@ -206,11 +206,11 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ role, person }): Promise<ToolResult> => {
         const clean = cleanText(person, MAX_NAME, "person");
         if (!clean.ok) return clean;
-        // Only a role somebody mentioned, never one assumed from who sent the message (#31).
-        if (!context.rolesStated.includes(role)) {
+        // Only a role somebody gave, never one assumed from who sent the message (#31).
+        if (!context.mayAssignRole(role, clean.value)) {
           return {
             ok: false,
-            error: `Nobody said who holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
+            error: `Nobody said ${clean.value} holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
           };
         }
         await update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));

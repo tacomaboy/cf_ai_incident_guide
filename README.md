@@ -67,6 +67,7 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 | `npm run dev` | Vite dev server with the Worker running in `workerd` |
 | `npm run build` | Builds the React app and the Worker into `dist/` |
 | `npm run typecheck` | Type-checks the app, the Worker and the Vite config |
+| `npm test` | Unit tests (Vitest) for the pure Worker logic, such as the record-tool guards |
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
 
@@ -74,7 +75,7 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 
 `npm run deploy` builds the app and deploys it to your account's `workers.dev` subdomain with the Wrangler login above. The first deploy creates both agents' Durable Objects, both Workflows and the rate limiters from `wrangler.jsonc`; no secrets are needed until Slack, Jira or GitHub are connected.
 
-CI (`.github/workflows/ci.yml`) type-checks and builds every pull request and every push to `main`, then deploys each push to `main`. Deploying from CI needs two repository secrets (Settings → Secrets and variables → Actions); until they exist, the deploy job skips with a warning:
+CI (`.github/workflows/ci.yml`) type-checks, unit-tests and builds every pull request and every push to `main`, then deploys each push to `main`. Deploying from CI needs two repository secrets (Settings → Secrets and variables → Actions); until they exist, the deploy job skips with a warning:
 
 | Secret | Value |
 |---|---|
@@ -112,7 +113,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/worker/activity.ts` | An incident's activity feed in SQLite: chat messages, the Guide's replies and notices |
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
 | `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI and for opening incidents |
-| `.github/workflows/ci.yml` | CI: typecheck and build on every PR, deploy on every push to `main` |
+| `.github/workflows/ci.yml` | CI: typecheck, unit tests and build on every PR, deploy on every push to `main` |
 | `src/worker/llm/embeddings.ts` | Text embeddings (Workers AI, `@cf/baai/bge-base-en-v1.5`) for finding similar past incidents |
 | `wrangler.jsonc` | Bindings: Workers AI, the two agents' Durable Objects, the two Workflows, static assets |
 

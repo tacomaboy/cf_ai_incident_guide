@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 try {
   const data = JSON.parse(readFileSync(0, 'utf8'));
-  const prompt = String(data.prompt ?? '').trim();
+  // The app prepends notices of its own in <system-reminder> blocks; nobody typed those.
+  const prompt = String(data.prompt ?? '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .trim();
   // Reports from the agent's own subagents arrive through this hook too; they aren't prompts.
   const fromSubagent = /^<(agent-message|task-notification)[\s>]/.test(prompt);
   if (prompt && !fromSubagent) {
