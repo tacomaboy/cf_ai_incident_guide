@@ -146,45 +146,10 @@ Merged, move on to the chat UI
 Merged, move on to memory
 ```
 
-### 2026-12-01 22:17 UTC · session `8242f9b9`
-
-```text
-I want to create a project called reviewMD, to solve a problem a lot of folks are now facing with reviewing MarkdDown files on GitHub.  LLMs often generate Markdown documentation and then people (Product Managers, Designers, Engineers) will share those MarkDown documents as PRs in GitHub.  However, GitHub has a really terrible interface for MarkDown.  You can view the rendered MarkDown, or you can leave GitHub comments in the code - but not both.
-
-ReviewMD works as a GitHub comment wrapper.  You can log into ReviewMD, authenticate it with your github account, paste the link to a PR (provided you can access the PR through github yourself), and then view the PR in a WYSIWYG editor.  You can copy/paste, add images, view/edit Mermaid diagrams, view code/rendered/split views, leave comments, propose changes (which leave comments with metadata that ReviewMD knows to render into the documents as a proposed change).  You can make edits directly and commit (if you have access), you can reply to comments, you can resolve, you can show/hide resolved comments.  You can Approve or propose changes to a PR, you can select multiple Markdown files from within a single PR, you can select dark/light mode.  You can use the @ symbol to message a user by name.  The comments in the right pane align with the markdown file as you scroll.
-
-I want to add this feature to my own repo so I can share it with others.
-```
-
-### 2026-12-01 22:18 UTC · session `8242f9b9`
-
-```text
-@"C:\Users\jason\Desktop\LLM Projects\ReviewMD/"
-I want to create a project called reviewMD, to solve a problem a lot of folks are now facing with reviewing MarkdDown files on GitHub.  LLMs often generate Markdown documentation and then people (Product Managers, Designers, Engineers) will share those MarkDown documents as PRs in GitHub.  However, GitHub has a really terrible interface for MarkDown.  You can view the rendered MarkDown, or you can leave GitHub comments in the code - but not both.
-
-ReviewMD works as a GitHub comment wrapper.  You can log into ReviewMD, authenticate it with your github account, paste the link to a PR (provided you can access the PR through github yourself), and then view the PR in a WYSIWYG editor.  You can copy/paste, add images, view/edit Mermaid diagrams, view code/rendered/split views, leave comments, propose changes (which leave comments with metadata that ReviewMD knows to render into the documents as a proposed change).  You can make edits directly and commit (if you have access), you can reply to comments, you can resolve, you can show/hide resolved comments.  You can Approve or propose changes to a PR, you can select multiple Markdown files from within a single PR, you can select dark/light mode.  You can use the @ symbol to message a user by name.  The comments in the right pane align with the markdown file as you scroll.
-
-I want to add this feature to my own repo so I can share it with others.
-```
-
-### 2026-12-01 22:24 UTC · session `8242f9b9`
-
-```text
-Hosted + public repo
-```
-
 ### 2026-12-01 22:25 UTC · session `f5da5245`
 
 ```text
 First, the "status update" bar is very noisy.  It should appear at the top of the page when a status update is due, and disappear when none is due.  This prevents too much noise but retains the urgency.  Create an issue for that, then create the PR.
-```
-
-### 2026-12-01 22:30 UTC · session `8242f9b9`
-
-```text
-Instead of the three modes - just one.  I should be able to edit it (when the lines are within the purview of the PR as you noted), and then a button to commit or propose change will enable.  Commits always have an "are you sure" modal.
-
-ReviewMD will need to store some information, preferably local to the user's browser where possible.  We will need to triple check our security here - since users github logins need to be available.  We should be able to do that as a github app.
 ```
 
 ### 2026-12-01 22:31 UTC · session `f5da5245`
@@ -193,38 +158,10 @@ ReviewMD will need to store some information, preferably local to the user's bro
 Yes, fix #25
 ```
 
-### 2026-12-01 22:41 UTC · session `8242f9b9`
-
-```text
-Hmm, I am rethinking being able to commit changes.  If someone tries to commit changes to a line not already modified by the PR, allow them, but warn them (as they start to type in the unchanged section).
-
-As for the comments - we can send them in a batch, but need a button for the reviewer to submit them.
-
-Storing the sign-in key in the browser storage sounds risky to me, even if encrypted.  That would require the user to trust ME with the key.  Lets go ahead and have multiple options for flexibility.  Encrypted locally stored key or a github app.
-```
-
-### 2026-12-01 22:48 UTC · session `8242f9b9`
-
-```text
-Yes, offer both
-```
-
-### 2026-12-01 22:48 UTC · session `8242f9b9`
-
-```text
-proposed changes should also be highlighted so they are visible.  All lines with comments should have a yellow earmark making it easy to see what has comments.
-```
-
 ### 2026-12-01 22:53 UTC · session `f5da5245`
 
 ```text
 Merged, move on to deploy (though we may have to wait to do more testing as the free Workers AI allowance has been used up for today)
-```
-
-### 2026-12-01 22:54 UTC · session `8242f9b9`
-
-```text
-Full WYSIWYG (A)
 ```
 
 ### 2026-12-01 23:21 UTC · session `f5da5245`
@@ -263,22 +200,10 @@ try again now (its 24 hours later)
 Create a github issue for it, high priority, and we can work on it next
 ```
 
-### 2026-12-03 02:49 UTC · session `8242f9b9`
-
-```text
-Approve design
-```
-
 ### 2026-12-03 02:50 UTC · session `f5da5245`
 
 ```text
 Yes, start #29
-```
-
-### 2026-12-03 03:18 UTC · session `8242f9b9`
-
-```text
-Subagent-driven
 ```
 
 ### 2026-12-03 03:20 UTC · session `f5da5245`
@@ -324,18 +249,6 @@ Minor Cleanup
 
 * [PROMPTS.md](https://github.com/tacomaboy/cf_ai_incident_guide/pull/32/changes#diff-9e9a4b564dd2e8423fe2d1b41e60de32a3f53e3c7f9cba001b4c7ee88551d823) includes raw `<system-reminder>` and `<create-pr-command>` harness blocks. If you only intend to log your own prompts, you may want to strip those out.
 </pasted_content id="ffa8">
-```
-
-### 2026-12-03 03:56 UTC · session `8242f9b9`
-
-```text
-When this is in a testable state, I would like to get it deployed to cloudflare
-```
-
-### 2026-12-03 03:58 UTC · session `8242f9b9`
-
-```text
-After Task 22
 ```
 
 ### 2026-12-03 04:02 UTC · session `f5da5245`
