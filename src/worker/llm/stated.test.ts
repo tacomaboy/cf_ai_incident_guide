@@ -50,6 +50,18 @@ describe("severitiesStated", () => {
     },
   );
 
+  it.each([
+    ["Is this a SEV1?", []],
+    ["Should we call it sev 2?", []],
+    ["SEV1? No, let's call it SEV2.", ["SEV2"]],
+  ])("leaves out severities the message only asks about in %j", (message, want) => {
+    expect(severitiesStated(message, "")).toEqual(want);
+  });
+
+  it("still takes a suggestion the Guide phrased as a question", () => {
+    expect(severitiesStated("yes", "Every customer is affected. Should I set SEV1?")).toEqual(["SEV1"]);
+  });
+
   it("prefers what the message says over the suggestion", () => {
     expect(severitiesStated("Make it SEV2 instead", suggestion)).toEqual(["SEV2"]);
   });
@@ -75,11 +87,32 @@ describe("roleStated", () => {
   });
 
   it.each([
-    ["commander", "The payments page is down for everyone."],
-    ["commander", "Deploy rolled back"],
-    ["comms", "Checkout is down, SEV2, I'm IC."],
-  ] as const)("refuses %s when the message %j doesn't give it", (role, message) => {
-    expect(roleStated(role, "Priya", message, "", "Priya")).toBe(false);
+    ["commander", "Priya", "The payments page is down for everyone."],
+    ["commander", "Priya", "Deploy rolled back"],
+    ["comms", "Priya", "Checkout is down, SEV2, I'm IC."],
+    ["commander", "Priya", "Who is IC?"],
+    ["commander", "Priya", "Is anyone in charge?"],
+    ["comms", "Priya", "Who’s on comms?"],
+    ["commander", "Priya", "I'm not IC"],
+    ["commander", "Priya", "I'm not running this, just reporting it"],
+    ["commander", "Priya", "Nobody is IC yet"],
+    ["commander", "Priya", "Sam is IC"],
+    ["commander", "Sam", "I'm IC"],
+  ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
+    expect(roleStated(role, person, message, "", "Priya")).toBe(false);
+  });
+
+  it.each([
+    ["commander", "Sam", "Sam is IC"],
+    ["commander", "Sam", "Sam is IC and I'm on comms"],
+    ["comms", "Priya", "Sam is IC and I'm on comms"],
+    ["commander", "Priya", "Who is IC? I am, I'm running this."],
+  ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
+    expect(roleStated(role, person, message, "", "Priya")).toBe(true);
+  });
+
+  it("gives a role to an unnamed writer who claims it", () => {
+    expect(roleStated("commander", "the reporter", "I'm IC", "")).toBe(true);
   });
 
   describe("a short answer to the Guide's question", () => {

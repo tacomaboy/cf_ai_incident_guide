@@ -18,7 +18,7 @@ function plain(text: string): string {
   return text.replace(/[\u2018\u2019]/g, "'");
 }
 
-const NEGATION = /\b(?:not|no|never)\b|n't\b/i;
+const NEGATION = /\b(?:not|no|never|nobody)\b|n't\b/i;
 /** Where a clause ends, so "No, SEV2" and "not SEV1 but SEV2" still give SEV2. */
 const CLAUSE_BREAK = /[.,;:!?]|\b(?:but|more like|rather|instead)\b/i;
 /** How many words before a severity a negation still applies to it ("don't think it's a SEV1"). */
@@ -30,17 +30,31 @@ function negated(text: string, index: number): boolean {
   return NEGATION.test(clause.trim().split(/\s+/).slice(-NEGATION_REACH).join(" "));
 }
 
-/** Severities the text gives, leaving out negated ones ("not a SEV1", "don't set SEV1 yet"). */
-function severitiesIn(raw: string): Severity[] {
-  const text = plain(raw);
+/** The text's sentences, each marked when it asks something ("Who is IC?", "Is this a SEV1?"). */
+function sentences(text: string): { text: string; asks: boolean }[] {
+  return [...plain(text).matchAll(/[^.!?;\n]+[.!?;\n]*/g)].map(([sentence]) => ({
+    text: sentence,
+    asks: sentence.includes("?"),
+  }));
+}
+
+/**
+ * Severities the text gives, leaving out negated ones ("not a SEV1", "don't set SEV1 yet") and,
+ * from a person, ones they only ask about ("Is this a SEV1?"). The Guide's own suggestion is often
+ * a question ("Should I set SEV1?"), so its questions count.
+ */
+function severitiesIn(text: string, { questionsCount }: { questionsCount: boolean }): Severity[] {
   const found = new Set<Severity>();
-  for (const match of text.matchAll(SEV_MENTION)) {
-    if (negated(text, match.index)) continue;
-    const level = NUMBER_WORDS[match[1]!.toLowerCase()] ?? match[1];
-    found.add(`SEV${level}` as Severity);
-  }
-  for (const match of text.matchAll(P_MENTION)) {
-    if (!negated(text, match.index)) found.add(`SEV${match[1]}` as Severity);
+  for (const sentence of sentences(text)) {
+    if (sentence.asks && !questionsCount) continue;
+    for (const match of sentence.text.matchAll(SEV_MENTION)) {
+      if (negated(sentence.text, match.index)) continue;
+      const level = NUMBER_WORDS[match[1]!.toLowerCase()] ?? match[1];
+      found.add(`SEV${level}` as Severity);
+    }
+    for (const match of sentence.text.matchAll(P_MENTION)) {
+      if (!negated(sentence.text, match.index)) found.add(`SEV${match[1]}` as Severity);
+    }
   }
   return SEVERITIES.filter((severity) => found.has(severity));
 }
@@ -55,9 +69,9 @@ const AGREES =
  * agrees ("yes") right after the Guide suggested one, the one it suggested.
  */
 export function severitiesStated(message: string, previousGuideReply: string): Severity[] {
-  const stated = severitiesIn(message);
+  const stated = severitiesIn(message, { questionsCount: false });
   if (stated.length > 0) return stated;
-  return AGREES.test(plain(message)) ? severitiesIn(previousGuideReply) : [];
+  return AGREES.test(plain(message)) ? severitiesIn(previousGuideReply, { questionsCount: true }) : [];
 }
 
 const ROLE_WORDS: Record<Role, RegExp> = {
@@ -96,6 +110,29 @@ function words(text: string): string[] {
 /** What the prompt tells the model to call the writer when the message carries no name. */
 const UNNAMED_WRITER = "the reporter";
 
+/** How a message can refer to `person`: their name's words, plus "I"/"me" when they wrote it. */
+function referencesTo(person: string, writer: string): Set<string> {
+  const refs = new Set(words(person).filter((word) => !ANSWER_FILLER.has(word)));
+  if (person.trim().toLowerCase() === writer.trim().toLowerCase()) for (const word of FIRST_PERSON) refs.add(word);
+  return refs;
+}
+
+/**
+ * True when a sentence of the message gives `role` to `person`: it mentions the role without
+ * asking ("Who is IC?") or negating ("I'm not IC"), and it names that person ("Sam is IC") or,
+ * for the writer, says "I" ("I'm IC").
+ */
+function givesRole(role: Role, person: string, message: string, writer: string): boolean {
+  const mention = new RegExp(ROLE_WORDS[role].source, "gi");
+  const refs = referencesTo(person, writer);
+  return sentences(message).some(
+    (sentence) =>
+      !sentence.asks &&
+      [...sentence.text.matchAll(mention)].some((match) => !negated(sentence.text, match.index)) &&
+      words(sentence.text).some((word) => refs.has(word)),
+  );
+}
+
 /**
  * True when the message is a short answer naming `person`: their name ("Priya is", "priya"), or,
  * when `person` is the writer, a first-person answer ("me", "I'll take it").
@@ -103,19 +140,19 @@ const UNNAMED_WRITER = "the reporter";
 function answersWith(person: string, message: string, writer: string): boolean {
   const said = words(message.replace(SEV_MENTION, " ").replace(P_MENTION, " ").replace(AGREEMENT_WORDS, " "));
   if (said.length === 0 || said.length > SHORT_ANSWER_WORDS) return false;
-  const name = new Set(words(person));
-  const isWriter = person.trim().toLowerCase() === writer.trim().toLowerCase();
+  const refs = referencesTo(person, writer);
   let named = false;
   for (const word of said) {
-    if (name.has(word) || (isWriter && FIRST_PERSON.has(word))) named = true;
+    if (refs.has(word)) named = true;
     else if (!ANSWER_FILLER.has(word)) return false;
   }
   return named;
 }
 
 /**
- * Whether `role` may go to `person`: the message mentions the role ("I'm IC", "Ana is on comms"),
- * or the Guide just asked about it and the message is a short answer naming that person.
+ * Whether `role` may go to `person`: a sentence of the message gives it to them ("I'm IC",
+ * "Ana is on comms"), or the Guide just asked about the role and the message is a short answer
+ * naming them ("Priya is", "me").
  */
 export function roleStated(
   role: Role,
@@ -124,6 +161,7 @@ export function roleStated(
   previousGuideReply: string,
   author?: string,
 ): boolean {
-  if (ROLE_WORDS[role].test(message)) return true;
-  return ROLE_WORDS[role].test(previousGuideReply) && answersWith(person, message, author ?? UNNAMED_WRITER);
+  const writer = author ?? UNNAMED_WRITER;
+  if (givesRole(role, person, message, writer)) return true;
+  return ROLE_WORDS[role].test(previousGuideReply) && answersWith(person, message, writer);
 }
