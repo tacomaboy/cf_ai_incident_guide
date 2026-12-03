@@ -138,9 +138,12 @@ const CLAUSE_BREAKS = new Set([",", "but"]);
 type Token = { word: string; raw: string; start: number; end: number };
 type Span = { start: number; end: number };
 
-/** A sentence's words (lower case, "Sam's" as "sam") and commas, with where each is. */
+/** Words that join two roles or two people: "IC and comms", "IC & comms", "IC/comms", "Sam + Ana". */
+const AND_WORDS = new Set(["and", "&", "/", "+"]);
+
+/** A sentence's words (lower case, "Sam's" as "sam"), commas and "&", "/", "+", with where each is. */
 function tokens(text: string): Token[] {
-  return [...text.matchAll(/[\p{L}\p{N}']+|,/gu)].map((match) => ({
+  return [...text.matchAll(/[\p{L}\p{N}']+|[,&/+]/gu)].map((match) => ({
     word: match[0].toLowerCase().replace(/'s$/, ""),
     raw: match[0],
     start: match.index,
@@ -157,7 +160,7 @@ function tokens(text: string): Token[] {
 function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): boolean {
   const { word, raw } = sentence[index]!;
   if (refs.has(word) || FIRST_PERSON.has(word)) return true;
-  if (CLAUSE_BREAKS.has(word) || word === "and" || LINKING_WORDS.has(word)) return false;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || LINKING_WORDS.has(word)) return false;
   return /^\p{Lu}/u.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
 }
 
@@ -188,7 +191,7 @@ const AFTER_NAME = new Set("too also both together today tonight now right here 
 /** Whether a word can be part of a name: capitalised, or a word of the person's own name ("shah"). */
 function namePart(token: Token, refs: Set<string>): boolean {
   const { word, raw } = token;
-  if (CLAUSE_BREAKS.has(word) || word === "and" || LINKING_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
+  if (CLAUSE_BREAKS.has(word) || AND_WORDS.has(word) || LINKING_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
   return refs.has(word) || /^\p{Lu}/u.test(raw);
 }
 
@@ -196,7 +199,7 @@ function namePart(token: Token, refs: Set<string>): boolean {
 const BEFORE_NAME = new Set([...COPULAS, "now", "currently", "still", "also", "going", "to", "been", "being"]);
 
 /** Words that join one role to the next for the same person: "IC and comms", "not IC but comms". */
-const ROLE_JOINERS = new Set(["and", ",", "but"]);
+const ROLE_JOINERS = new Set([...AND_WORDS, ",", "but"]);
 
 /** Words that may sit in a correction between two roles: "I'm not IC, just on comms". */
 const CORRECTION_WORDS = new Set(["just", "only", "instead", "rather"]);
@@ -337,7 +340,7 @@ function subjectBefore(
     // "and" ("Priya, Sam and Ana"); in "Priya, Sam is on comms" it may just address Priya.
     for (let sawAnd = false; ; ) {
       let last = first - 1;
-      if (at(last)?.word === "and") {
+      if (AND_WORDS.has(at(last)?.word ?? "")) {
         sawAnd = true;
         last -= at(last - 1)?.word === "," ? 2 : 1;
       } else if (at(last)?.word === "," && sawAnd) {
@@ -348,7 +351,7 @@ function subjectBefore(
       if (last < 0 || CLAUSE_BREAKS.has(at(last).word) || LINKING_WORDS.has(at(last).word)) break;
       const start = nameStart(last);
       const beyond = start >= 1 ? at(start - 1).word : undefined;
-      if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
+      if (beyond !== undefined && !AND_WORDS.has(beyond) && !CLAUSE_BREAKS.has(beyond)) break;
       for (let k = start; k <= last; k += 1) subject.add(at(k).word);
       first = start;
     }
@@ -473,7 +476,7 @@ function subjectAfter(
       for (let k = end; ; ) {
         let start = k + 1;
         if (at(start)?.word === ",") start += 1;
-        const viaAnd = at(start)?.word === "and";
+        const viaAnd = AND_WORDS.has(at(start)?.word ?? "");
         if (viaAnd) start += 1;
         if (start === k + 1 || start >= after.length || !couldBeAPerson(sentence, after[start]!, refs)) break;
         const last = nameEnd(start);

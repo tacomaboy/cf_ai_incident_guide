@@ -193,6 +193,8 @@ describe("roleStated", () => {
     // An opening "As IC," belongs to the clause's own person.
     ["commander", "Sam", "As IC, I'm coordinating the response"],
     ["commander", "Priya", "As IC, Sam is coordinating"],
+    ["ops", "Priya", "Sam is on comms & ops"],
+    ["comms", "Priya", "Sam & Ana are on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -331,6 +333,15 @@ describe("roleStated", () => {
     ["commander", "Sam", "As IC, Sam is coordinating"],
     ["commander", "Sam", "Sam, as IC, is coordinating"],
     ["commander", "Priya", "As the IC for this incident, I'm coordinating"],
+    // "&" and "/" join roles and people like "and".
+    ["comms", "Priya", "I'm IC & on comms"],
+    ["comms", "Priya", "I'm IC/comms"],
+    ["commander", "Priya", "I'm IC/comms"],
+    ["ops", "Sam", "Sam is on comms & ops"],
+    ["commander", "Sam", "IC & comms: Sam"],
+    ["comms", "Sam", "Sam & Ana are on comms"],
+    ["comms", "Ana", "Sam & Ana are on comms"],
+    ["comms", "Ana", "Comms: Sam & Ana"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
