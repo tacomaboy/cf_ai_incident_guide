@@ -271,10 +271,19 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
     let first = nameStart(n);
     for (let k = first; k <= n; k += 1) subject.add(at(k).word);
     // Joined people share the role only if they open the clause: in "IC is me and Sam is on
-    // ops", the "me" belongs to IC, not to ops.
-    while (first >= 2 && at(first - 1).word === "and") {
-      const last = first - 2;
-      if (CLAUSE_BREAKS.has(at(last).word) || LINKING_WORDS.has(at(last).word)) break;
+    // ops", the "me" belongs to IC, not to ops. A comma joins them only in a list that ends with
+    // "and" ("Priya, Sam and Ana"); in "Priya, Sam is on comms" it may just address Priya.
+    for (let sawAnd = false; ; ) {
+      let last = first - 1;
+      if (at(last)?.word === "and") {
+        sawAnd = true;
+        last -= at(last - 1)?.word === "," ? 2 : 1;
+      } else if (at(last)?.word === "," && sawAnd) {
+        last -= 1;
+      } else {
+        break;
+      }
+      if (last < 0 || CLAUSE_BREAKS.has(at(last).word) || LINKING_WORDS.has(at(last).word)) break;
       const start = nameStart(last);
       const beyond = start >= 1 ? at(start - 1).word : undefined;
       if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
@@ -363,13 +372,22 @@ function subjectAfter(
       const words = new Set<string>();
       let end = nameEnd(n);
       for (let k = n; k <= end; k += 1) words.add(at(k).word);
-      while (end + 2 < after.length && at(end + 1).word === "and") {
-        const start = end + 2;
-        if (!couldBeAPerson(sentence, after[start]!, refs)) break;
+      // People joined by "and", or by commas in a list that ends with "and": "Priya, Sam and Ana".
+      const listed: string[] = [];
+      for (let k = end; ; ) {
+        let start = k + 1;
+        if (at(start)?.word === ",") start += 1;
+        const viaAnd = at(start)?.word === "and";
+        if (viaAnd) start += 1;
+        if (start === k + 1 || start >= after.length || !couldBeAPerson(sentence, after[start]!, refs)) break;
         const last = nameEnd(start);
         if (opensClause(sentence, after[last]!)) break;
-        for (let k = start; k <= last; k += 1) words.add(at(k).word);
-        end = last;
+        for (let j = start; j <= last; j += 1) listed.push(at(j).word);
+        if (viaAnd) {
+          for (const word of listed.splice(0)) words.add(word);
+          end = last;
+        }
+        k = last;
       }
       return { words, endsAt: at(end).end, denied };
     }

@@ -166,6 +166,10 @@ describe("roleStated", () => {
     ["commander", "Sam", "IC isn't Sam"],
     ["commander", "Sam", "Current IC isn't Sam"],
     ["commander", "Priya", "IC is Sam, not me"],
+    // A comma joins people only in a list that ends with "and"; otherwise it may just address someone.
+    ["comms", "Priya", "Priya, Sam is on comms"],
+    ["comms", "Sam", "Comms is Priya, Sam"],
+    ["comms", "Priya", "Checkout is down, Sam and Ana are on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -273,6 +277,15 @@ describe("roleStated", () => {
     ["commander", "Sam", "IC will be handled by Sam"],
     ["comms", "Priya", "IC isn't me, I'm on comms"],
     ["commander", "Sam", "IC is Sam, not me"],
+    // Lists of people separated by commas.
+    ["comms", "Priya", "Priya, Sam and Ana are on comms"],
+    ["comms", "Sam", "Priya, Sam and Ana are on comms"],
+    ["comms", "Ana", "Priya, Sam and Ana are on comms"],
+    ["comms", "Priya", "Priya, Sam, and Ana are on comms"],
+    ["comms", "Priya", "Comms: Priya, Sam and Ana"],
+    ["comms", "Sam", "Comms: Priya, Sam and Ana"],
+    ["comms", "Ana", "Comms: Priya, Sam, and Ana"],
+    ["comms", "Sam", "Priya, Sam is on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
