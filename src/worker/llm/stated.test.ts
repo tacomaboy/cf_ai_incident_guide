@@ -131,6 +131,9 @@ describe("roleStated", () => {
     ["commander", "Priya", "IC is Sam and Priya is on comms"],
     ["comms", "Sam", "IC is Sam and Priya is on comms"],
     ["commander", "Priya", "IC is Sam and I'm on comms"],
+    // A surname doesn't hide the clause its person starts.
+    ["commander", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
+    ["comms", "Sam", "IC is Sam and Priya Shah is on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -197,6 +200,15 @@ describe("roleStated", () => {
     ["comms", "Priya", "IC is Sam and Priya is on comms"],
     ["comms", "Priya", "IC is Sam and I'm on comms"],
     ["ops", "Ana", "Comms is Sam and Priya, ops is Ana"],
+    // Names of more than one word.
+    ["comms", "Sam", "Sam and Priya Shah are on comms"],
+    ["comms", "Priya Shah", "Sam and Priya Shah are on comms"],
+    ["comms", "Sam Lee", "Sam Lee and Priya Shah are on comms"],
+    ["comms", "Priya Shah", "Sam Lee and Priya Shah are on comms"],
+    ["comms", "Sam", "Comms: Priya Shah and Sam"],
+    ["comms", "Priya Shah", "Comms: Priya Shah and Sam"],
+    ["commander", "Sam", "IC is Sam and Priya Shah is on comms"],
+    ["comms", "Priya Shah", "IC is Sam and Priya Shah is on comms"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

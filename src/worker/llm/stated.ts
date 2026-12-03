@@ -178,6 +178,13 @@ function opensClause(sentence: Token[], index: number): boolean {
   return ["i'm", "i'll", "i've"].includes(word) || /'s$/i.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
 }
 
+/** Whether a word can be part of a name: capitalised, or a word of the person's own name ("shah"). */
+function namePart(token: Token, refs: Set<string>): boolean {
+  const { word, raw } = token;
+  if (CLAUSE_BREAKS.has(word) || word === "and" || LINKING_WORDS.has(word) || FIRST_PERSON.has(word)) return false;
+  return refs.has(word) || /^\p{Lu}/u.test(raw);
+}
+
 /** Words that may come between a role and the person named for it: "IC is Sam", "comms will be Ana". */
 const BEFORE_NAME = new Set([...COPULAS, "now", "currently", "still", "also", "going", "to", "been", "being"]);
 
@@ -230,15 +237,25 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
       const named = subjectAfter(sentence, mention, mentions, refs, { strict: true });
       if (named.words.size > 0) return named;
     }
-    const subject = new Set([sentence[i]!.word]);
+    const at = (k: number) => sentence[before[k]!]!;
+    // Where the name ending at `k` starts: "Priya" in "Priya Shah".
+    const nameStart = (k: number) => {
+      if (namePart(at(k), refs)) while (k >= 1 && namePart(at(k - 1), refs)) k -= 1;
+      return k;
+    };
+    const subject = new Set<string>();
+    let first = nameStart(n);
+    for (let k = first; k <= n; k += 1) subject.add(at(k).word);
     // Joined people share the role only if they open the clause: in "IC is me and Sam is on
     // ops", the "me" belongs to IC, not to ops.
-    for (let m = n - 1; m >= 1 && sentence[before[m]!]!.word === "and"; m -= 2) {
-      const joined = sentence[before[m - 1]!]!.word;
-      const beyond = m >= 2 ? sentence[before[m - 2]!]!.word : undefined;
-      if (CLAUSE_BREAKS.has(joined) || LINKING_WORDS.has(joined)) break;
+    while (first >= 2 && at(first - 1).word === "and") {
+      const last = first - 2;
+      if (CLAUSE_BREAKS.has(at(last).word) || LINKING_WORDS.has(at(last).word)) break;
+      const start = nameStart(last);
+      const beyond = start >= 1 ? at(start - 1).word : undefined;
       if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
-      subject.add(joined);
+      for (let k = start; k <= last; k += 1) subject.add(at(k).word);
+      first = start;
     }
     return { words: subject };
   }
@@ -287,15 +304,24 @@ function subjectAfter(
         if (strict && !BEFORE_NAME.has(sentence[i]!.word)) break;
         continue;
       }
-      const words = new Set([sentence[i]!.word]);
-      let last = i;
-      for (let m = n + 1; m + 1 < after.length && sentence[after[m]!]!.word === "and"; m += 2) {
-        const joined = after[m + 1]!;
-        if (!couldBeAPerson(sentence, joined, refs) || opensClause(sentence, joined)) break;
-        words.add(sentence[joined]!.word);
-        last = joined;
+      const at = (k: number) => sentence[after[k]!]!;
+      // Where the name starting at `k` ends: "Shah" in "Priya Shah".
+      const nameEnd = (k: number) => {
+        if (namePart(at(k), refs)) while (k + 1 < after.length && namePart(at(k + 1), refs)) k += 1;
+        return k;
+      };
+      const words = new Set<string>();
+      let end = nameEnd(n);
+      for (let k = n; k <= end; k += 1) words.add(at(k).word);
+      while (end + 2 < after.length && at(end + 1).word === "and") {
+        const start = end + 2;
+        if (!couldBeAPerson(sentence, after[start]!, refs)) break;
+        const last = nameEnd(start);
+        if (opensClause(sentence, after[last]!)) break;
+        for (let k = start; k <= last; k += 1) words.add(at(k).word);
+        end = last;
       }
-      return { words, endsAt: sentence[last]!.end };
+      return { words, endsAt: at(end).end };
     }
     return { words: new Set() };
   }
