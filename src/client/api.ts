@@ -53,6 +53,23 @@ export async function deleteIncident(id: string): Promise<string | null> {
 }
 
 /**
+ * Starts delivering to a channel again after it stopped on repeated failures (#14), such as Jira
+ * being down for a while. Returns an error message, or null.
+ */
+export async function retryChannel(id: string, channel: string): Promise<string | null> {
+  try {
+    const response = await fetch(`${agentPath(id)}/channels`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ channel }),
+    });
+    return response.ok ? null : (await response.text()) || "That didn't go through. Try again.";
+  } catch {
+    return "That didn't go through. Check your connection and try again.";
+  }
+}
+
+/**
  * Confirms or rejects a role the Guide proposed. Only the person it names may: the agent checks
  * `author` against the proposal (#37). Returns an error message, or null.
  */

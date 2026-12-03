@@ -19,7 +19,7 @@ const STREAM_LABELS: Record<StreamState, string> = {
 };
 
 export function IncidentPage({ id }: { id: string }) {
-  const { incident, feed, state } = useIncidentStream(id);
+  const { incident, channels, feed, state } = useIncidentStream(id);
   const [tab, setTab] = useState<"chat" | "record">("chat");
   // "Posting as": shown on this page's messages, and who it may confirm a role for (#37).
   const [name, setName] = useState(authorName);
@@ -86,7 +86,13 @@ export function IncidentPage({ id }: { id: string }) {
       </header>
 
       {incident && state !== "deleted" && (
-        <AlertBar alerts={incident.alerts ?? {}} proposedRoles={incident.proposedRoles ?? {}} decider={decider} />
+        <AlertBar
+          incidentId={id}
+          alerts={incident.alerts ?? {}}
+          proposedRoles={incident.proposedRoles ?? {}}
+          channels={channels}
+          decider={decider}
+        />
       )}
 
       <nav className="tabs" aria-label="Incident views">
@@ -123,7 +129,7 @@ export function IncidentPage({ id }: { id: string }) {
         </section>
         <aside className="record-column" aria-label="Incident record">
           {incident ? (
-            <RecordPanel incident={incident} decider={state === "deleted" ? undefined : decider} />
+            <RecordPanel incident={incident} channels={channels} decider={state === "deleted" ? undefined : decider} />
           ) : (
             <p className="empty">Loading the record…</p>
           )}

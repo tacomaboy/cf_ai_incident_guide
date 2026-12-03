@@ -140,16 +140,21 @@ export type Incident = {
   postmortem: Job & { markdown?: string };
 };
 
-/** IncidentOpenWorkflow's steps, in order. */
-export const OPENING_STEPS = [
-  { name: "record", label: "Register the incident" },
-  { name: "jira", label: "Create the Jira ticket" },
-  { name: "slack", label: "Create the Slack channel" },
-  { name: "link", label: "Link Jira, Slack and the web view" },
-  { name: "signals", label: "First look at the Cloudflare metrics" },
-  { name: "changes", label: "Recent changes in GitHub and Cloudflare" },
-  { name: "similar", label: "Similar past incidents" },
-] as const;
+/**
+ * IncidentOpenWorkflow's steps, in order: registering the incident, then one step per channel
+ * that provisions something (named by the channel, e.g. "jira" and "slack", from the channel
+ * registry in src/worker/channels), then linking them and the first looks.
+ */
+export function openingSteps(channels: readonly { name: string; label: string }[]): { name: string; label: string }[] {
+  return [
+    { name: "record", label: "Register the incident" },
+    ...channels,
+    { name: "link", label: "Link the channels and the web view" },
+    { name: "signals", label: "First look at the Cloudflare metrics" },
+    { name: "changes", label: "Recent changes in GitHub and Cloudflare" },
+    { name: "similar", label: "Similar past incidents" },
+  ];
+}
 
 /** PostmortemWorkflow's steps, in order. */
 export const POSTMORTEM_STEPS = [
@@ -161,7 +166,6 @@ export const POSTMORTEM_STEPS = [
   { name: "publish", label: "Publish" },
 ] as const;
 
-export type OpeningStepName = (typeof OPENING_STEPS)[number]["name"];
 export type PostmortemStepName = (typeof POSTMORTEM_STEPS)[number]["name"];
 
 export function pendingSteps(steps: readonly { name: string; label: string }[]): JobStep[] {
@@ -212,7 +216,16 @@ export type ChatMessage = UIMessage<MessageMeta>;
  */
 export type ActivityItem =
   | { seq: number; at: string; type: "message"; source: Source; author?: string; message: ChatMessage }
-  | { seq: number; at: string; type: "notice"; source: Source; tone: "info" | "warning"; text: string };
+  | {
+      seq: number;
+      at: string;
+      type: "notice";
+      source: Source;
+      tone: "info" | "warning";
+      text: string;
+      /** Posted by a simulated channel (#14): what Slack or Jira would have received. */
+      simulated?: boolean;
+    };
 
 /** Progress a Workflow reports to its agent. */
 export type StepProgress = {
@@ -230,5 +243,21 @@ export type StepProgress = {
 export type RecordEvent = IncidentSnapshot;
 export type ActivityEvent = ActivityItem;
 
+/**
+ * How one of the incident's channels (Slack, Jira, ...) is keeping up (#14). The page shows
+ * "Jira out of sync" with a Retry button when one is parked.
+ */
+export type ChannelHealth = {
+  id: string;
+  label: string;
+  /** A stand-in for a channel that isn't connected: its posts show in the activity feed. */
+  simulated: boolean;
+  /** Updates not delivered yet. */
+  waiting: number;
+  /** Delivery stopped after repeated failures, until someone presses Retry. */
+  parked: boolean;
+  lastError?: string;
+};
+
 /** What GET /agents/incident-agent/:id returns. */
-export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident };
+export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident; channels: ChannelHealth[] };

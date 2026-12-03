@@ -6,14 +6,14 @@
 
 Opening an incident sets up the room: a Jira ticket and a dedicated Slack channel, linked to each other and to a live web view. The Guide listens to the Slack channel and the web chat and keeps one structured record (severity, status, roles, impact, timeline, action items), then keeps Slack, Jira and the web view in step as the incident moves. It reads the service's Cloudflare analytics and logs to pin down what is failing and exactly when it started, checks GitHub and the Cloudflare audit log for changes that line up with that moment, reminds the channel when a status update is due, and, once the incident is resolved, a durable Workflow drafts a blameless postmortem. It also remembers past incidents, so it can tell you when this one looks familiar.
 
-**Status:** deployed on workers.dev: a workspace page and a live incident page where the chat with Llama 3.3 keeps the incident record, both Workflows show their progress, and a bar at the top flags a status update that is due. The conversation is saved, so a reload, a restart or a second browser picks it up, and the Guide remembers past incidents in the workspace and brings up the similar ones. Slack, Jira, GitHub and the Cloudflare dashboards are still to be connected. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
+**Status:** deployed on workers.dev: a workspace page and a live incident page where the chat with Llama 3.3 keeps the incident record, both Workflows show their progress, and a bar at the top flags a status update that is due. The conversation is saved, so a reload, a restart or a second browser picks it up, and the Guide remembers past incidents in the workspace and brings up the similar ones. Slack and Jira are simulated for now: what they would receive shows in the chat, badged by channel, sent through the same outbox the real ones will use. GitHub and the Cloudflare dashboards are still to be connected. See the [design doc](docs/DESIGN.md); work is tracked in [GitHub Issues](https://github.com/tacomaboy/cf_ai_incident_guide/issues).
 
 ## How it meets the assignment
 
 | Component | How Incident Guide covers it | Status |
 |---|---|---|
 | LLM | Llama 3.3 70B on Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`): chat, turning conversation into record updates, explaining suspected changes, writing the postmortem | Working: chat replies stream from Llama 3.3 and update the record through eight validated tools ([#3](https://github.com/tacomaboy/cf_ai_incident_guide/issues/3)); a role it records waits for the person named to confirm or reject it ([#37](https://github.com/tacomaboy/cf_ai_incident_guide/issues/37)); it also titles each incident and writes the postmortem's analysis and action items ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4)). Suspected-change reasons come with [#17](https://github.com/tacomaboy/cf_ai_incident_guide/issues/17) |
-| Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Working: the first chat message starts `IncidentOpenWorkflow` and resolving starts `PostmortemWorkflow`, with each step's progress live in the web view; status-update and commander alerts run on the agent's scheduler and show in one bar at the top of the page while they hold. The Jira, Slack, metrics and GitHub steps wait for their channels ([#4](https://github.com/tacomaboy/cf_ai_incident_guide/issues/4), then [#14](https://github.com/tacomaboy/cf_ai_incident_guide/issues/14) to [#19](https://github.com/tacomaboy/cf_ai_incident_guide/issues/19)) |
+| Workflow / coordination | An `IncidentAgent` Durable Object per incident (Agents SDK) with an outbox that keeps every channel in step; `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows) for multi-step work across Slack, Jira and GitHub | Working: the first chat message starts `IncidentOpenWorkflow` and resolving starts `PostmortemWorkflow`, with each step's progress live in the web view; status-update and commander alerts run on the agent's scheduler and show in one bar at the top of the page while they hold. Every record change reaches each channel through an outbox, in order and once, retried with backoff; a channel that keeps failing shows as out of sync with a Retry button ([#14](https://github.com/tacomaboy/cf_ai_incident_guide/issues/14)). Slack and Jira are simulated until [#15](https://github.com/tacomaboy/cf_ai_incident_guide/issues/15) and [#16](https://github.com/tacomaboy/cf_ai_incident_guide/issues/16); the metrics and GitHub steps wait for [#19](https://github.com/tacomaboy/cf_ai_incident_guide/issues/19) and [#17](https://github.com/tacomaboy/cf_ai_incident_guide/issues/17) |
 | User input (chat or voice) | Web chat beside a live incident panel (HTTP in, SSE streaming out), and the incident's own Slack channel | Working on the web: chat beside the live record, one activity feed with each entry badged by source, shareable incident links, and phone layout; a reconnect replays what was missed ([#5](https://github.com/tacomaboy/cf_ai_incident_guide/issues/5)). Slack comes with [#15](https://github.com/tacomaboy/cf_ai_incident_guide/issues/15) |
 | Memory or state | Incident record, activity feed and outbox per incident in the agent's SQLite storage; a `TeamAgent` per workspace holds routing, past incidents and their learnings | Working: each incident's record lives in its agent's state and its conversation in the agent's SQLite activity feed, surviving reloads and restarts. Across incidents, the `TeamAgent` keeps each resolved incident's postmortem summary, open action items and an embedding of its meaning; a new incident that resembles one is linked, and the Guide brings it up in the chat ("This incident resembles INC-1 … an open action item from INC-1 is …"). Incidents and whole workspaces can be deleted ([#6](https://github.com/tacomaboy/cf_ai_incident_guide/issues/6)) |
 
@@ -60,7 +60,7 @@ npm run dev
 
 Then open http://localhost:5173 and choose **New incident**. Tell the Guide what's happening ("Checkout API is throwing 5xx since 14:05. I'm IC.") and watch the record fill in and the opening steps tick by. Open the same link in a second browser to see both stay in step. Say it's resolved to watch the postmortem being written. For a SEV1 or SEV2 incident, a bar at the top of the page shows when a status update is due and goes away once one is posted; in demo mode (`DEMO_MODE` in `wrangler.jsonc`) one is due every minute. The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
 
-The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production.
+The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production. Without them, Slack and Jira are simulated and their posts show in the chat. `CHANNELS_WORKSPACE` names the one workspace whose incidents get the real ones once they are connected.
 
 | Script | Does |
 |---|---|
@@ -77,8 +77,8 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 
 | Project | Runs | Covers |
 |---|---|---|
-| `unit` | `src/**/*.test.ts`, in Node | The pure logic: what a message states (severity, roles, asking to resolve), role matching, recovering tool calls written as text, the chat middleware |
-| `workers` | `test/*.test.ts`, in `workerd` through [`@cloudflare/vitest-plugin`](https://developers.cloudflare.com/workers/testing/vitest-integration/) | The Worker's routes, both agents' state through chat turns and role decisions, reminders, rate limits, deletion, the live event stream, and both Workflows run by the local Workflows engine |
+| `unit` | `src/**/*.test.ts`, in Node | The pure logic: what a message states (severity, roles, asking to resolve), role matching, recovering tool calls written as text, the chat middleware, the Slack and Jira signature checks, and which channel events a record change makes |
+| `workers` | `test/*.test.ts`, in `workerd` through [`@cloudflare/vitest-plugin`](https://developers.cloudflare.com/workers/testing/vitest-integration/) | The Worker's routes, both agents' state through chat turns and role decisions, reminders, rate limits, deletion, the live event stream, both Workflows run by the local Workflows engine, and the channel layer: delivery in order through failures and Retry, signed webhooks taken once and never echoed, and a channel added through the registry alone |
 
 The `workers` tests replace Workers AI with a scripted fake ([`test/fake-ai.ts`](test/fake-ai.ts)): each test lists the model's replies, tool calls included, so the tests are fast and free and check what the code does with an answer, including the wrong ones the guards must refuse. See [Testing](docs/DESIGN.md#testing-8) in the design doc for what the test runtime can't do.
 
@@ -119,7 +119,8 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/worker/llm/` | The chat model (defined once, in `model.ts`), the system prompt, the record tools with their validation, and the Workflows' prompts |
 | `src/worker/events.ts` | Server-Sent Events from an agent to every open browser |
 | `src/shared/` | The incident record type, shared by the Worker and the React app |
-| `src/worker/webhooks.ts` | `/webhooks/slack` and `/webhooks/jira` (stubs for now) |
+| `src/worker/webhooks.ts` | `/webhooks/<channel>`: checks the signature, answers at once, then routes the events to their incident |
+| `src/worker/channels/` | The channel layer: the adapter interface and registry, the outbox, the simulated Slack and Jira, and the Slack and Jira webhook receivers |
 | `src/client/` | The React app: the workspace page, the incident page (feed, composer, record panel), and the hook that keeps the live record and feed |
 | `src/worker/activity.ts` | An incident's activity feed in SQLite: chat messages, the Guide's replies and notices |
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
@@ -137,12 +138,13 @@ The React app is served by the same Worker as [static assets](https://developers
 | `GET /agents/incident-agent/:id/events` | Live record and activity, as Server-Sent Events; replays what a reconnecting browser missed |
 | `POST /agents/incident-agent/:id/chat` | A chat turn: the new message only; the reply streams back as Server-Sent Events |
 | `POST /agents/incident-agent/:id/postmortem` | Runs the postmortem again after a failure |
+| `POST /agents/incident-agent/:id/channels` | Retry on a channel that is out of sync: sends what was waiting, in order |
 | `GET /agents/incident-agent/:id/jobs` | How the Workflows engine sees this incident's runs; also settles any run whose callback was missed |
 | `GET /agents/team-agent/:id` | That workspace's `TeamAgent`: its incidents |
 | `GET /agents/team-agent/:id/similar?text=…` | How each resolved incident in the workspace scores against a description: a window into its memory |
 | `DELETE /api/incidents/:id` | Deletes an incident; only from the workspace that opened it (`X-Workspace` header) |
 | `DELETE /api/workspaces/:id` | Deletes a workspace and every incident in it (`X-Workspace` must match) |
-| `/webhooks/slack`, `/webhooks/jira` | The Worker (stubs that answer 501 until [#15](https://github.com/tacomaboy/cf_ai_incident_guide/issues/15) and [#16](https://github.com/tacomaboy/cf_ai_incident_guide/issues/16)) |
+| `POST /webhooks/slack`, `POST /webhooks/jira` | The Worker: Slack's Events API and Jira's webhooks, live once their secrets and `CHANNELS_WORKSPACE` are set (404 until then) |
 | anything else | The React app |
 
 ## Prompt history

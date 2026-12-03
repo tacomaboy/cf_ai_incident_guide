@@ -12,24 +12,32 @@ import {
   toUIMessageStream,
 } from "ai";
 import {
-  OPENING_STEPS,
   POSTMORTEM_STEPS,
   ROLES,
+  SOURCES,
   blankIncident,
+  openingSteps,
   upgradeIncident,
   pendingSteps,
   type ActionItem,
   type ActivityItem,
+  type ChannelHealth,
   type ChatMessage,
   type Incident,
   type IncidentSnapshot,
   type Job,
   type Role,
   type SimilarIncident,
+  type Source,
   type StepProgress,
+  type TimelineEntry,
 } from "../../shared/incident";
 import { decideRole, displayName } from "../../shared/roles";
 import { ActivityLog, type NewActivity } from "../activity";
+import { eventsBetween } from "../channels/events";
+import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
+import { channelsFor } from "../channels/registry";
+import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
@@ -39,8 +47,8 @@ import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools
 
 /** One chat request: the new message and a few settings. */
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
-/** A role confirmation: a role, a decision and a name. */
-const MAX_ROLE_BODY_BYTES = 1024;
+/** A role confirmation (a role, a decision and a name), or a channel to retry. */
+const MAX_SMALL_BODY_BYTES = 1024;
 /** One message typed by the user. */
 const MAX_MESSAGE_CHARS = 4000;
 /** Messages of history sent to the model. */
@@ -71,6 +79,7 @@ const MINUTE = 60;
  * - POST /chat        a chat turn: the new message in, a UI message stream (SSE) out
  * - POST /postmortem  start the postmortem again after a failure
  * - POST /roles       the person a role names confirms or rejects it (#37)
+ * - POST /channels    Retry on a channel that is out of sync (#14)
  * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
@@ -83,6 +92,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   private replying = false;
   private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
+  /** Record changes waiting to reach Slack, Jira and the other channels (#14). */
+  private readonly outbox = new Outbox((strings, ...values) => this.sql(strings, ...values));
+  /** Inbound event ids already handled. */
+  private readonly seen = new SeenEvents((strings, ...values) => this.sql(strings, ...values));
+  private readonly fieldTimes = new FieldChangeTimes((strings, ...values) => this.sql(strings, ...values));
+  /** Channels with a delivery run going, so each channel's events go out one at a time. */
+  private readonly delivering = new Set<string>();
+  /** The channel health the browsers were last sent. */
+  private healthShown = "";
 
   private readonly record: RecordAccess = {
     read: () => this.state,
@@ -93,10 +111,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // Records saved before a field was added (or removed) are brought up to the current shape.
     const stored = this.state as Incident & { reminder?: unknown };
     if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || "reminder" in stored) {
-      this.setState(upgradeIncident({ ...stored, id: this.name }));
+      // Not news for the channels, so it doesn't go through the outbox.
+      super.setState(upgradeIncident({ ...stored, id: this.name }));
     }
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
+    // And send the channels anything still waiting from before.
+    void this.keepAliveWhile(() => this.deliverOutbox());
   }
 
   /** Only the agent's own code changes the record: never a client (see the WebSocket note in index.ts). */
@@ -106,6 +127,35 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   onStateChanged(state: Incident | undefined) {
     if (state) this.events.send({ event: "record", data: this.snapshot(state) });
+  }
+
+  /**
+   * Every record change comes through here. What changed becomes channel events (eventsBetween),
+   * written to the outbox in the same transaction as the record, so a change and its deliveries
+   * are saved together or not at all (#14). `origin` is the channel a change came from: it isn't
+   * told about its own change again.
+   */
+  override setState(next: Incident, origin?: string): void {
+    const previous = this.state;
+    const events = previous.id ? eventsBetween(previous, next) : [];
+    const deliveries =
+      events.length === 0
+        ? []
+        : this.channels(next)
+            .filter((channel) => channel.id !== origin)
+            .flatMap((channel) =>
+              events.filter((event) => channel.subscribes.includes(event.type)).map((event) => ({ channel: channel.id, event })),
+            );
+    if (deliveries.length === 0) {
+      super.setState(next);
+      return;
+    }
+    this.ctx.storage.transactionSync(() => {
+      super.setState(next);
+      const now = Date.now();
+      for (const { channel, event } of deliveries) this.outbox.add(channel, event, now);
+    });
+    void this.keepAliveWhile(() => this.deliverOutbox());
   }
 
   async onRequest(request: Request): Promise<Response> {
@@ -133,6 +183,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "roles") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.settleRole(request);
+    }
+    if (path === "channels") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.retryChannel(request);
     }
     if (path === "postmortem") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -295,7 +349,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * their page sends its "Posting as" name, which is taken as given since there is no sign-in.
    */
   private async settleRole(request: Request): Promise<Response> {
-    const body = await readJson(request, MAX_ROLE_BODY_BYTES);
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
     if (!body.ok) return plainText(body.error, body.status);
     const { role, decision, author } = (body.value ?? {}) as { role?: unknown; decision?: unknown; author?: unknown };
     if (!ROLES.includes(role as Role) || (decision !== "confirm" && decision !== "reject")) {
@@ -306,6 +360,192 @@ export class IncidentAgent extends Agent<Env, Incident> {
     await this.commit(change.incident);
     this.notice(change.message);
     return Response.json(this.snapshot(this.state));
+  }
+
+  // ---- Channels (#14) ----
+
+  /** This incident's channels. A simulated one posts what it would have sent into the feed. */
+  private channels(incident: Incident = this.state): ChannelAdapter[] {
+    return channelsFor(this.env, incident, (channel) => ({
+      post: (text) =>
+        this.addActivity({ at: new Date().toISOString(), type: "notice", source: asSource(channel), tone: "info", text, simulated: true }),
+    }));
+  }
+
+  /**
+   * Sends each channel its waiting events, oldest first and one at a time. A failure is retried
+   * with backoff through the scheduler; after five failures the channel is parked, and the page
+   * shows it as out of sync with a Retry button. Runs after every change, on start, and when a
+   * retry falls due.
+   */
+  async deliverOutbox(): Promise<void> {
+    const adapters = new Map(this.channels().map((channel) => [channel.id, channel]));
+    await Promise.all(
+      this.outbox.channels().map(async (channel) => {
+        if (this.delivering.has(channel)) return;
+        this.delivering.add(channel);
+        try {
+          await this.deliverChannel(channel, adapters.get(channel));
+        } finally {
+          this.delivering.delete(channel);
+        }
+      }),
+    );
+    this.showHealth();
+  }
+
+  private async deliverChannel(channel: string, adapter: ChannelAdapter | undefined): Promise<void> {
+    for (;;) {
+      const row = this.outbox.head(channel);
+      if (!row || row.parked) return;
+      if (row.nextAt > Date.now()) return this.retryAt(row.nextAt);
+      if (!adapter) {
+        // The channel was turned off since: its waiting events have nowhere to go.
+        this.outbox.delivered(row.id);
+        continue;
+      }
+      try {
+        await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
+        this.outbox.delivered(row.id);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`delivering to ${channel} failed`, message);
+        const retryAt = this.outbox.failed(row.id, message, Date.now());
+        if (retryAt !== null) await this.retryAt(retryAt);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Books a delivery run for `at` (ms), unless a later one is already booked by then. A run due
+   * this second doesn't count: it may be the one running now, which the scheduler still lists
+   * until it returns, and a retry it needs would otherwise never be booked.
+   */
+  private async retryAt(at: number): Promise<void> {
+    const due = Math.ceil(at / 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const booked = this.getSchedules().some(
+      (schedule) => schedule.callback === "deliverOutbox" && schedule.time > now && schedule.time <= due,
+    );
+    if (!booked) await this.schedule(new Date(due * 1000), "deliverOutbox");
+  }
+
+  /** Retry on a channel that is out of sync: its parked events are tried again, in order. */
+  private async retryChannel(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { channel } = (body.value ?? {}) as { channel?: unknown };
+    if (typeof channel !== "string" || !this.channels().some((adapter) => adapter.id === channel)) {
+      return plainText("Send one of this incident's channels, e.g. jira.", 400);
+    }
+    if (!this.outbox.retry(channel, Date.now())) return plainText("That channel isn't out of sync.", 409);
+    await this.deliverOutbox();
+    return Response.json(this.snapshot(this.state));
+  }
+
+  private channelHealth(incident: Incident = this.state): ChannelHealth[] {
+    return this.channels(incident).map((channel) => ({
+      id: channel.id,
+      label: channel.label,
+      simulated: channel.simulated,
+      ...this.outbox.health(channel.id),
+    }));
+  }
+
+  /** Sends the record again when a channel goes out of sync or back, so every page shows it. */
+  private showHealth(): void {
+    const shown = JSON.stringify(this.channelHealth().map(({ id, parked, lastError }) => [id, parked, parked ? lastError : null]));
+    if (shown === this.healthShown) return;
+    this.healthShown = shown;
+    this.events.send({ event: "record", data: this.snapshot(this.state) });
+  }
+
+  /**
+   * Events a channel sent about this incident (RPC from the Worker's webhooks, or a test). Each is
+   * handled once: a repeated event id is dropped, and so is anything the Guide's own bot or
+   * integration user wrote, so nothing echoes. Messages join the activity feed. Field changes are
+   * applied when they are newer than the record's, noted on the timeline, and passed on to the
+   * other channels but not back to the one they came from.
+   */
+  async receiveInbound(events: InboundEvent[]): Promise<{ applied: number }> {
+    let applied = 0;
+    for (const event of events) {
+      if (!this.seen.firstTime(event.channel, event.id, Date.now())) continue;
+      if (event.self) continue;
+      if (event.kind === "message") {
+        const text = event.text.trim().slice(0, MAX_MESSAGE_CHARS);
+        if (!text) continue;
+        const author = displayName(event.author);
+        const message: ChatMessage = {
+          id: `${event.channel}-${event.id}`,
+          role: "user",
+          parts: [{ type: "text", text }],
+          metadata: { source: event.source, ...(author ? { author } : {}) },
+        };
+        if (this.addActivity({ at: event.at, type: "message", source: event.source, ...(author ? { author } : {}), message })) {
+          applied += 1;
+        }
+      } else if (await this.applyField(event)) {
+        applied += 1;
+      }
+    }
+    return { applied };
+  }
+
+  private async applyField(event: Extract<InboundEvent, { kind: "field" }>): Promise<boolean> {
+    const current = this.state;
+    // The record wins: a resolved incident stays resolved, and an older change doesn't undo a newer one.
+    if (current.status === "resolved") return false;
+    // The newest change to this field so far: on the timeline, or reported by a channel even when it
+    // matched the record, so a change undone in Jira can't win by arriving after its undo.
+    const at = Date.parse(event.at);
+    const reported = this.fieldTimes.note(event.field, at);
+    const last = Math.max(lastChangeAt(current, event.field) ?? -Infinity, reported ?? -Infinity);
+    if (at < last) return false;
+    const label = this.channels().find((channel) => channel.id === event.channel)?.label ?? event.channel;
+    const author = displayName(event.author);
+    const where = `in ${label}${author ? ` by ${author}` : ""}`;
+    const entry = (text: string): TimelineEntry => ({
+      at: event.at,
+      kind: "status",
+      text,
+      source: event.source,
+      ...(author ? { author } : {}),
+    });
+    const withEntry = (incident: Incident, text: string): Incident => ({
+      ...incident,
+      timeline: [...incident.timeline, entry(text)].sort((a, b) => a.at.localeCompare(b.at)),
+    });
+
+    let next: Incident;
+    if (event.field === "status") {
+      if (event.value === current.status) return false;
+      next =
+        event.value === "resolved"
+          ? withEntry({ ...current, status: "resolved", resolvedAt: event.at }, `Incident resolved ${where}.`)
+          : withEntry(
+              {
+                ...current,
+                status: event.value,
+                ...(event.value === "monitoring" && !current.mitigatedAt ? { mitigatedAt: event.at } : {}),
+              },
+              `Status changed from ${current.status} to ${event.value} ${where}.`,
+            );
+    } else {
+      if (event.value === current.severity) return false;
+      const text = current.severity
+        ? `Severity changed from ${current.severity} to ${event.value} ${where}.`
+        : `Severity set to ${event.value} ${where}.`;
+      next = withEntry({ ...current, severity: event.value }, text);
+    }
+    await this.commit(next, event.channel);
+    return true;
+  }
+
+  /** The link step: what provisioning made goes into the record, and each channel hears about the others. */
+  channelsLinked(links: Partial<Incident["links"]>): void {
+    this.setState({ ...this.state, links: { ...this.state.links, ...links } });
   }
 
   // ---- Opening and Workflows ----
@@ -322,7 +562,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
   /** Starts a Workflow for this incident and tracks it in the record, so every browser sees it. */
   private async startJob(workflow: keyof typeof JOBS, params: Record<string, unknown>): Promise<void> {
     const key = JOBS[workflow];
-    const steps = workflow === OPEN_WORKFLOW ? OPENING_STEPS : POSTMORTEM_STEPS;
+    const steps =
+      workflow === OPEN_WORKFLOW
+        ? openingSteps(this.channels().flatMap((channel) => (channel.provision ? [{ name: channel.id, label: channel.provision.label }] : [])))
+        : POSTMORTEM_STEPS;
     // Our own id, recorded first, so progress that arrives before runWorkflow returns still matches.
     const workflowId = crypto.randomUUID();
     this.setJob(key, { status: "running", workflowId, steps: pendingSteps(steps) });
@@ -487,14 +730,17 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   // ---- Record changes ----
 
-  /** Writes a change from the chat, then does what the change requires: reminders, the postmortem. */
-  private async commit(next: Incident): Promise<void> {
+  /**
+   * Writes a change from the chat or a channel, then does what the change requires: reminders, the
+   * postmortem. `origin` is the channel it came from, if any (see setState).
+   */
+  private async commit(next: Incident, origin?: string): Promise<void> {
     const previous = this.state;
     let updated: Incident = { ...next };
 
     if (updated.status === "resolved") {
       updated = { ...updated, nextUpdateDue: undefined, alerts: {} };
-      this.setState(updated);
+      this.setState(updated, origin);
       if (previous.status !== "resolved") {
         await this.cancelReminders();
         await this.startJob(POSTMORTEM_WORKFLOW, { incidentId: this.name });
@@ -523,7 +769,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const schedule = nextUpdateDue && nextUpdateDue !== previous.nextUpdateDue ? nextUpdateDue : null;
     updated = { ...updated, nextUpdateDue, alerts };
 
-    this.setState(updated);
+    this.setState(updated, origin);
     if (schedule) await this.schedule(new Date(schedule), "statusUpdateDue", { due: schedule });
 
     // Knowing the service (or a better description of the impact) can turn up past incidents the
@@ -576,7 +822,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   private snapshot(state: Incident): IncidentSnapshot {
-    return { agent: "IncidentAgent", id: this.name, state };
+    return { agent: "IncidentAgent", id: this.name, state, channels: this.channelHealth(state) };
   }
 
   // ---- Activity feed ----
@@ -601,6 +847,21 @@ function describeWorkflowError(error: string): string {
   }
   if (/Failed after \d+ attempts/i.test(error)) return "Workers AI kept failing, even after retries.";
   return error.length > 200 ? `${error.slice(0, 199)}…` : error;
+}
+
+/** A channel's feed badge: its own name when the feed knows it. */
+function asSource(channel: string): Source {
+  return (SOURCES as readonly string[]).includes(channel) ? (channel as Source) : "guide";
+}
+
+/** When the record last changed a field, from its timeline (ms), so an older change from a channel loses. */
+function lastChangeAt(incident: Incident, field: "status" | "severity"): number | undefined {
+  const pattern = field === "status" ? /^(Status changed|Incident resolved)/ : /^Severity/;
+  const times = incident.timeline
+    .filter((entry) => entry.kind === "status" && pattern.test(entry.text))
+    .map((entry) => Date.parse(entry.at))
+    .filter((time) => Number.isFinite(time));
+  return times.length > 0 ? Math.max(...times) : undefined;
 }
 
 function activityEvent(item: ActivityItem): ServerEvent {

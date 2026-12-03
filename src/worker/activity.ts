@@ -15,7 +15,7 @@ type Row = {
 /** What a caller adds; the log assigns `seq`. */
 export type NewActivity =
   | { at: string; type: "message"; source: Source; author?: string; message: ChatMessage }
-  | { at: string; type: "notice"; source: Source; tone: "info" | "warning"; text: string };
+  | { at: string; type: "notice"; source: Source; tone: "info" | "warning"; text: string; simulated?: boolean };
 
 /**
  * An incident's activity feed in the agent's SQLite storage: chat messages (web now, Slack
@@ -31,7 +31,9 @@ export class ActivityLog {
   append(item: NewActivity): ActivityItem | null {
     this.ensure();
     const data =
-      item.type === "message" ? JSON.stringify(item.message) : JSON.stringify({ tone: item.tone, text: item.text });
+      item.type === "message"
+        ? JSON.stringify(item.message)
+        : JSON.stringify({ tone: item.tone, text: item.text, ...(item.simulated ? { simulated: true } : {}) });
     const messageId = item.type === "message" ? item.message.id : null;
     const author = item.type === "message" ? (item.author ?? null) : null;
     const rows = this.sql`
@@ -93,6 +95,6 @@ function toItem(row: Row): ActivityItem {
       message: JSON.parse(row.data) as ChatMessage,
     };
   }
-  const { tone, text } = JSON.parse(row.data) as { tone: "info" | "warning"; text: string };
-  return { seq: row.seq, at: row.at, type: "notice", source: row.source, tone, text };
+  const { tone, text, simulated } = JSON.parse(row.data) as { tone: "info" | "warning"; text: string; simulated?: boolean };
+  return { seq: row.seq, at: row.at, type: "notice", source: row.source, tone, text, ...(simulated ? { simulated } : {}) };
 }

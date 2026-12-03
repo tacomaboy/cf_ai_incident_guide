@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ActivityEvent, ActivityItem, Incident, RecordEvent } from "../shared/incident";
+import type { ActivityEvent, ActivityItem, ChannelHealth, Incident, RecordEvent } from "../shared/incident";
 import { agentPath } from "./api";
 
 export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "deleted";
@@ -13,6 +13,7 @@ export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "d
  */
 export function useIncidentStream(id: string) {
   const [incident, setIncident] = useState<Incident | null>(null);
+  const [channels, setChannels] = useState<ChannelHealth[]>([]);
   const [feed, setFeed] = useState<ActivityItem[]>([]);
   const [state, setState] = useState<StreamState>("connecting");
 
@@ -26,6 +27,7 @@ export function useIncidentStream(id: string) {
     let frame = 0;
 
     setIncident(null);
+    setChannels([]);
     setFeed([]);
     setState("connecting");
 
@@ -45,6 +47,7 @@ export function useIncidentStream(id: string) {
       next.addEventListener("record", (event) => {
         const body = JSON.parse((event as MessageEvent<string>).data) as RecordEvent;
         setIncident(body.state);
+        setChannels(body.channels ?? []);
       });
       next.addEventListener("activity", (event) => {
         const item = JSON.parse((event as MessageEvent<string>).data) as ActivityEvent;
@@ -90,5 +93,5 @@ export function useIncidentStream(id: string) {
     };
   }, [id]);
 
-  return { incident, feed, state };
+  return { incident, channels, feed, state };
 }

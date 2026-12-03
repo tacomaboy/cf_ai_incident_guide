@@ -177,10 +177,35 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     return this.sql<{ id: string }>`SELECT id FROM incidents`.map((row) => row.id);
   }
 
-  /** Removes one incident from the index, when it is deleted. */
+  /** Removes one incident from the index, and its webhook routes, when it is deleted. */
   forgetIncident(id: string): void {
     this.ensureSchema();
     this.sql`DELETE FROM incidents WHERE id = ${id}`;
+    this.sql`DELETE FROM channel_routes WHERE incident_id = ${id}`;
+  }
+
+  // ---- Webhook routing (#14) ----
+
+  /**
+   * Records which incident a channel's webhooks belong to, by routing key ("slack:C0123",
+   * "jira:INC-12"). Set when IncidentOpenWorkflow links a new incident's channels.
+   */
+  addRoutes(incidentId: string, keys: string[]): void {
+    this.ensureSchema();
+    for (const key of keys) {
+      this.sql`INSERT OR REPLACE INTO channel_routes (key, incident_id) VALUES (${key}, ${incidentId})`;
+    }
+  }
+
+  /** The incident each routing key belongs to; keys with no incident are left out. */
+  incidentsFor(keys: string[]): Record<string, string> {
+    this.ensureSchema();
+    const found: Record<string, string> = {};
+    for (const key of keys) {
+      const [row] = this.sql<{ incident_id: string }>`SELECT incident_id FROM channel_routes WHERE key = ${key}`;
+      if (row) found[key] = row.incident_id;
+    }
+    return found;
   }
 
   /** Every resolved incident scored against a description, best first. */
@@ -246,6 +271,10 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
       summary TEXT,
       open_action_items TEXT NOT NULL DEFAULT '[]',
       embedding TEXT
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS channel_routes (
+      key TEXT PRIMARY KEY,
+      incident_id TEXT NOT NULL
     )`;
     // Workspaces created before embeddings existed get the column added.
     const columns = this.sql<{ name: string }>`SELECT name FROM pragma_table_info('incidents')`;

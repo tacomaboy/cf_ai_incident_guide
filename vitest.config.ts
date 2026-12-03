@@ -1,5 +1,6 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { TEST_CHANNEL_SECRETS } from "./test/secrets";
 
 // `npm test` runs two projects:
 // - unit: pure code in Node (src/**/*.test.ts). Kept apart from vite.config.ts so these tests
@@ -14,7 +15,15 @@ export default defineConfig({
         test: { name: "unit", include: ["src/**/*.test.ts"], environment: "node" },
       },
       {
-        plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" }, remoteBindings: false })],
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: "./wrangler.jsonc" },
+            remoteBindings: false,
+            // Test-only stand-ins for the channel secrets (see .dev.vars.example), so the webhook
+            // routes are live and test/channels.test.ts can sign its requests.
+            miniflare: { bindings: TEST_CHANNEL_SECRETS },
+          }),
+        ],
         test: {
           name: "workers",
           include: ["test/**/*.test.ts"],

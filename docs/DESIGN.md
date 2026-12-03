@@ -71,23 +71,40 @@ A **channel** is any system people use during an incident: where they talk (web 
 
 ### One interface per channel
 
-```ts
-type ChannelId = "web" | "slack" | "jira" | "github" | "cloudflare" | "email";
+As built in #14 (`src/worker/channels/types.ts`):
 
+```ts
 interface ChannelAdapter {
-  id: ChannelId;
+  id: string;            // also the outbox's channel name and the opening step's name
+  label: string;         // "Jira", as the page shows it
+  simulated: boolean;    // a stand-in whose posts show in the chat
   /** Events this channel wants delivered, e.g. Jira skips routine timeline entries. */
-  subscribes: IncidentEvent["type"][];
-  /** Called by IncidentOpenWorkflow. Idempotent: finds an existing ticket or channel before creating one. */
-  provision?(incident: Incident): Promise<Partial<Incident["links"]>>;
-  /** Delivers one outbox event in this channel's own format. */
-  deliver?(incident: Incident, event: IncidentEvent): Promise<void>;
-  /** Turns a verified webhook into normalized inbound events, or null if it isn't ours. */
-  receive?(request: Request): Promise<InboundEvent[] | null>;
+  subscribes: readonly IncidentEvent["type"][];
+  /** Run by IncidentOpenWorkflow as its own step. Idempotent: finds an existing ticket or channel before creating one. */
+  provision?: { label: string; run(incident: Incident): Promise<Provisioned> };
+  /** Delivers one outbox event in this channel's own format. delivery.id stays the same across retries. */
+  deliver(incident: Incident, event: IncidentEvent, delivery: { id: number; attempt: number }): Promise<void>;
 }
+
+interface InboundAdapter {
+  id: string;            // served at /webhooks/<id>
+  /** Verifies the request and turns it into events. The response goes back to the sender at once. */
+  receive(request: Request): Promise<{ response: Response; events: InboundEvent[] }>;
+}
+
+/** What the registry holds: either half may be missing, e.g. while a channel isn't connected. */
+type ChannelDefinition = {
+  id: string;
+  outbound(env: Env, incident: Incident, services: ChannelServices): ChannelAdapter | null;
+  inbound?(env: Env): InboundAdapter | null;
+};
 ```
 
-The agent core only knows `Incident`, `IncidentEvent` (opened, severity or status changed, role assigned, timeline entry, suspect found, reminder, resolved, postmortem ready) and `InboundEvent` (a message or a field change, with author and source). Adding email later means writing one adapter and registering it; the agent, the Workflows and the UI don't change.
+The agent core only knows `Incident`, `IncidentEvent` and `InboundEvent`. `IncidentEvent` is worked out by comparing the record before and after each change (`eventsBetween` in `events.ts`): opened, severity or status changed, resolved, role confirmed, timeline entry, action item added, suspect found or updated, reminder, links changed, postmortem ready. `InboundEvent` is a message or a status or severity change, with its author, source, the routing key that finds its incident (`slack:<channel id>`, `jira:<issue key>`) and whether the Guide wrote it itself.
+
+The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
+
+**Simulated channels.** Until Slack and Jira are connected (#15, #16), `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for them. They subscribe and format like the real ones, but post what they would have sent into the incident's chat, badged with the channel and marked "simulated", and their opening steps report that they're simulated. They go through the same outbox, so the order, retries and parking are the real ones. Only one workspace, named by the `CHANNELS_WORKSPACE` secret, will get the real Slack and Jira; every other workspace keeps the simulated ones, so visitors to the public demo can't post into the demo Slack or Jira.
 
 ### MCP for actions, webhooks for events
 
@@ -104,6 +121,17 @@ When the agent changes the record, it writes the change and one outbox row per s
 - **No echo loops.** Inbound events written by the Guide's own Slack bot or Jira integration user are ignored.
 - **No duplicates.** Slack retries a webhook that isn't acknowledged within 3 seconds, so the Worker acknowledges immediately and the agent drops event ids it has already seen.
 - **Conflicts.** The record wins, but changes made in Jira (status, assignee, priority) are applied to it when they are newer, noted on the timeline with author and source, and fanned out to the other channels (not back to Jira).
+
+**As built (#14):**
+
+- **One transaction.** The agent's `setState` is the one way the record changes. It works out the change's events, and writes the record and one outbox row per event per subscribed channel in one `transactionSync`, so a change and its deliveries are saved together or not at all. Changes that aren't news for the channels (bringing an old record up to the current shape) skip the outbox.
+- **Order.** Each channel's rows go out oldest first, one at a time, and a channel's next row waits until the one before it is delivered. Delivery runs after every change, when the agent starts (to finish what a restart interrupted), and when a booked retry falls due.
+- **Retries.** A failed row is tried again after 5 s, 30 s, 2 min and 10 min, booked on the agent's scheduler. The fifth failure parks the channel: nothing more goes to it until someone presses **Retry** on the page (`POST /agents/incident-agent/:id/channels`), so nothing is skipped and the order holds. The row's id stays the same across attempts, for the adapter to use as an idempotency key.
+- **Health.** The record snapshot carries each channel's health (simulated or not, updates waiting, parked and the last error). The page shows a parked channel in the alert bar as "Jira out of sync", with the error and a Retry button.
+- **Webhooks.** `POST /webhooks/<channel>` checks the sender's signature (Slack's signing secret over the timestamp and body, refused after 5 minutes; Jira's `X-Hub-Signature` HMAC) and answers at once, then routes the events in `waitUntil`. The `CHANNELS_WORKSPACE`'s `TeamAgent` keeps a routing table from each key to its incident, filled by the opening Workflow's `link` step and cleared when the incident is deleted.
+- **Duplicates.** The agent keeps the ids it has handled per channel. A Slack message's id is its channel and timestamp, which Slack's retries and the second copy it sends as an `app_mention` share; a Jira comment's id is the comment's, and a field change's is Jira's delivery id (the same across Jira's retries) plus the field.
+- **Echoes.** Slack events from the installation's own bot user (`authorizations[0].user_id`) and Jira events by the integration user (`JIRA_ACCOUNT_ID`) are dropped.
+- **Newer wins.** A status or severity change from a channel applies only if the incident isn't resolved and it is no older than the last change to that field: the newest on the timeline, or the newest any channel reported, which the agent keeps even when it matched the record. Webhooks can arrive out of order, so a change undone in Jira mustn't win by arriving after its undo. It is noted on the timeline ("Status changed from investigating to identified in Jira by Priya.") and goes to every channel but the one it came from.
 
 ## Web app transport: HTTP in, SSE out
 
@@ -155,7 +183,7 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 
-**Built so far (#4):** `record` and `similar` work. `jira`, `slack`, `link`, `signals` and `changes` run as steps that report "not connected yet" and name their issue, so the web view shows the whole plan; each gets its body when its channel lands (#14 to #19).
+**Built so far (#4, #14):** `record` and `similar` work. Since #14 there is one step per channel that provisions something, taken from the channel registry in its order (`jira`, then `slack`); while they're simulated they report "Simulated: Jira isn't connected, so its posts show in the chat". `link` puts what they made into the record and saves their routing keys, or reports "Nothing to link". `signals` and `changes` report "not connected yet" and name their issue (#19, #17), so the web view shows the whole plan.
 
 **Missed callbacks.** When an agent starts, and on `GET /agents/incident-agent/:id/jobs`, it asks the Workflows engine how each job it shows as running really stands. If a run finished or failed while the agent missed the callback, for example during a redeploy, the record is settled from the engine's answer instead of showing "running" forever.
 
@@ -395,6 +423,8 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 
 - **Deleting.** In production `Agent.destroy()` ends the agent and the next request starts a blank one (checked on the deployed app). The test runtime keeps the wiped instance running, so the tests check that its tables are gone instead of reading the record back.
 - **Restarting.** `evictDurableObject` won't evict an agent that a finished Workflow run still holds a stub to, so the restart test calls `onStart()`, which is what a restart runs, and checks that the agent catches up on a callback it missed.
+- **A channel added for a test.** `test/channels.test.ts` adds a stub channel with the registry's `registerChannel`; the tests, the agents and the Workflows share one module instance, so the agent and the opening Workflow pick it up. The test secrets for the webhook routes are bound in `vitest.config.ts` from `test/secrets.ts` (made-up values).
+- **A booked retry** isn't waited for. Most tests make the waiting rows due and call the agent's delivery callback; one makes the booking itself due and fires the agent's alarm, so the run sees its own booking still listed, as it does in production, and must book the next retry anyway.
 - **A failing step** is mocked with the Workflows test API (`introspectWorkflow`, `mockStepError`). The local engine also prints that error as an uncaught exception; that is expected.
 
 ## Requirements coverage

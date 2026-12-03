@@ -1,7 +1,7 @@
 import { routeAgentRequest } from "agents";
 import { handleDeletion } from "./deletion";
 import { checkAiLimit } from "./limits";
-import { handleJiraWebhook, handleSlackWebhook } from "./webhooks";
+import { handleWebhook } from "./webhooks";
 
 export { IncidentAgent } from "./agents/incident-agent";
 export { TeamAgent } from "./agents/team-agent";
@@ -9,14 +9,15 @@ export { IncidentOpenWorkflow } from "./workflows/incident-open";
 export { PostmortemWorkflow } from "./workflows/postmortem";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/api/health") {
       return Response.json({ ok: true, service: "incident-guide" });
     }
-    if (pathname === "/webhooks/slack") return handleSlackWebhook(request);
-    if (pathname === "/webhooks/jira") return handleJiraWebhook(request);
+    // POST /webhooks/slack, /webhooks/jira: verified, answered at once, then routed to the incident.
+    const webhook = await handleWebhook(request, env, ctx, pathname);
+    if (webhook) return webhook;
 
     // DELETE /api/incidents/:id and /api/workspaces/:id
     const deletion = await handleDeletion(request, env, pathname);

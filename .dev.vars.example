@@ -6,6 +6,11 @@
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
 # stands in for it (see "Demo environment" in docs/DESIGN.md).
 
+# The one workspace whose incidents use the real Slack and Jira once they're connected (#14);
+# every other workspace's incidents get the simulated ones. Inbound webhooks are routed to it.
+# It's the id in that browser's localStorage ("incident-guide.workspace").
+CHANNELS_WORKSPACE=
+
 # Slack (#15): the bot token, and the signing secret that verifies Events API requests.
 SLACK_BOT_TOKEN=
 SLACK_SIGNING_SECRET=
@@ -17,6 +22,8 @@ JIRA_PROJECT_KEY=
 JIRA_EMAIL=
 JIRA_API_TOKEN=
 JIRA_WEBHOOK_SECRET=
+# The integration user's account id, so the Guide's own Jira changes don't come back as news.
+JIRA_ACCOUNT_ID=
 
 # GitHub (#17): a read-only fine-grained token for the services' repositories.
 GITHUB_TOKEN=
