@@ -170,6 +170,13 @@ describe("roleStated", () => {
     ["comms", "Priya", "Priya, Sam is on comms"],
     ["comms", "Sam", "Comms is Priya, Sam"],
     ["comms", "Priya", "Checkout is down, Sam and Ana are on comms"],
+    // A person who starts a clause of their own isn't added to the role before.
+    ["commander", "Priya", "IC is Sam and I handle comms"],
+    ["commander", "Priya", "IC is Sam and Priya handles comms"],
+    ["commander", "Priya", "IC is Sam and Priya on comms"],
+    ["comms", "Sam", "IC is Sam and I handle comms"],
+    // After a handoff, the next role belongs to whoever handed it over.
+    ["comms", "Sam", "I'm handing IC to Sam and taking comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -286,6 +293,15 @@ describe("roleStated", () => {
     ["comms", "Sam", "Comms: Priya, Sam and Ana"],
     ["comms", "Ana", "Comms: Priya, Sam, and Ana"],
     ["comms", "Sam", "Priya, Sam is on comms"],
+    ["commander", "Sam", "IC is Sam and I handle comms"],
+    ["comms", "Priya", "IC is Sam and I handle comms"],
+    ["comms", "Priya", "IC is Sam and Priya handles comms"],
+    ["comms", "Priya", "IC is Sam and Priya on comms"],
+    ["comms", "Priya", "Comms: Sam and Priya for now"],
+    ["comms", "Priya", "Comms: Sam and I"],
+    ["commander", "Sam", "I'm handing IC to Sam and taking comms"],
+    ["comms", "Priya", "I'm handing IC to Sam and taking comms"],
+    ["comms", "Ana", "I'm handing IC to Sam and comms is Ana"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -434,6 +450,18 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role the writer denied after naming it", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "IC isn't me, I'm on comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("doesn't join a writer who starts their own clause to the role before", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "IC is Sam and I handle comms", "", "Priya")).toEqual(["Priya on comms"]);
+  });
+
+  it("keeps the writer's next role after handing one over", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm handing IC to Sam and taking comms", "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
   });
 
   it("answers only the role the Guide asked about", () => {

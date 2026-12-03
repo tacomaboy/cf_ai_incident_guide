@@ -175,8 +175,15 @@ function onlyCapitalised(sentence: Token[], index: number, refs: Set<string>): b
 /** Whether a word starts a clause of its own: "I'm", "Priya's", or "Ana" in "Ana is on ops". */
 function opensClause(sentence: Token[], index: number): boolean {
   const { word, raw } = sentence[index]!;
-  return ["i'm", "i'll", "i've"].includes(word) || /'s$/i.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
+  if (["i'm", "i'll", "i've", "i'd"].includes(word) || /'s$/i.test(raw)) return true;
+  const next = sentence[index + 1]?.word;
+  if (next === undefined || ROLE_JOINERS.has(next)) return false;
+  // "Ana is on ops", or a verb of its own: "I deal with comms".
+  return COPULAS.has(next) || !(LINKING_WORDS.has(next) || AFTER_NAME.has(next));
 }
+
+/** Words that may follow a person without starting a clause: "Sam and Priya for now", "Ana too". */
+const AFTER_NAME = new Set("too also both together today tonight now right here until till then again".split(" "));
 
 /** Whether a word can be part of a name: capitalised, or a word of the person's own name ("shah"). */
 function namePart(token: Token, refs: Set<string>): boolean {
@@ -214,7 +221,7 @@ function positions(sentence: Token[], from: number, to: number): number[] {
 }
 
 /** Who a role mention is about, and, when that person comes after the role, where they end. */
-type Subject = { words: Set<string>; endsAt?: number; denied?: boolean };
+type Subject = { words: Set<string>; endsAt?: number; denied?: boolean; actor?: Subject };
 
 /**
  * Who a role mention is about, judged for `refs` (the person being assigned): the nearest
@@ -236,16 +243,34 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
       ? subjectAfter(sentence, mention, mentions, refs)
       : subjectOf(sentence, previous, mentions, refs);
   }
-  const taken = previous ? subjectOf(sentence, previous, mentions, refs).endsAt : undefined;
-  const before = positions(sentence, Math.max(previous?.end ?? 0, taken ?? 0), mention.start);
+  const prior = previous ? subjectOf(sentence, previous, mentions, refs) : undefined;
+  const before = positions(sentence, Math.max(previous?.end ?? 0, prior?.endsAt ?? 0), mention.start);
+
+  // "I'm handing IC to Sam and taking comms": a role joined after a handoff goes to whoever
+  // handed the first one over.
+  if (prior?.actor && joinsRoles(before.map((i) => sentence[i]!)) && !namesItsOwn(sentence, mention, mentions, refs)) {
+    return prior.actor;
+  }
 
   // "I'm handing IC over to Sam": a role handed to someone is theirs, not the one handing it.
   const breakAt = before.findLastIndex((i) => CLAUSE_BREAKS.has(sentence[i]!.word));
   if (before.slice(breakAt + 1).some((i) => HANDOFF_VERBS.test(sentence[i]!.word))) {
     const recipient = subjectAfter(sentence, mention, mentions, refs, { mode: "handed" });
-    if (recipient.words.size > 0) return recipient;
+    if (recipient.words.size > 0) {
+      return { ...recipient, actor: subjectBefore(sentence, before, mention, mentions, refs) };
+    }
   }
+  return subjectBefore(sentence, before, mention, mentions, refs) ?? subjectAfter(sentence, mention, mentions, refs);
+}
 
+/** The person a role is about found before it, among the tokens at `before`, if any. */
+function subjectBefore(
+  sentence: Token[],
+  before: number[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+): Subject | undefined {
   for (let n = before.length - 1; n >= 0; n -= 1) {
     const i = before[n]!;
     if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
@@ -292,7 +317,7 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
     }
     return { words: subject };
   }
-  return subjectAfter(sentence, mention, mentions, refs);
+  return undefined;
 }
 
 /** The first role mention that starts at or after `from`. */
@@ -360,15 +385,22 @@ function subjectAfter(
         if (NEGATION.test(word)) denied = true;
         continue;
       }
-      // Past a word that wasn't taken for a person ("sam" in "IC is sam and I'm on comms", when
-      // checking someone else), a person who starts a clause of their own belongs to that clause.
-      if (skipped && opensClause(sentence, i)) break;
       const at = (k: number) => sentence[after[k]!]!;
       // Where the name starting at `k` ends: "Shah" in "Priya Shah".
       const nameEnd = (k: number) => {
         if (namePart(at(k), refs)) while (k + 1 < after.length && namePart(at(k + 1), refs)) k += 1;
         return k;
       };
+      // Whether the person whose name ends at `k` starts a clause of their own ("and I handle
+      // comms", "and Ana is on ops"), or has only small words between them and the next role
+      // ("and Priya on comms"), so they belong to what follows.
+      const startsNext = (k: number) =>
+        opensClause(sentence, after[k]!) ||
+        (next !== undefined &&
+          after.slice(k + 1).every((j) => LINKING_WORDS.has(sentence[j]!.word) || AFTER_NAME.has(sentence[j]!.word)));
+      // Past a word that wasn't taken for a person ("sam" in "IC is sam and I'm on comms", when
+      // checking someone else), such a person belongs to the clause they start.
+      if (skipped && startsNext(nameEnd(n))) break;
       const words = new Set<string>();
       let end = nameEnd(n);
       for (let k = n; k <= end; k += 1) words.add(at(k).word);
@@ -381,7 +413,7 @@ function subjectAfter(
         if (viaAnd) start += 1;
         if (start === k + 1 || start >= after.length || !couldBeAPerson(sentence, after[start]!, refs)) break;
         const last = nameEnd(start);
-        if (opensClause(sentence, after[last]!)) break;
+        if (startsNext(last)) break;
         for (let j = start; j <= last; j += 1) listed.push(at(j).word);
         if (viaAnd) {
           for (const word of listed.splice(0)) words.add(word);
