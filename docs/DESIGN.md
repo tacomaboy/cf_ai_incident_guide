@@ -129,7 +129,7 @@ On connect the agent sends the record, then the activity the browser hasn't seen
 - **Channel health** ("Jira out of sync") needs the outbox (#14).
 - **Confirm or rule out** buttons on suspected changes need the change checks (#17).
 
-**Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" proposes the role for whoever wrote it, and only that person can confirm it (see "Roles are confirmed by the person named" under "How the LLM updates the record"). Incident ids are random UUIDs, so links can't be guessed.
+**Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" proposes the role for whoever wrote it, and only that person can confirm it (see "Roles are confirmed by the person named" under "How the LLM updates the record"). Incident ids are random UUIDs, so links can't be guessed. Names are taken as given everywhere: whoever posts as "Sam" is Sam, and matching names across spellings is best effort (decided 2026-12-03, #37). A production system would tie names to signed-in user ids. The review rules in CLAUDE.md and AGENTS.md tell Claude's and Codex's reviews not to flag name spoofing or name variants.
 
 **Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
 
