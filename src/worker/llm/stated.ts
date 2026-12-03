@@ -399,6 +399,26 @@ function answersWith(person: string, message: string, writer: string): boolean {
   return named;
 }
 
+/** A clause that asks something yes-or-no when its sentence ends in "?": "Is Sam IC, or are you?" */
+const YES_NO_OPENER = /^\s*(?:is|are|am|was|were|will|would|can|could|should|do|does|did|has|have)\b/i;
+
+/**
+ * Whether the Guide's reply asks about `role` ("Who is on comms?", "Let me know who is IC"), not
+ * just mentions it ("Sam is IC. Who is on comms?" asks only about comms). Each clause counts on
+ * its own, so "Sam is IC, who is on comms?" asks only about comms too.
+ */
+function askedAbout(role: Role, reply: string): boolean {
+  return sentences(reply).some((sentence) =>
+    sentence.text
+      .split(/[,;]|\b(?:and|but)\b/i)
+      .some(
+        (clause) =>
+          ROLE_WORDS[role].test(clause) &&
+          (/\bwho\b|\?/i.test(clause) || (sentence.asks && YES_NO_OPENER.test(clause))),
+      ),
+  );
+}
+
 /**
  * Whether `role` may go to `person`: a sentence of the message gives it to them ("I'm IC",
  * "Ana is on comms"), or the Guide just asked about the role and the message is a short answer
@@ -413,7 +433,7 @@ export function roleStated(
 ): boolean {
   const writer = author ?? UNNAMED_WRITER;
   if (givesRole(role, person, message, writer)) return true;
-  return ROLE_WORDS[role].test(previousGuideReply) && answersWith(person, message, writer);
+  return askedAbout(role, previousGuideReply) && answersWith(person, message, writer);
 }
 
 const ROLE_TITLES: Record<Role, string> = { commander: "as incident commander", comms: "on comms", ops: "on ops" };

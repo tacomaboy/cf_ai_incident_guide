@@ -269,6 +269,29 @@ describe("roleStated", () => {
       expect(roleStated("comms", "Priya", "Priya is", askIc, "Priya")).toBe(false);
     });
 
+    it.each([
+      ["Sam is IC. Who is on comms?", "comms"],
+      ["Sam is IC, who is on comms?", "comms"],
+      ["Sam is IC and who is on comms?", "comms"],
+      ["Who is IC, and who is on comms?", "commander"],
+      ["Who is IC, and who is on comms?", "comms"],
+      ["Who is on comms and ops?", "ops"],
+      ["Is Sam IC, or are you?", "commander"],
+      ["Are you on comms?", "comms"],
+      ["Let me know who is on comms.", "comms"],
+    ] as const)("counts a role the Guide asked about: %j asks about %s", (reply, role) => {
+      expect(roleStated(role, "Priya", "me", reply, "Priya")).toBe(true);
+    });
+
+    it.each([
+      ["Sam is IC. Who is on comms?", "commander"],
+      ["Sam is IC, who is on comms?", "commander"],
+      ["Sam is IC and who is on comms?", "commander"],
+      ["Noted, Sam is running the incident.", "commander"],
+    ] as const)("doesn't count a role the Guide only stated: %j doesn't ask about %s", (reply, role) => {
+      expect(roleStated(role, "Priya", "me", reply, "Priya")).toBe(false);
+    });
+
     it("calls an unnamed writer what the prompt calls them", () => {
       expect(roleStated("commander", "the reporter", "me", askIc)).toBe(true);
     });
@@ -334,6 +357,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("lists nothing once the writer's own role is recorded", () => {
     const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
     expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
+  });
+
+  it("answers only the role the Guide asked about", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "me", "Sam is IC. Who is on comms?", "Priya")).toEqual(["Priya on comms"]);
   });
 
   it("reads a role and its short form in brackets as one", () => {
