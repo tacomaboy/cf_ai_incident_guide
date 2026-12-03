@@ -118,19 +118,90 @@ function referencesTo(person: string, writer: string): Set<string> {
 }
 
 /**
+ * Words that sit between a person and their role without being either: "Sam is on comms",
+ * "I'm the IC", "Ana will be handling comms", "Sam's our IC", "IC is Sam".
+ */
+const LINKING_WORDS = new Set(
+  (
+    "is am are was were will be been being now also currently going to the our my on as in of for " +
+    "handling handles handle covering covers cover owning owns own doing does do managing manages manage " +
+    "running runs run taking takes take took leading leads lead has have had got can"
+  ).split(" "),
+);
+
+/** Where one part of a sentence ends and the next, with its own subject, begins. */
+const CLAUSE_BREAKS = new Set([",", "but"]);
+
+type Token = { word: string; start: number; end: number };
+type Span = { start: number; end: number };
+
+/** A sentence's words (lower case, "Sam's" as "sam") and commas, with where each is. */
+function tokens(text: string): Token[] {
+  return [...text.matchAll(/[\p{L}\p{N}']+|,/gu)].map((match) => ({
+    word: match[0].toLowerCase().replace(/'s$/, ""),
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+/**
+ * The first word in `sequence` that isn't a linking word, with anyone joined to it by "and"
+ * ("Sam and Ana"); none if a clause break comes first.
+ */
+function firstSubject(sequence: Token[]): Set<string> {
+  const subject = new Set<string>();
+  for (let i = 0; i < sequence.length; i += 1) {
+    const word = sequence[i]!.word;
+    if (CLAUSE_BREAKS.has(word)) break;
+    if (LINKING_WORDS.has(word)) continue;
+    subject.add(word);
+    for (let j = i + 1; sequence[j]?.word === "and" && sequence[j + 1]; j += 2) {
+      const joined = sequence[j + 1]!.word;
+      if (CLAUSE_BREAKS.has(joined) || LINKING_WORDS.has(joined)) break;
+      subject.add(joined);
+    }
+    break;
+  }
+  return subject;
+}
+
+/**
+ * Who a role mention is about: the nearest person before it in its clause ("Sam is IC",
+ * "I'm on comms"), or, with nobody before it, the first one after ("IC is Sam", "IC: Priya").
+ * The search stops at the previous or next role mention, so in "Sam is IC and I'm on comms"
+ * the IC is Sam and comms is the writer.
+ */
+function subjectOf(sentence: Token[], mention: Span, mentions: Span[]): Set<string> {
+  const previous = Math.max(0, ...mentions.filter((other) => other.end <= mention.start).map((other) => other.end));
+  const before = sentence.filter((token) => token.start >= previous && token.end <= mention.start);
+  const found = firstSubject(before.reverse());
+  if (found.size > 0) return found;
+  const next = Math.min(Infinity, ...mentions.filter((other) => other.start >= mention.end).map((other) => other.start));
+  return firstSubject(sentence.filter((token) => token.start >= mention.end && token.end <= next));
+}
+
+/**
  * True when a sentence of the message gives `role` to `person`: it mentions the role without
- * asking ("Who is IC?") or negating ("I'm not IC"), and it names that person ("Sam is IC") or,
- * for the writer, says "I" ("I'm IC").
+ * asking ("Who is IC?") or negating ("I'm not IC"), and the mention is about that person
+ * ("Sam is IC") or, for the writer, about "I" ("I'm IC").
  */
 function givesRole(role: Role, person: string, message: string, writer: string): boolean {
-  const mention = new RegExp(ROLE_WORDS[role].source, "gi");
   const refs = referencesTo(person, writer);
-  return sentences(message).some(
-    (sentence) =>
-      !sentence.asks &&
-      [...sentence.text.matchAll(mention)].some((match) => !negated(sentence.text, match.index)) &&
-      words(sentence.text).some((word) => refs.has(word)),
-  );
+  return sentences(message).some((sentence) => {
+    if (sentence.asks) return false;
+    const spans = (r: Role) =>
+      [...sentence.text.matchAll(new RegExp(ROLE_WORDS[r].source, "gi"))].map((match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+      }));
+    const mentions = ROLES.flatMap(spans);
+    const sentenceTokens = tokens(sentence.text);
+    return spans(role).some(
+      (mention) =>
+        !negated(sentence.text, mention.start) &&
+        [...subjectOf(sentenceTokens, mention, mentions)].some((word) => refs.has(word)),
+    );
+  });
 }
 
 /**

@@ -98,6 +98,13 @@ describe("roleStated", () => {
     ["commander", "Priya", "Nobody is IC yet"],
     ["commander", "Priya", "Sam is IC"],
     ["commander", "Sam", "I'm IC"],
+    // Two people in one sentence: each role goes only to its own subject.
+    ["commander", "Priya", "sev 1, Sam is IC and I'm on comms"],
+    ["comms", "Sam", "sev 1, Sam is IC and I'm on comms"],
+    ["commander", "Priya", "I'm on comms and Sam is IC"],
+    ["comms", "Sam", "I'm on comms and Sam is IC"],
+    ["commander", "Priya", "I think Sam is IC"],
+    ["commander", "Priya", "sam is IC and I'm on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -107,6 +114,18 @@ describe("roleStated", () => {
     ["commander", "Sam", "Sam is IC and I'm on comms"],
     ["comms", "Priya", "Sam is IC and I'm on comms"],
     ["commander", "Priya", "Who is IC? I am, I'm running this."],
+    ["commander", "Sam", "I'm on comms and Sam is IC"],
+    ["comms", "Priya", "I'm on comms and Sam is IC"],
+    ["commander", "Sam", "I think Sam is IC"],
+    ["comms", "Sam", "Sam and Ana are on comms"],
+    ["comms", "Ana", "Sam and Ana are on comms"],
+    ["comms", "Priya", "I'm handling comms"],
+    ["commander", "Priya", "I'm the IC"],
+    ["commander", "Sam", "Sam's our IC"],
+    ["commander", "Sam", "IC is Sam"],
+    ["commander", "Priya", "IC: Priya"],
+    ["commander", "Priya", "IC is me, Sam is on ops"],
+    ["ops", "Sam", "IC is me, Sam is on ops"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -197,5 +216,20 @@ describe("statedButUnrecorded", () => {
 
   it("names an unnamed writer as the prompt does", () => {
     expect(statedButUnrecorded(empty, "I'm on comms", "")).toEqual(["the reporter on comms"]);
+  });
+});
+
+describe("statedButUnrecorded with two people in one sentence", () => {
+  const message = "sev 1, Sam is IC and I'm on comms";
+
+  it("doesn't ask to replace a commander someone else was named as", () => {
+    expect(statedButUnrecorded({ severity: "SEV1", roles: { commander: "Sam" } }, message, "", "Priya")).toEqual([
+      "Priya on comms",
+    ]);
+  });
+
+  it("lists nothing once the writer's own role is recorded", () => {
+    const record = { severity: "SEV1" as const, roles: { commander: "Sam", comms: "Priya" } };
+    expect(statedButUnrecorded(record, message, "", "Priya")).toEqual([]);
   });
 });
