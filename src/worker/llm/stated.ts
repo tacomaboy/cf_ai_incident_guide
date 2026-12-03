@@ -250,17 +250,23 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
     const i = before[n]!;
     if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
     if (!couldBeAPerson(sentence, i, refs)) continue;
-    if (onlyCapitalised(sentence, i, refs)) {
-      // "Current IC is Sam", "New IC: Sam": a person named right after the role wins.
-      const named = subjectAfter(sentence, mention, mentions, refs, { mode: "named" });
-      if (named.words.size > 0) return named;
-    }
     const at = (k: number) => sentence[before[k]!]!;
     // Where the name ending at `k` starts: "Priya" in "Priya Shah".
     const nameStart = (k: number) => {
       if (namePart(at(k), refs)) while (k >= 1 && namePart(at(k - 1), refs)) k -= 1;
       return k;
     };
+    // "Sam has taken over from me as IC", "Sam is replacing me as IC": the person the role passes
+    // from isn't its holder, so look further back.
+    if (nameStart(n) >= 1 && OUTGOING.test(at(nameStart(n) - 1).word)) {
+      n = nameStart(n);
+      continue;
+    }
+    if (onlyCapitalised(sentence, i, refs)) {
+      // "Current IC is Sam", "New IC: Sam": a person named right after the role wins.
+      const named = subjectAfter(sentence, mention, mentions, refs, { mode: "named" });
+      if (named.words.size > 0) return named;
+    }
     const subject = new Set<string>();
     let first = nameStart(n);
     for (let k = first; k <= n; k += 1) subject.add(at(k).word);
@@ -294,6 +300,9 @@ function namesItsOwn(sentence: Token[], mention: Span, mentions: Span[], refs: S
   const first = positions(sentence, mention.end, nextMention(mentions, mention.end)?.start ?? Infinity)[0];
   return first !== undefined && (COPULAS.has(sentence[first]!.word) || couldBeAPerson(sentence, first, refs));
 }
+
+/** Words right before someone a role passes from: "taken over from me", "replacing Sam". */
+const OUTGOING = /^(?:from|for|replac(?:e|es|ing|ed)|reliev(?:e|es|ing|ed)|succeed(?:s|ing|ed)?)$/;
 
 /** Verbs that hand a role to someone else: "I'm handing IC over to Sam", "I'll pass comms to Ana". */
 const HANDOFF_VERBS =

@@ -149,6 +149,12 @@ describe("roleStated", () => {
     ["comms", "Priya", "I'll pass comms to Ana"],
     ["commander", "Sam", "Sam handed IC to me"],
     ["comms", "Priya", "I'm handing IC and comms to Sam"],
+    // In a takeover, the person the role passes from isn't its holder.
+    ["commander", "Priya", "Sam has taken over from me as IC"],
+    ["commander", "Priya", "Sam is replacing me as IC"],
+    ["commander", "Priya", "Sam is covering for me as IC"],
+    ["commander", "Sam", "I'm standing in for Sam as IC"],
+    ["commander", "Priya Shah", "Ana is replacing Priya Shah as IC"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -244,6 +250,12 @@ describe("roleStated", () => {
     ["comms", "Ana", "Sam is IC, I'm handing comms to Ana"],
     ["commander", "Sam", "I'm handing over to Sam as IC"],
     ["commander", "Priya", "I'm taking IC from Sam"],
+    ["commander", "Sam", "Sam has taken over from me as IC"],
+    ["commander", "Sam", "Sam is replacing me as IC"],
+    ["commander", "Sam", "Sam is covering for me as IC"],
+    ["commander", "Priya", "I'm standing in for Sam as IC"],
+    ["commander", "Ana", "Ana is replacing Priya Shah as IC"],
+    ["commander", "Sam", "Sam relieved me as IC"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -377,6 +389,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to replace the person a role was handed to", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I'm handing IC over to Sam", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to replace someone who took the role over from the writer", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "Sam has taken over from me as IC", "", "Priya")).toEqual([]);
   });
 
   it("answers only the role the Guide asked about", () => {
