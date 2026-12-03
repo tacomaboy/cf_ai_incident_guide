@@ -21,8 +21,9 @@ export class PostmortemWorkflow extends TrackedWorkflow<PostmortemParams> {
 
     const times = await this.track(step, "timeline", async () => {
       const value = responseTimes(incident);
-      const parts = [`detected after ${value.minutesToDetect} min`];
-      if (value.minutesToMitigate !== undefined) parts.push(`mitigated after ${value.minutesToMitigate} min`);
+      const minutes = (n: number | undefined) => (n === undefined ? "not recorded" : `${n} min`);
+      const parts = [`time to detect ${minutes(value.minutesToDetect)}`];
+      if (value.mitigated) parts.push(`time to mitigate ${minutes(value.minutesToMitigate)}`);
       return { value, detail: parts.join(", ") };
     });
 

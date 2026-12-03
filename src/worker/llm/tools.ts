@@ -68,7 +68,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
   return {
     add_timeline_event: tool({
       description:
-        "Add an event to the incident timeline: what was detected, found, done, or communicated, and when.",
+        "Add an event to the incident timeline: what was detected, found, done, or communicated, and when. A detection is the problem starting: its `at` is required and is when the problem started, as the user said it (\"since 7:40 PM\", \"for the last 15 minutes\"), or now if they didn't say.",
       inputSchema: z.object({
         text: z.string().describe("One short sentence."),
         kind: z.enum(["detection", "finding", "action", "comms"]),
@@ -77,16 +77,34 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ text, kind, at }): Promise<ToolResult> => {
         const clean = cleanText(text, MAX_TEXT, "text");
         if (!clean.ok) return clean;
+        // Testing showed the model writing "since 7:40 PM" into the text and leaving `at` out,
+        // which made the incident start when it was reported. The start drives every response time.
+        if (kind === "detection" && !at?.trim()) {
+          return {
+            ok: false,
+            error:
+              "A detection needs `at`: when the problem started, as the user said it (\"since 7:40 PM\" is 7:40 PM today, \"for the last 15 minutes\" is 15 minutes before now), or the current time if they didn't say. Call again with `at`.",
+          };
+        }
         const time = parseTime(at, now());
         if (!time.ok) return time;
+        // The model sometimes records the same event twice in one turn; keep the first.
+        const duplicate = record.read().timeline.some(
+          (entry) =>
+            entry.kind === kind &&
+            sameText(entry.text, clean.value) &&
+            Math.abs(Date.parse(entry.at) - Date.parse(time.value)) <= 2 * 60_000,
+        );
+        if (duplicate) return { ok: true, message: "That event is already on the timeline." };
         await update((incident) => {
           const next = appendTimeline(incident, timelineEntry(kind, clean.value, time.value));
           if (kind !== "detection") return next;
-          // The incident started no later than its first detection.
+          // The incident started no later than its earliest detection. When it was detected
+          // (reported) is when the incident was opened, so it is set there, not here.
           return {
             ...next,
-            detectedAt: earliest(incident.detectedAt, time.value),
             startedAt: earliest(incident.startedAt, time.value),
+            detectedAt: incident.detectedAt ?? now().toISOString(),
           };
         });
         return { ok: true, message: `Added ${kind === "action" ? "an" : "a"} ${kind} event at ${time.value}.` };
@@ -127,6 +145,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (current.status === status) return { ok: true, message: `Status was already ${status}.` };
         const time = parseTime(when, now());
         if (!time.ok) return time;
+        const beforeStart = startsAfter(current, time.value);
+        if (beforeStart) return beforeStart;
         const text = `Status changed from ${current.status} to ${status}.`;
         const at = time.value;
         await update((incident) =>
@@ -220,6 +240,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         }
         const time = parseTime(at, now());
         if (!time.ok) return time;
+        const beforeStart = startsAfter(current, time.value);
+        if (beforeStart) return beforeStart;
         await update((incident) =>
           appendTimeline(
             { ...incident, status: "resolved", resolvedAt: time.value },
@@ -229,6 +251,18 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         return { ok: true, message: `Resolved at ${time.value}.` };
       },
     }),
+  };
+}
+
+/**
+ * A status change dated before the incident started can't be right: usually the start was
+ * recorded too late. The rejection tells the model how to fix that, so it can retry.
+ */
+function startsAfter(incident: Incident, at: string): { ok: false; error: string } | null {
+  if (at >= incident.startedAt) return null;
+  return {
+    ok: false,
+    error: `${at} is before the incident started (${incident.startedAt}, as recorded). If the problem started earlier, first add a detection event with the time it started, then call this again. Otherwise check the time.`,
   };
 }
 
@@ -243,6 +277,11 @@ export function userAskedToResolve(message: string, previousGuideReply: string):
   if (/\b(resolve|resolved|close (it|this|the incident|out)|mark (it|this) (as )?(resolved|closed)|all clear)\b/.test(text)) return true;
   const askedAboutResolving = /\bresolv|\bclose\b/i.test(previousGuideReply);
   return askedAboutResolving && /^\s*(yes|yep|yeah|yup|y|sure|ok(ay)?|go ahead|do it|please( do)?|confirmed?|correct)\b/.test(text);
+}
+
+function sameText(a: string, b: string): boolean {
+  const normal = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return normal(a) === normal(b);
 }
 
 function earliest(current: string | undefined, candidate: string): string {
