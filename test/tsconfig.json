@@ -1,0 +1,9 @@
+{
+  // Tests that run inside the Workers runtime (the "workers" project in vitest.config.ts).
+  "extends": "../tsconfig.worker.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "types": ["../worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["./**/*.ts", "../src/worker", "../src/shared"]
+}

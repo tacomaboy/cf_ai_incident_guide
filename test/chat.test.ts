@@ -1,0 +1,253 @@
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { IncidentAgent } from "../src/worker/agents/incident-agent";
+import { agent, chat, feed, newClient, newId, postChat, record, request, settled, WORKSPACE } from "./app";
+import { fakeWorkersAI } from "./fake-ai";
+
+/**
+ * The IncidentAgent through its chat: opening an incident, the record tools the model calls,
+ * the checks on what the model may change, and the reminders those changes book.
+ */
+
+afterEach(() => vi.restoreAllMocks());
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+/** Runs code inside the incident's agent, as the agent. */
+async function inside<T>(id: string, run: (instance: IncidentAgent) => T | Promise<T>): Promise<T> {
+  return runInDurableObject(await agent(id), run);
+}
+
+describe("opening an incident", () => {
+  it("opens on the first message, with a number, a title and a commander check", async () => {
+    fakeWorkersAI([{ text: "Which service is it?" }]);
+    const id = newId();
+    const before = Date.now();
+
+    const reply = await chat(id, "Checkout is failing for everyone", { author: "Sam" });
+
+    expect(reply.status).toBe(200);
+    expect(reply.body).toContain("Which service is it?");
+    const state = await settled(id);
+    expect(state).toMatchObject({
+      id,
+      workspace: WORKSPACE,
+      timeZone: "UTC",
+      title: "Checkout API returning errors",
+      status: "investigating",
+      severity: null,
+    });
+    expect(state.number).toBeGreaterThan(0);
+    expect(Date.parse(state.detectedAt ?? "")).toBeGreaterThanOrEqual(before);
+    expect(state.startedAt).toBe(state.detectedAt);
+    expect(await inside(id, (instance) => instance.getSchedules().map((schedule) => schedule.callback))).toContain(
+      "commanderCheck",
+    );
+    expect(await feed(id)).toEqual(
+      expect.arrayContaining([
+        "web Sam: Checkout is failing for everyone",
+        "guide: Which service is it?",
+        `notice: Opened INC-${state.number}: Checkout API returning errors.`,
+      ]),
+    );
+  });
+
+  it("numbers incidents per workspace", async () => {
+    fakeWorkersAI();
+    const [first, second, other] = [newId(), newId(), newId()];
+    const workspace = `ws-${crypto.randomUUID()}`;
+    await chat(first, "Search is down", { workspace });
+    await chat(second, "Login is slow", { workspace });
+    await chat(other, "Payments are failing", { workspace: `ws-${crypto.randomUUID()}` });
+
+    expect((await settled(first)).number).toBe(1);
+    expect((await settled(second)).number).toBe(2);
+    expect((await settled(other)).number).toBe(1);
+  });
+
+  it("titles the incident with the reporter's words when the model can't", async () => {
+    fakeWorkersAI([], { title: new Error("Workers AI is down") });
+    const id = newId();
+    await chat(id, "Payments API timing out in eu-west");
+    expect((await settled(id)).title).toBe("Payments API timing out in eu-west");
+  });
+
+  it("lets one client open only a few incidents a minute", async () => {
+    fakeWorkersAI();
+    const client = newClient();
+    for (let n = 0; n < 3; n += 1) expect((await chat(newId(), "Something broke", { client })).status).toBe(200);
+
+    const refused = await chat(newId(), "Something else broke", { client });
+
+    expect(refused.status).toBe(429);
+    expect(refused.body).toContain("a few new incidents a minute");
+  });
+});
+
+describe("chat turns", () => {
+  it("records what the person said through the tools", async () => {
+    const started = minutesAgo(30);
+    const mitigated = minutesAgo(5);
+    const ai = fakeWorkersAI([
+      { calls: [{ name: "add_timeline_event", args: { kind: "detection", text: "Checkout returns 500s.", at: started } }] },
+      { calls: [{ name: "set_service", args: { service: "Checkout API" } }] },
+      { calls: [{ name: "set_impact", args: { impact: "EU customers can't check out." } }] },
+      { calls: [{ name: "set_status", args: { status: "monitoring", at: mitigated } }] },
+      { text: "Recorded: checkout since the start, rolled back, now monitoring." },
+    ]);
+    const id = newId();
+
+    await chat(id, "Checkout has returned 500s for EU customers for 30 minutes. We rolled back 5 minutes ago.", {
+      author: "Sam",
+    });
+
+    const state = await settled(id);
+    expect(ai.unused()).toBe(0);
+    expect(state).toMatchObject({
+      service: "checkout-api",
+      impact: "EU customers can't check out.",
+      status: "monitoring",
+      startedAt: started,
+      mitigatedAt: mitigated,
+    });
+    expect(state.timeline).toEqual([
+      { at: started, kind: "detection", text: "Checkout returns 500s.", source: "web", author: "Sam" },
+      { at: mitigated, kind: "status", text: "Status changed from investigating to monitoring.", source: "web", author: "Sam" },
+    ]);
+    // The model saw its own changes: the record in its instructions grew step by step.
+    expect(ai.chats.at(-1)?.messages[0]?.content).toContain("checkout-api");
+  });
+
+  it("refuses a severity nobody gave, and tells the model why", async () => {
+    fakeWorkersAI([{ calls: [{ name: "set_severity", args: { severity: "SEV1" } }] }, { text: "What severity is it?" }]);
+    const id = newId();
+
+    const reply = await chat(id, "Checkout is slow for some people");
+
+    expect(reply.body).toContain("Nobody has given a severity");
+    expect((await settled(id)).severity).toBeNull();
+  });
+
+  it("won't resolve the incident unless someone asks", async () => {
+    fakeWorkersAI([{ calls: [{ name: "resolve_incident", args: {} }] }, { text: "Shall I resolve it?" }]);
+    const id = newId();
+
+    const reply = await chat(id, "The rollback is done and errors are back to normal");
+
+    expect(reply.body).toContain("hasn't asked to resolve");
+    const state = await settled(id);
+    expect(state.status).toBe("investigating");
+    expect(state.postmortem.status).toBe("none");
+  });
+
+  it("answers one message at a time", async () => {
+    fakeWorkersAI();
+    const id = newId();
+    await chat(id, "Search is down");
+    await inside(id, (instance) => {
+      (instance as unknown as { replying: boolean }).replying = true;
+    });
+
+    const second = await request(`/agents/incident-agent/${id}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message: { id: "m2", role: "user", parts: [{ type: "text", text: "Any news?" }] } }),
+    });
+
+    expect(second.status).toBe(409);
+    expect(await second.text()).toContain("still answering");
+    await inside(id, (instance) => {
+      (instance as unknown as { replying: boolean }).replying = false;
+    });
+  });
+
+  it("refuses malformed, empty, oversized and repeated messages", async () => {
+    fakeWorkersAI();
+    const id = newId();
+    const message = (text: string, messageId = crypto.randomUUID()) =>
+      JSON.stringify({ message: { id: messageId, role: "user", parts: [{ type: "text", text }] } });
+
+    expect((await postChat(id, "not json")).status).toBe(400);
+    expect((await postChat(id, JSON.stringify({ message: { id: "x", role: "assistant", parts: [] } }))).status).toBe(400);
+    expect((await postChat(id, message("   "))).status).toBe(400);
+    expect((await postChat(id, message("x".repeat(4001)))).status).toBe(413);
+    expect((await request(`/agents/incident-agent/${id}/chat`)).status).toBe(405);
+
+    expect((await chat(id, "Search is down", { messageId: "same-id" })).status).toBe(200);
+    const again = await chat(id, "Search is down", { messageId: "same-id" });
+    expect(again.status).toBe(409);
+    expect(again.body).toContain("already sent");
+  });
+
+  it("says so in the feed when the model fails", async () => {
+    const failure = new Error("Workers AI hiccup");
+    // The first call and both of the middleware's retries fail.
+    fakeWorkersAI([failure, failure, failure]);
+    const id = newId();
+
+    await chat(id, "Checkout is down");
+
+    expect(await feed(id)).toContain("warning: Workers AI couldn't produce a reply just now. Send your message again.");
+  });
+});
+
+describe("reminders", () => {
+  it("books status updates for a SEV1, raises the alert when one is due, and clears it when one is posted", async () => {
+    fakeWorkersAI([
+      { calls: [{ name: "set_severity", args: { severity: "SEV1" } }] },
+      { text: "SEV1 recorded." },
+      { calls: [{ name: "add_timeline_event", args: { kind: "comms", text: "Posted an update to the status page." } }] },
+      { text: "Noted the update." },
+    ]);
+    const id = newId();
+    const before = Date.now();
+
+    await chat(id, "Checkout is down for everyone, SEV1");
+    const booked = await settled(id);
+    // Demo mode (DEMO_MODE in wrangler.jsonc): updates are due every minute.
+    const due = Date.parse(booked.nextUpdateDue ?? "");
+    expect(due - before).toBeGreaterThanOrEqual(60_000);
+    expect(due - Date.now()).toBeLessThanOrEqual(60_000);
+    const schedules = await inside(id, (instance) => instance.getSchedules());
+    expect(schedules.find((schedule) => schedule.callback === "statusUpdateDue")?.payload).toEqual({ due: booked.nextUpdateDue });
+
+    await inside(id, (instance) => instance.statusUpdateDue({ due: booked.nextUpdateDue! }));
+    expect((await record(id)).alerts.statusUpdateDueSince).toBe(booked.nextUpdateDue);
+
+    await chat(id, "I posted an update to the status page");
+    const after = await record(id);
+    expect(after.alerts.statusUpdateDueSince).toBeUndefined();
+    expect(Date.parse(after.nextUpdateDue ?? "")).toBeGreaterThan(due);
+  });
+
+  it("ignores a reminder that a newer one replaced", async () => {
+    fakeWorkersAI([{ calls: [{ name: "set_severity", args: { severity: "SEV2" } }] }, { text: "SEV2 recorded." }]);
+    const id = newId();
+    await chat(id, "Search is broken for many customers, SEV2");
+
+    await inside(id, (instance) => instance.statusUpdateDue({ due: minutesAgo(10) }));
+
+    expect((await record(id)).alerts).toEqual({});
+  });
+
+  it("asks for a commander until someone confirms they are one", async () => {
+    fakeWorkersAI([
+      { text: "Who is running the incident?" },
+      { calls: [{ name: "assign_role", args: { role: "commander", person: "Priya" } }] },
+      { text: "Asked Priya to confirm." },
+    ]);
+    const id = newId();
+    await chat(id, "Search is down");
+
+    await inside(id, (instance) => instance.commanderCheck());
+    expect((await record(id)).alerts.noCommanderSince).toBeDefined();
+
+    await chat(id, "I'm IC", { author: "Priya" });
+    expect((await record(id)).alerts.noCommanderSince).toBeDefined();
+    const confirmed = await request(`/agents/incident-agent/${id}/roles`, {
+      method: "POST",
+      body: JSON.stringify({ role: "commander", decision: "confirm", author: "Priya" }),
+    });
+    expect(confirmed.status).toBe(200);
+    expect((await record(id)).alerts.noCommanderSince).toBeUndefined();
+  });
+});
