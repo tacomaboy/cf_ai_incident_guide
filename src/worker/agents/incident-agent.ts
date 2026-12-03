@@ -416,12 +416,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
   }
 
-  /** Books a delivery run for `at` (ms), unless one is already booked by then. */
+  /**
+   * Books a delivery run for `at` (ms), unless a later one is already booked by then. A run due
+   * this second doesn't count: it may be the one running now, which the scheduler still lists
+   * until it returns, and a retry it needs would otherwise never be booked.
+   */
   private async retryAt(at: number): Promise<void> {
     const due = Math.ceil(at / 1000);
     const now = Math.floor(Date.now() / 1000);
     const booked = this.getSchedules().some(
-      (schedule) => schedule.callback === "deliverOutbox" && schedule.time >= now && schedule.time <= due,
+      (schedule) => schedule.callback === "deliverOutbox" && schedule.time > now && schedule.time <= due,
     );
     if (!booked) await this.schedule(new Date(due * 1000), "deliverOutbox");
   }

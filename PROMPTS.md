@@ -411,3 +411,9 @@ I need to pause any local work, release CPU and memory via ollama.
 ```text
 Carry on with the local models where needed.
 ```
+
+### 2026-12-03 19:45 UTC · session `f5da5245`
+
+```text
+Turn on Auto-fix
+```

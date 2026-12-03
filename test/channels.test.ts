@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ActivityItem, ChannelHealth, Incident, IncidentSnapshot } from "../src/shared/incident";
@@ -84,6 +84,21 @@ async function retryFallsDue(id: string): Promise<void> {
   });
 }
 
+/**
+ * Fires the agent's booked retry through its alarm, as the scheduler does when it falls due: the
+ * booking and the waiting rows are made due this second, so the run still sees its own booking
+ * listed, as it does in production.
+ */
+async function fireBookedRetry(id: string): Promise<void> {
+  const stub = await agent(id);
+  await runInDurableObject(stub, (instance: IncidentAgent) => {
+    const due = Math.floor(Date.now() / 1000) * 1000;
+    instance.sql`UPDATE cf_agents_jobs SET time = ${due} WHERE fn = 'deliverOutbox'`;
+    instance.sql`UPDATE outbox SET next_at = ${due} WHERE parked = 0`;
+  });
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+}
+
 async function health(id: string, channel: string): Promise<ChannelHealth | undefined> {
   const response = await request(`/agents/incident-agent/${id}`);
   return ((await response.json()) as IncidentSnapshot).channels.find((health) => health.id === channel);
@@ -150,6 +165,27 @@ describe("delivery", () => {
     expect(await simulatedPosts(id)).toEqual(
       expect.arrayContaining([expect.stringMatching(/^slack: .*SEV2/), expect.stringMatching(/^jira: .*SEV1/)]),
     );
+  });
+
+  it("books the next retry when a retry the scheduler runs fails again", async () => {
+    const id = await withPager();
+    failures = 2;
+
+    await change(id, (incident) => ({ ...incident, severity: "SEV2" }));
+    await vi.waitFor(async () => expect((await health(id, "pager"))?.lastError).toBe("Pager is down"));
+
+    // The booked retry fires and fails too: the next one must still be booked.
+    await fireBookedRetry(id);
+    expect(pagedFor(id)).toEqual([]);
+    const next = await runInDurableObject(await agent(id), (instance: IncidentAgent) =>
+      instance.getSchedules().filter((schedule) => schedule.callback === "deliverOutbox"),
+    );
+    expect(next.map((schedule) => schedule.time)).toEqual([expect.any(Number)]);
+    expect(next[0]!.time).toBeGreaterThan(Date.now() / 1000);
+
+    await fireBookedRetry(id);
+    expect(pagedFor(id).map((item) => item.delivery.attempt)).toEqual([3]);
+    expect(await health(id, "pager")).toMatchObject({ waiting: 0, parked: false });
   });
 
   it("parks a channel after five failures, shows it out of sync, and Retry sends what was waiting", async () => {

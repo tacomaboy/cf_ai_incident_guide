@@ -424,7 +424,7 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 - **Deleting.** In production `Agent.destroy()` ends the agent and the next request starts a blank one (checked on the deployed app). The test runtime keeps the wiped instance running, so the tests check that its tables are gone instead of reading the record back.
 - **Restarting.** `evictDurableObject` won't evict an agent that a finished Workflow run still holds a stub to, so the restart test calls `onStart()`, which is what a restart runs, and checks that the agent catches up on a callback it missed.
 - **A channel added for a test.** `test/channels.test.ts` adds a stub channel with the registry's `registerChannel`; the tests, the agents and the Workflows share one module instance, so the agent and the opening Workflow pick it up. The test secrets for the webhook routes are bound in `vitest.config.ts` from `test/secrets.ts` (made-up values).
-- **A booked retry** isn't waited for: the test makes the waiting rows due and calls the agent's delivery callback, which is what the scheduler does when the time comes.
+- **A booked retry** isn't waited for. Most tests make the waiting rows due and call the agent's delivery callback; one makes the booking itself due and fires the agent's alarm, so the run sees its own booking still listed, as it does in production, and must book the next retry anyway.
 - **A failing step** is mocked with the Workflows test API (`introspectWorkflow`, `mockStepError`). The local engine also prints that error as an uncaught exception; that is expected.
 
 ## Requirements coverage
