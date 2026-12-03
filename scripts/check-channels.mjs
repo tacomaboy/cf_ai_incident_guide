@@ -251,7 +251,12 @@ export async function checkJiraStatuses(key, base, auth) {
       const missing = JIRA_STATUSES_REQUIRED.filter((name) => !names.has(name));
       return missing.length > 0 ? [`${type.name} is missing ${listWithAnd(missing.map(capitalise))}`] : [];
     });
-    const which = incident.length > 0 ? "its Incident issue type" : `all ${checked.length} of its issue types`;
+    const which =
+      checked.length === 1
+        ? `its ${checked[0].name} issue type`
+        : incident.length > 0
+          ? "its Incident issue types"
+          : `all ${checked.length} of its issue types`;
     if (problems.length === 0) {
       out("ok", `Project ${key} has the four statuses on ${which}`);
     } else {
