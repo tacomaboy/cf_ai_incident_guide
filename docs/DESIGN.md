@@ -450,6 +450,14 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - the README includes a short screen recording of Slack, Jira, the Cloudflare dashboard and the web app side by side,
 - when a channel isn't configured, a simulated adapter stands in: outbound messages appear in the activity feed, and the "Start sample incident" button injects scripted Slack and Jira events and recorded Cloudflare query results through the same paths the real integrations use.
 
+**Slack and Jira, as set up (#18).** [demo-setup.md](demo-setup.md) has the steps, and [slack-app-manifest.yaml](slack-app-manifest.yaml) creates the Slack app with its scopes and Events API subscription in one paste. The choices behind them:
+
+- **One connected workspace.** The real Slack and Jira serve only the `CHANNELS_WORKSPACE`'s incidents; the public demo's other visitors get the simulated ones (#14).
+- **An integration user for Jira.** The Guide calls Jira as a second Atlassian account with an API token (basic auth on the site's own address), and drops webhook events that account caused. Changes made in Jira under anyone else's account still come back as news.
+- **A Jira project shaped like the Guide.** Statuses named after the Guide's (matched by name), any status able to move to any other, and Jira's default priorities for SEV1 to SEV3. `npm run check:channels` reads the project and says what is missing, since Jira's menus for this change often.
+- **Webhooks in local development** come through a Cloudflare quick tunnel to Vite's dev server (port 5173), which allows `*.trycloudflare.com` hosts. A second Slack app and a second Jira webhook point at the tunnel, so the deployed app's keep working.
+- **Seeing them arrive.** The Worker logs one line per webhook (channel, status and how many events reached an incident, never their content), visible with `wrangler tail`.
+
 ## Scope
 
 **Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).

@@ -1,0 +1,30 @@
+# The demo Slack app (#18). Paste this at https://api.slack.com/apps > Create New App > From a manifest.
+# Setup steps: docs/demo-setup.md. For a second app that talks to your local dev server through a
+# tunnel, change the name and the request_url's host.
+display_information:
+  name: Incident Guide
+  description: Runs the incident room with you, and keeps Slack, Jira and the web view in step.
+features:
+  bot_user:
+    display_name: Incident Guide
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read # hear "@Incident Guide ..." (the app_mention event)
+      - channels:history # read the incident channel's messages (the message.channels event)
+      - channels:manage # create the incident channel, invite responders, set its topic
+      - channels:read # look up a channel's details
+      - chat:write # post in the channels it is in
+      - pins:write # pin the kickoff message
+      - users:read # show names instead of user ids
+      - users:read.email # find responders by email to invite them
+settings:
+  event_subscriptions:
+    request_url: https://cf-ai-incident-guide.jmdiaz.workers.dev/webhooks/slack
+    bot_events:
+      - app_mention
+      - message.channels
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

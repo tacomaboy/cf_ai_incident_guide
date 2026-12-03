@@ -11,6 +11,7 @@
     "deploy": "vite build && wrangler deploy",
     "types": "wrangler types",
     "typecheck": "tsc -b",
+    "check:channels": "node scripts/check-channels.mjs",
     "test": "vitest run"
   },
   "engines": {

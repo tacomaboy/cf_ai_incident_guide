@@ -60,7 +60,7 @@ npm run dev
 
 Then open http://localhost:5173 and choose **New incident**. Tell the Guide what's happening ("Checkout API is throwing 5xx since 14:05. I'm IC.") and watch the record fill in and the opening steps tick by. Open the same link in a second browser to see both stay in step. Say it's resolved to watch the postmortem being written. For a SEV1 or SEV2 incident, a bar at the top of the page shows when a status update is due and goes away once one is posted; in demo mode (`DEMO_MODE` in `wrangler.jsonc`) one is due every minute. The Worker, both agents and both Workflows run locally in `workerd` through the Cloudflare Vite plugin.
 
-The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production. Without them, Slack and Jira are simulated and their posts show in the chat. `CHANNELS_WORKSPACE` names the one workspace whose incidents get the real ones once they are connected.
+The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets are listed by name in [`.dev.vars.example`](.dev.vars.example): copy it to `.dev.vars` for local development, and use `npx wrangler secret put NAME` in production. Without them, Slack and Jira are simulated and their posts show in the chat. `CHANNELS_WORKSPACE` names the one workspace whose incidents get the real ones once they are connected. Setting up the demo Slack workspace and Jira site, and letting their webhooks reach `npm run dev` through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:5173`), is written up in [docs/demo-setup.md](docs/demo-setup.md); `npm run check:channels` checks the result.
 
 | Script | Does |
 |---|---|
@@ -70,6 +70,7 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 | `npm test` | All the tests (Vitest): unit tests in Node, then the Worker, agents and Workflows inside the Workers runtime (see [Testing](#testing)) |
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
+| `npm run check:channels` | Checks the Slack and Jira settings in `.dev.vars`: the tokens, scopes, the `INC` project's statuses and priorities; with `-- --url <app>`, that the deployment's webhook routes are live ([docs/demo-setup.md](docs/demo-setup.md)) |
 
 ### Testing
 
@@ -126,6 +127,8 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
 | `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI and for opening incidents |
 | `.github/workflows/ci.yml` | CI: typecheck, tests and build on every PR, deploy on every push to `main` |
+| `docs/demo-setup.md`, `docs/slack-app-manifest.yaml` | Setting up the demo Slack workspace and Jira site, and the Slack app's manifest |
+| `scripts/check-channels.mjs` | `npm run check:channels`: checks the Slack and Jira setup |
 | `test/` | Tests in the Workers runtime, the Workers AI fake they share, and the web app's requests as helpers |
 | `vitest.config.ts` | The two test projects: `unit` in Node, `workers` in `workerd` |
 | `src/worker/llm/embeddings.ts` | Text embeddings (Workers AI, `@cf/baai/bge-base-en-v1.5`) for finding similar past incidents |
