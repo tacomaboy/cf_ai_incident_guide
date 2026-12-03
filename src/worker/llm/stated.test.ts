@@ -116,6 +116,10 @@ describe("roleStated", () => {
     ["commander", "Priya", "sam will take point"],
     ["commander", "Priya", "priya thinks Sam is IC"],
     ["commander", "Priya", "ic is sam"],
+    // A role-first assignment keeps its own person out of the next one.
+    ["comms", "Sam", "IC is Sam and comms is Priya"],
+    ["commander", "Priya", "IC is Sam and comms is Priya"],
+    ["ops", "Sam", "IC and comms: Sam, ops is Priya"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -153,6 +157,13 @@ describe("roleStated", () => {
     ["commander", "Priya", "I'm taking over as IC and on comms"],
     ["comms", "Priya", "I'm taking over as IC and on comms"],
     ["ops", "Priya", "Payments are down and I'm hands-on"],
+    ["commander", "Sam", "IC is Sam and comms is Priya"],
+    ["comms", "Priya", "IC is Sam and comms is Priya"],
+    ["commander", "Sam", "IC and comms: Sam, ops is Priya"],
+    ["comms", "Sam", "IC and comms: Sam, ops is Priya"],
+    ["ops", "Priya", "IC and comms: Sam, ops is Priya"],
+    ["commander", "Priya", "IC and comms is me"],
+    ["comms", "Priya", "IC and comms is me"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

@@ -174,19 +174,27 @@ function positions(sentence: Token[], from: number, to: number): number[] {
   return sentence.flatMap((token, i) => (token.start >= from && token.end <= to ? [i] : []));
 }
 
+/** Who a role mention is about, and, when that person comes after the role, where they end. */
+type Subject = { words: Set<string>; endsAt?: number };
+
 /**
  * Who a role mention is about, judged for `refs` (the person being assigned): the nearest
  * possible person before it in its clause ("Sam is IC", "I'm taking over as IC"), with anyone
  * joined to them by "and" at the start of the clause ("Sam and Ana are on comms"); or, with
- * nobody before it, the first possible person after it ("IC is Sam", "IC: Priya"). The search
- * stops at the previous or next role mention, so in "Sam is IC and I'm on comms" the IC is Sam
- * and comms is the writer. A role joined to the one before it with no new person ("I'm IC and
- * on comms", "Sam is on comms and ops") has that role's subject.
+ * nobody before it, the first possible person after it ("IC is Sam", "IC: Priya", and across
+ * joined roles, "IC and comms: Sam"). The search stops at the previous or next role mention, so
+ * in "Sam is IC and I'm on comms" the IC is Sam and comms is the writer, and it skips a person
+ * the previous role already took from after it, so in "IC is Sam and comms is Priya" comms is
+ * Priya. A role joined to the one before it with no new person ("I'm IC and on comms", "Sam is
+ * on comms and ops") has that role's subject.
  */
-function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Set<string> {
+function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
   const previous = mentions.filter((other) => other.end <= mention.start).sort((a, b) => b.end - a.end)[0];
-  const before = positions(sentence, previous?.end ?? 0, mention.start);
-  if (previous && joinsRoles(before.map((i) => sentence[i]!))) return subjectOf(sentence, previous, mentions, refs);
+  if (previous && joinsRoles(positions(sentence, previous.end, mention.start).map((i) => sentence[i]!))) {
+    return subjectOf(sentence, previous, mentions, refs);
+  }
+  const taken = previous ? subjectOf(sentence, previous, mentions, refs).endsAt : undefined;
+  const before = positions(sentence, Math.max(previous?.end ?? 0, taken ?? 0), mention.start);
 
   for (let n = before.length - 1; n >= 0; n -= 1) {
     const i = before[n]!;
@@ -202,15 +210,20 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
       if (beyond !== undefined && beyond !== "and" && !CLAUSE_BREAKS.has(beyond)) break;
       subject.add(joined);
     }
-    return subject;
+    return { words: subject };
   }
 
-  const next = Math.min(Infinity, ...mentions.filter((other) => other.start >= mention.end).map((other) => other.start));
-  for (const i of positions(sentence, mention.end, next)) {
-    if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
-    if (couldBeAPerson(sentence, i, refs)) return new Set([sentence[i]!.word]);
+  // Nobody before it: look after it, past any roles joined to it ("IC and comms: Sam").
+  for (let from = mention.end; ; ) {
+    const next = mentions.filter((other) => other.start >= from).sort((a, b) => a.start - b.start)[0];
+    const after = positions(sentence, from, next?.start ?? Infinity);
+    for (const i of after) {
+      if (CLAUSE_BREAKS.has(sentence[i]!.word)) return { words: new Set() };
+      if (couldBeAPerson(sentence, i, refs)) return { words: new Set([sentence[i]!.word]), endsAt: sentence[i]!.end };
+    }
+    if (!next || !joinsRoles(after.map((i) => sentence[i]!))) return { words: new Set() };
+    from = next.end;
   }
-  return new Set();
 }
 
 /**
@@ -232,7 +245,7 @@ function givesRole(role: Role, person: string, message: string, writer: string):
     return spans(role).some(
       (mention) =>
         !negated(sentence.text, mention.start) &&
-        [...subjectOf(sentenceTokens, mention, mentions, refs)].some((word) => refs.has(word)),
+        [...subjectOf(sentenceTokens, mention, mentions, refs).words].some((word) => refs.has(word)),
     );
   });
 }
