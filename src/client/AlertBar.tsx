@@ -1,29 +1,34 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ROLES, type Alerts, type Incident } from "../shared/incident";
+import { ROLES, type Alerts, type ChannelHealth, type Incident } from "../shared/incident";
 import { ROLE_PHRASES, isNamed } from "../shared/roles";
+import { retryChannel } from "./api";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
 
 /**
  * One bar at the top of the incident page for whatever needs attention right now: a status
  * update that is due, nobody running the incident, or a role this page's person was named for and
- * hasn't confirmed (#37). It shows while the alert holds and is gone the moment it doesn't (the
+ * hasn't confirmed (#37), or a channel such as Jira that stopped taking updates (#14). It shows while the alert holds and is gone the moment it doesn't (the
  * record clears it for every open browser); nothing goes to the feed.
  */
 export function AlertBar({
+  incidentId,
   alerts,
   proposedRoles = {},
+  channels = [],
   decider,
 }: {
+  incidentId: string;
   alerts: Alerts;
   proposedRoles?: Incident["proposedRoles"];
+  channels?: ChannelHealth[];
   decider?: RoleDecider;
 }) {
   const now = useNow(15_000);
   const items: {
     key: string;
     title: string;
-    since: string;
-    elapsed: string;
+    since?: string;
+    elapsed?: string;
     hint: string;
     urgent: boolean;
     actions?: ReactNode;
@@ -68,6 +73,17 @@ export function AlertBar({
       urgent: minutes >= 5,
     });
   }
+  for (const channel of channels) {
+    if (!channel.parked) continue;
+    const waiting = channel.waiting === 1 ? "1 update is" : `${channel.waiting} updates are`;
+    items.push({
+      key: `channel-${channel.id}`,
+      title: `${channel.label} out of sync`,
+      hint: `${waiting} waiting: sending stopped after repeated failures${channel.lastError ? ` (${channel.lastError})` : ""}.`,
+      urgent: false,
+      actions: <RetryButton incidentId={incidentId} channel={channel} />,
+    });
+  }
   if (items.length === 0) return null;
 
   return (
@@ -78,14 +94,42 @@ export function AlertBar({
         <div key={item.key} className={`alert-item${item.urgent ? " urgent" : ""}`} role="alert">
           <span className="alert-dot" aria-hidden="true" />
           <strong className="alert-title">{item.title}</strong>
-          <time className="alert-elapsed" dateTime={item.since} aria-hidden="true">
-            {item.elapsed}
-          </time>
+          {item.since && (
+            <time className="alert-elapsed" dateTime={item.since} aria-hidden="true">
+              {item.elapsed}
+            </time>
+          )}
           <span className="alert-hint">{item.hint}</span>
           {item.actions}
         </div>
       ))}
     </div>
+  );
+}
+
+/** Sends a parked channel's waiting updates again, oldest first. */
+function RetryButton({ incidentId, channel }: { incidentId: string; channel: ChannelHealth }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const retry = async () => {
+    setBusy(true);
+    setProblem(null);
+    // On success the bar clears itself: the agent sends the record once the channel is unparked.
+    const error = await retryChannel(incidentId, channel.id);
+    setBusy(false);
+    setProblem(error);
+  };
+  return (
+    <span className="role-decision">
+      <button type="button" className="primary small" disabled={busy} onClick={retry}>
+        {busy ? "Retrying…" : "Retry"}
+      </button>
+      {problem && (
+        <span className="role-problem" role="alert">
+          {problem}
+        </span>
+      )}
+    </span>
   );
 }
 

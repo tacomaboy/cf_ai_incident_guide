@@ -1,0 +1,164 @@
+import { ROLE_PHRASES } from "../../shared/roles";
+import type { Incident, Severity, Status, TimelineKind } from "../../shared/incident";
+import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
+
+/**
+ * Stand-ins for Slack and Jira while they aren't connected (#14). Each posts what the real channel
+ * would have received into the incident's activity feed, badged with the channel, so the public
+ * demo shows the whole flow. Turned on per channel by SIMULATED_CHANNELS in wrangler.jsonc.
+ */
+
+type Spec = {
+  id: string;
+  label: string;
+  provisionLabel: string;
+  subscribes: readonly IncidentEventType[];
+  /** The post for an event, or null for none. */
+  format(incident: Incident, event: IncidentEvent): string | null;
+};
+
+function simulated(spec: Spec, services: ChannelServices): ChannelAdapter {
+  return {
+    id: spec.id,
+    label: spec.label,
+    simulated: true,
+    subscribes: spec.subscribes,
+    provision: {
+      label: spec.provisionLabel,
+      run: async () => ({ skipped: true, detail: `Simulated: ${spec.label} isn't connected, so its posts show in the chat` }),
+    },
+    deliver: async (incident, event) => {
+      const text = spec.format(incident, event);
+      if (text) services.post(text);
+    },
+  };
+}
+
+const KIND_LABELS: Record<TimelineKind, string> = {
+  detection: "Detected",
+  finding: "Finding",
+  action: "Action",
+  comms: "Update posted",
+  status: "Status",
+};
+
+const STATUS_NAMES: Record<Status, string> = {
+  investigating: "Investigating",
+  identified: "Identified",
+  monitoring: "Monitoring",
+  resolved: "Resolved",
+};
+
+/** Jira priorities for the severities (configured in the demo site, #18). */
+export const JIRA_PRIORITIES: Record<Severity, string> = { SEV1: "Highest", SEV2: "High", SEV3: "Medium" };
+
+/** Slack: the incident channel hears nearly everything. */
+export function simulatedSlack(services: ChannelServices): ChannelAdapter {
+  return simulated(
+    {
+      id: "slack",
+      label: "Slack",
+      provisionLabel: "Create the Slack channel",
+      subscribes: [
+        "opened",
+        "severity_changed",
+        "status_changed",
+        "resolved",
+        "role_confirmed",
+        "timeline_entry",
+        "action_item_added",
+        "suspect_found",
+        "suspect_updated",
+        "reminder",
+        "postmortem_ready",
+      ],
+      format: (incident, event) => {
+        const inc = `INC-${incident.number}`;
+        switch (event.type) {
+          case "opened":
+            return `**${inc}** opened: ${event.title}${event.severity ? ` (${event.severity})` : ""}`;
+          case "severity_changed":
+            return `Severity is now **${event.to}**${event.from ? ` (was ${event.from})` : ""}.`;
+          case "status_changed":
+            return `Status: ${STATUS_NAMES[event.from]} → **${STATUS_NAMES[event.to]}**.`;
+          case "resolved":
+            return `**${inc} is resolved.** The postmortem is being written.`;
+          case "role_confirmed":
+            return `${event.person} is ${ROLE_PHRASES[event.role]}.`;
+          case "timeline_entry":
+            return `${KIND_LABELS[event.entry.kind]}: ${event.entry.text}${event.entry.author ? ` (${event.entry.author})` : ""}`;
+          case "action_item_added":
+            return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
+          case "suspect_found":
+            return `Change worth a look: [${event.change.title}](${event.change.url})`;
+          case "suspect_updated":
+            return `${event.change.title}: ${suspectStatus(event.change.status)}.`;
+          case "reminder":
+            return event.kind === "status_update_due"
+              ? "A status update is due."
+              : "Nobody is running this incident yet. Who is incident commander?";
+          case "postmortem_ready":
+            return "The postmortem draft is ready.";
+          default:
+            return null;
+        }
+      },
+    },
+    services,
+  );
+}
+
+/** Jira: the ticket tracks milestones, not the conversation. */
+export function simulatedJira(services: ChannelServices): ChannelAdapter {
+  return simulated(
+    {
+      id: "jira",
+      label: "Jira",
+      provisionLabel: "Create the Jira ticket",
+      subscribes: [
+        "opened",
+        "severity_changed",
+        "status_changed",
+        "resolved",
+        "role_confirmed",
+        "action_item_added",
+        "suspect_found",
+        "suspect_updated",
+        "postmortem_ready",
+      ],
+      format: (incident, event) => {
+        switch (event.type) {
+          case "opened":
+            return `Ticket opened for **INC-${incident.number}**: ${event.title}`;
+          case "severity_changed":
+            return `Priority set to **${JIRA_PRIORITIES[event.to]}** (${event.to}).`;
+          case "status_changed":
+            return `Ticket moved to **${STATUS_NAMES[event.to]}**.`;
+          case "resolved":
+            return `Ticket moved to **Resolved**.`;
+          case "role_confirmed":
+            return event.role === "commander"
+              ? `Assigned to ${event.person}, the incident commander.`
+              : `Comment: ${event.person} is ${ROLE_PHRASES[event.role]}.`;
+          case "action_item_added":
+            return `Linked issue created: ${event.item.text}`;
+          case "suspect_found":
+            return `Comment: change worth a look, [${event.change.title}](${event.change.url}).`;
+          case "suspect_updated":
+            return `Comment: ${event.change.title}, ${suspectStatus(event.change.status)}.`;
+          case "postmortem_ready":
+            return "Postmortem attached to the ticket.";
+          default:
+            return null;
+        }
+      },
+    },
+    services,
+  );
+}
+
+function suspectStatus(status: "suspected" | "confirmed" | "ruled_out"): string {
+  if (status === "confirmed") return "confirmed as a cause";
+  if (status === "ruled_out") return "ruled out";
+  return "under suspicion again";
+}

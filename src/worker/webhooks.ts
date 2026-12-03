@@ -1,29 +1,62 @@
+import { getAgentByName } from "agents";
+import { channelSettings } from "./channels/config";
+import { inboundFor } from "./channels/registry";
+import type { InboundEvent } from "./channels/types";
+
 /**
- * Inbound webhooks from Slack and Jira.
+ * Inbound webhooks: POST /webhooks/<channel>, such as /webhooks/slack and /webhooks/jira (#14).
  *
- * Stubs for now. The real handlers verify the signature (Slack signing secret, Jira
- * webhook secret), acknowledge at once and route each event to its incident's agent:
- * see "Channels" in docs/DESIGN.md and issues #14, #15 and #16.
+ * The channel's adapter verifies the signature and the Worker answers at once, because Slack
+ * retries a webhook that isn't answered within 3 seconds. The events are routed afterwards: the
+ * connected workspace's TeamAgent says which incident each belongs to, and that incident's agent
+ * drops repeats and the Guide's own posts, then applies the rest. See "Channels" in docs/DESIGN.md.
  */
 
-export function handleSlackWebhook(request: Request): Response {
-  return notImplemented(request, "Slack", 15);
-}
+const WEBHOOK_PATH = /^\/webhooks\/([a-z0-9-]+)\/?$/;
+const MAX_BODY_BYTES = 256 * 1024;
 
-export function handleJiraWebhook(request: Request): Response {
-  return notImplemented(request, "Jira", 16);
-}
-
-function notImplemented(request: Request, channel: string, issue: number): Response {
-  if (request.method !== "POST") {
-    return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+export async function handleWebhook(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  pathname: string,
+): Promise<Response | null> {
+  if (!pathname.startsWith("/webhooks/")) return null;
+  const channel = WEBHOOK_PATH.exec(pathname)?.[1];
+  const adapter = channel ? inboundFor(env, channel) : null;
+  if (!adapter) return new Response("That channel isn't connected.", { status: 404 });
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) {
+    return new Response("Too large.", { status: 413 });
   }
-  return Response.json(
-    {
-      ok: false,
-      error: `${channel} webhooks are not handled yet`,
-      issue: `https://github.com/tacomaboy/cf_ai_incident_guide/issues/${issue}`,
-    },
-    { status: 501 },
-  );
+
+  const { response, events } = await adapter.receive(request);
+  if (events.length > 0) {
+    ctx.waitUntil(routeInbound(env, events).catch((error) => console.error(`routing ${adapter.id} events failed`, error)));
+  }
+  return response;
+}
+
+/** Hands each event to its incident's agent. Returns how many found an incident. */
+export async function routeInbound(env: Env, events: InboundEvent[]): Promise<number> {
+  const workspace = channelSettings(env).CHANNELS_WORKSPACE;
+  if (!workspace) return 0;
+  const keys = [...new Set(events.flatMap((event) => (event.route ? [event.route] : [])))];
+  if (keys.length === 0) return 0;
+  const team = await getAgentByName(env.TeamAgent, workspace);
+  const routes = await team.incidentsFor(keys);
+
+  const byIncident = new Map<string, InboundEvent[]>();
+  for (const event of events) {
+    const incidentId = event.route ? routes[event.route] : undefined;
+    if (!incidentId) continue;
+    byIncident.set(incidentId, [...(byIncident.get(incidentId) ?? []), event]);
+  }
+  let routed = 0;
+  for (const [incidentId, batch] of byIncident) {
+    const agent = await getAgentByName(env.IncidentAgent, incidentId);
+    await agent.receiveInbound(batch);
+    routed += batch.length;
+  }
+  return routed;
 }

@@ -1,4 +1,4 @@
-import type { Incident, Job, JobStep, Role } from "../shared/incident";
+import type { ChannelHealth, Incident, Job, JobStep, Role } from "../shared/incident";
 import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
@@ -6,6 +6,13 @@ import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** What the Links section says for a channel with nothing to link to. */
+function unlinked(channels: ChannelHealth[], id: string): string {
+  return channels.find((channel) => channel.id === id)?.simulated
+    ? "Simulated: its posts show in the chat"
+    : "Not connected";
 }
 
 export function JobSteps({ job }: { job: Job }) {
@@ -61,7 +68,15 @@ function RoleFact({ label, role, incident, decider }: { label: string; role: Rol
   );
 }
 
-export function RecordPanel({ incident, decider }: { incident: Incident; decider?: RoleDecider }) {
+export function RecordPanel({
+  incident,
+  channels = [],
+  decider,
+}: {
+  incident: Incident;
+  channels?: ChannelHealth[];
+  decider?: RoleDecider;
+}) {
   const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
 
   return (
@@ -133,7 +148,7 @@ export function RecordPanel({ incident, decider }: { incident: Incident; decider
             {incident.links.slackUrl ? (
               <a href={incident.links.slackUrl} target="_blank" rel="noreferrer">Channel</a>
             ) : (
-              <span className="muted">Not connected</span>
+              <span className="muted">{unlinked(channels, "slack")}</span>
             )}
           </li>
           <li>
@@ -143,7 +158,7 @@ export function RecordPanel({ incident, decider }: { incident: Incident; decider
                 {incident.links.jiraKey ?? "Ticket"}
               </a>
             ) : (
-              <span className="muted">Not connected</span>
+              <span className="muted">{unlinked(channels, "jira")}</span>
             )}
           </li>
         </ul>

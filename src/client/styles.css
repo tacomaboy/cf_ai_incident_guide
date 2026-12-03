@@ -562,6 +562,16 @@ button.secondary {
   margin-top: 0.15rem;
 }
 
+.notice .message-meta {
+  margin-bottom: 0.2rem;
+}
+
+.simulated-tag {
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
 .notice .when,
 .message-meta .when {
   font-size: 0.78rem;

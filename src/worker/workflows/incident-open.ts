@@ -1,5 +1,7 @@
 import { getAgentByName } from "agents";
 import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
+import type { Incident } from "../../shared/incident";
+import { channelsFor } from "../channels/registry";
 import { writeTitle } from "../llm/workflow-prompts";
 import { TrackedWorkflow } from "./tracked";
 
@@ -10,11 +12,8 @@ export type IncidentOpenParams = {
   description: string;
 };
 
-/** Steps whose channel isn't built yet, and the issue that builds it. */
+/** Steps whose source isn't built yet, and the issue that builds it. */
 const NOT_CONNECTED = [
-  { name: "jira", issue: 16 },
-  { name: "slack", issue: 15 },
-  { name: "link", issue: 14 },
   { name: "signals", issue: 19 },
   { name: "changes", issue: 17 },
 ] as const;
@@ -35,6 +34,45 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
       const { number } = await team.registerIncident({ id: incidentId, title, openedAt: record.startedAt });
       await this.agent.incidentRegistered({ number, title });
       return { value: { number, title }, detail: `INC-${number}: ${title}` };
+    });
+
+    // One step per channel that provisions something (a Jira ticket, a Slack channel), named by the
+    // channel, from the registry: adding a channel adds its step here.
+    const opened = await this.agent.recordForWorkflow();
+    const provisioned: { links: Partial<Incident["links"]>; routes: string[] }[] = [];
+    for (const channel of channelsFor(this.env, opened)) {
+      const provision = channel.provision;
+      if (!provision) continue;
+      provisioned.push(
+        await this.track(step, channel.id, async () => {
+          const made = await provision.run(await this.agent.recordForWorkflow());
+          return {
+            value: { links: made.links ?? {}, routes: made.routes ?? [] },
+            detail: made.detail,
+            ...(made.skipped ? { skipped: true } : {}),
+          };
+        }),
+      );
+    }
+
+    // Links go into the record (each channel then hears about the others through the outbox), and
+    // routing keys into the workspace's table, so the channels' webhooks find this incident.
+    await this.track(step, "link", async () => {
+      const links = Object.assign({}, ...provisioned.map((made) => made.links)) as Partial<Incident["links"]>;
+      const routes = provisioned.flatMap((made) => made.routes);
+      if (Object.keys(links).length === 0 && routes.length === 0) {
+        return { value: null, skipped: true, detail: "Nothing to link: no channel is connected" };
+      }
+      if (routes.length > 0) {
+        const team = await getAgentByName(this.env.TeamAgent, workspace);
+        await team.addRoutes(incidentId, routes);
+      }
+      await this.agent.channelsLinked(links);
+      const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+      return {
+        value: null,
+        detail: `${count(Object.keys(links).length, "link")} in the record; ${count(routes.length, "channel")} routed here`,
+      };
     });
 
     for (const { name, issue } of NOT_CONNECTED) {

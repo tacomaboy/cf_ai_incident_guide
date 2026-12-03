@@ -45,11 +45,23 @@ export function FeedEntryView({ entry }: { entry: FeedEntry }) {
   const { item } = entry;
   if (item.type === "notice") {
     return (
-      <div className={`notice ${item.tone}`} role={item.tone === "warning" ? "status" : undefined}>
+      <div
+        className={`notice ${item.tone}${item.simulated ? " simulated" : ""}`}
+        role={item.tone === "warning" ? "status" : undefined}
+      >
         <span className="notice-icon" aria-hidden="true">
           {item.tone === "warning" ? "!" : "i"}
         </span>
         <div className="notice-body">
+          {item.simulated && (
+            // What a channel that isn't connected would have posted (#14).
+            <header className="message-meta">
+              <span className={`source source-${item.source}`}>{SOURCE_LABELS[item.source]}</span>
+              <span className="simulated-tag" title="Not connected: this is what it would have received">
+                simulated
+              </span>
+            </header>
+          )}
           <Markdown text={item.text} />
         </div>
         <time className="when" dateTime={item.at}>
