@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blankIncident, type Incident } from "./incident";
-import { decideRole, isNamed, proposeRole } from "./roles";
+import { decideRole, displayName, isNamed, proposeRole } from "./roles";
 
 const record = (changes: Partial<Incident> = {}): Incident => ({ ...blankIncident("inc", new Date("2026-12-03T10:00:00Z")), ...changes });
 const AT = "2026-12-03T10:05:00.000Z";
@@ -134,6 +134,13 @@ describe("decideRole", () => {
     expect(incident).toEqual(before);
   });
 
+  it("lets a page posting as only an emoji settle a proposal for the reporter", () => {
+    const incident = record({ proposedRoles: { commander: { person: "the reporter", at: AT } } });
+    const rejected = decideRole(incident, "commander", false, "🦊");
+    if (!rejected.ok) throw new Error(rejected.error);
+    expect(rejected.incident.declinedRoles.commander).toEqual(["the reporter"]);
+  });
+
   it("refuses to settle a role when nobody is waiting to confirm it", () => {
     const result = decideRole(record(), "comms", true, "Sam");
     expect(result).toMatchObject({ ok: false, status: 409 });
@@ -163,9 +170,29 @@ describe("isNamed", () => {
     expect(isNamed("Sam", "Samantha")).toBe(false);
   });
 
+  it("treats a page whose name the Worker would strip to nothing as the reporter", () => {
+    expect(isNamed("the reporter", "🦊")).toBe(true);
+    expect(isNamed("the reporter", "   ")).toBe(true);
+    expect(isNamed("Sam", "🦊 Sam")).toBe(true);
+  });
+
   it("treats a page with no name as the reporter", () => {
     expect(isNamed("the reporter", "")).toBe(true);
     expect(isNamed("the reporter", undefined)).toBe(true);
     expect(isNamed("Sam", "")).toBe(false);
+  });
+});
+
+describe("displayName", () => {
+  it("keeps a name the way the Worker does", () => {
+    expect(displayName("  Sam   Lee ")).toBe("Sam Lee");
+    expect(displayName("🦊 Sam")).toBe("Sam");
+    expect(displayName("x".repeat(50))).toHaveLength(40);
+  });
+
+  it("gives nothing for a name with no letters or digits", () => {
+    expect(displayName("🦊")).toBeUndefined();
+    expect(displayName("")).toBeUndefined();
+    expect(displayName(42)).toBeUndefined();
   });
 });

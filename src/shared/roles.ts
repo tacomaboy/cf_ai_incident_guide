@@ -19,13 +19,20 @@ export const ROLE_PHRASES: Record<Role, string> = {
 /** Declines kept per role: enough to remember everyone who said no during one incident. */
 const MAX_DECLINED = 10;
 
-/** A name as the Worker stores display names (see safeAuthor), without case or extra spaces. */
+/**
+ * A "Posting as" name as the Worker keeps it: letters, digits, spaces and simple punctuation, at
+ * most 40 characters. Undefined when nothing is left (as for "🦊"), which makes the writer "the
+ * reporter". The Worker and the page both use this, so they agree on whose page it is.
+ */
+export function displayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/[^\p{L}\p{N} .'_-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40).trim();
+  return name || undefined;
+}
+
+/** A name without case, extra spaces or stray punctuation, for comparing. */
 function nameKey(name: string): string {
-  return name
-    .replace(/[^\p{L}\p{N} .'_-]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return (displayName(name) ?? "").toLowerCase();
 }
 
 /** Whether two names are the same person: case, spacing and stray punctuation don't count. */
@@ -41,7 +48,7 @@ export function samePerson(a: string, b: string): boolean {
  * "Sam Lee").
  */
 export function isNamed(person: string, postingAs: string | undefined): boolean {
-  const page = postingAs?.trim() || UNNAMED_WRITER;
+  const page = displayName(postingAs) ?? UNNAMED_WRITER;
   if (samePerson(person, page)) return true;
   const named = nameKey(person);
   return named !== "" && !named.includes(" ") && nameKey(page).split(" ")[0] === named;
@@ -108,7 +115,7 @@ export function decideRole(incident: Incident, role: Role, accept: boolean, post
   }
   const { [role]: _settled, ...proposedRoles } = incident.proposedRoles;
   // Who decided, under both names: the proposal's ("Sam") and their page's ("Sam Lee").
-  const page = postingAs?.trim() || UNNAMED_WRITER;
+  const page = displayName(postingAs) ?? UNNAMED_WRITER;
   const names = samePerson(page, waiting.person) ? [waiting.person] : [waiting.person, page];
   const others = (incident.declinedRoles[role] ?? []).filter((name) => !names.some((own) => samePerson(name, own)));
   const phrase = ROLE_PHRASES[role];

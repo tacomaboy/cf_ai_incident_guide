@@ -28,7 +28,7 @@ import {
   type SimilarIncident,
   type StepProgress,
 } from "../../shared/incident";
-import { decideRole } from "../../shared/roles";
+import { decideRole, displayName } from "../../shared/roles";
 import { ActivityLog, type NewActivity } from "../activity";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
@@ -182,7 +182,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // Claimed before the first await, so a second request can't slip in while this one opens the
     // incident. Released when the reply has been read to the end, or below if the turn stops early.
     this.replying = true;
-    const name = safeAuthor(author);
+    const name = displayName(author);
     const message: ChatMessage = {
       id: incoming.id,
       role: "user",
@@ -301,7 +301,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (!ROLES.includes(role as Role) || (decision !== "confirm" && decision !== "reject")) {
       return plainText("Send a role (commander, comms or ops) and a decision (confirm or reject).", 400);
     }
-    const change = decideRole(this.state, role as Role, decision === "confirm", safeAuthor(author));
+    const change = decideRole(this.state, role as Role, decision === "confirm", displayName(author));
     if (!change.ok) return plainText(change.error, change.status);
     await this.commit(change.incident);
     this.notice(change.message);
@@ -619,13 +619,6 @@ function withAuthorPrefix(message: ChatMessage): ChatMessage {
       index === first && isTextUIPart(part) ? { ...part, text: `[${author}] ${part.text}` } : part,
     ),
   };
-}
-
-/** A display name from the browser: letters, digits, spaces and simple punctuation, at most 40 characters. */
-function safeAuthor(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const name = value.replace(/[^\p{L}\p{N} .'_-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
-  return name || undefined;
 }
 
 function isToolInputError(error: unknown): boolean {
