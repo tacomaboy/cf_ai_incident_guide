@@ -736,3 +736,20 @@ When this is in a testable state, I would like to get it deployed to cloudflare
 ```text
 After Task 22
 ```
+
+### 2026-12-03 04:02 UTC · session `f5da5245`
+
+```text
+File the issue
+```
+
+### 2026-12-03 04:04 UTC · session `f5da5245`
+
+```text
+<pasted_content id="ffa8">
+Two minor nits:
+
+* Questions/negations in [stated.ts](https://github.com/tacomaboy/cf_ai_incident_guide/pull/32/changes#diff-8dd7795ba80a84252c5a87d102f84903e5484b5df5380d87ae2fc7aa97d7cbbb) (`roleStated`, line 127): `if (ROLE_WORDS[role].test(message)) return true;` returns `true` for any mention of the role, so messages like `"Who is IC?"` or `"I'm not IC"` will still unlock `assign_role` for `commander`.
+* Harness noise in [PROMPTS.md](https://github.com/tacomaboy/cf_ai_incident_guide/pull/32/changes#diff-9e9a4b564dd2e8423fe2d1b41e60de32a3f53e3c7f9cba001b4c7ee88551d823): [log-prompt.mjs](https://github.com/tacomaboy/cf_ai_incident_guide/pull/32/changes#diff-feb798dd3cd1068fdc00004d4ab436427d840f33aad7da33888833577032fb10) now strips `<system-reminder>` blocks going forward, but the existing `<system-reminder>` and `<create-pr-command>` blocks are still in the `PROMPTS.md` diff if you want to clean those up before merging.
+</pasted_content id="ffa8">
+```
