@@ -574,10 +574,29 @@ function givesRole(role: Role, person: string, message: string, writer: string):
     const sentenceTokens = tokens(sentence.text);
     return mentions.some((mention) => {
       if (mention.role !== role || negated(sentence.text, mention.start)) return false;
+      if (possessive(sentenceTokens, mention, refs)) return false;
       const subject = subjectOf(sentenceTokens, mention, mentions, refs);
       return !subject.denied && [...subject.words].some((word) => refs.has(word));
     });
   });
+}
+
+/**
+ * Whether a role mention is possessive, naming something of whoever holds the role ("I'm the
+ * IC's assistant", "on the incident commander's call") rather than who holds it. "'s" before a
+ * person or a small word is "is": "IC's Sam", "IC's me", "IC's still Sam".
+ */
+function possessive(sentence: Token[], mention: Span, refs: Set<string>): boolean {
+  const index = sentence.findIndex((token) => token.start < mention.end && token.end > mention.end);
+  if (index < 0 || !/'s$/i.test(sentence[index]!.raw) || index + 1 >= sentence.length) return false;
+  const next = sentence[index + 1]!.word;
+  return (
+    !couldBeAPerson(sentence, index + 1, refs) &&
+    !BEFORE_NAME.has(next) &&
+    !LINKING_WORDS.has(next) &&
+    !AFTER_NAME.has(next) &&
+    !NEGATION.test(next)
+  );
 }
 
 /**

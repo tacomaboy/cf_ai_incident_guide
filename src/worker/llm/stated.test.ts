@@ -217,6 +217,12 @@ describe("roleStated", () => {
     ["comms", "Priya", "I'm IC and coordinating with comms"],
     ["comms", "Priya", "I'm IC and Sam is coordinating comms"],
     ["comms", "Priya", "I was IC and coordinating comms"],
+    // "The IC's assistant" is someone else's; "IC's Sam" is "IC is Sam".
+    ["commander", "Priya", "I'm the IC's assistant"],
+    ["commander", "Priya", "I'm the IC's backup"],
+    ["commander", "Priya", "The IC's backup is me"],
+    ["commander", "Priya", "I'm on the incident commander's call"],
+    ["commander", "Priya", "IC's Sam"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -384,6 +390,10 @@ describe("roleStated", () => {
     ["comms", "Sam", "Sam is IC and driving comms"],
     ["ops", "Priya", "I'm not IC, just coordinating ops"],
     ["comms", "Sam", "I'm IC and Sam is coordinating comms"],
+    ["commander", "Sam", "IC's Sam"],
+    ["commander", "Priya", "IC's me"],
+    ["commander", "Sam", "The IC's still Sam"],
+    ["commander", "Sam", "IC's now Sam Lee"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });
@@ -559,6 +569,11 @@ describe("statedButUnrecorded with two people in one sentence", () => {
   it("doesn't ask to record a role the writer is looking for someone to fill", () => {
     const record = { severity: null, roles: { commander: "Sam" } };
     expect(statedButUnrecorded(record, "I'm looking for an IC", "", "Priya")).toEqual([]);
+  });
+
+  it("doesn't ask to record a role the writer only names someone else's thing by", () => {
+    const record = { severity: null, roles: { commander: "Sam" } };
+    expect(statedButUnrecorded(record, "I'm the IC's assistant", "", "Priya")).toEqual([]);
   });
 
   it("doesn't ask to record a role the writer is only talking to", () => {
