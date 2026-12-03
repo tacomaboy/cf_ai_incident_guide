@@ -92,6 +92,9 @@ export type Alerts = {
   noCommanderSince?: string;
 };
 
+/** A role waiting for the person named to confirm it. */
+export type ProposedRole = { person: string; at: string };
+
 export type Incident = {
   id: string;
   /** The TeamAgent this incident belongs to; set when it opens. */
@@ -112,7 +115,12 @@ export type Incident = {
   /** When a fix or rollback took effect (status first moved to monitoring); later, the metric recovery. */
   mitigatedAt?: string;
   resolvedAt?: string;
+  /** Who holds each role. Since #37, a holder is only recorded once they confirm it themselves. */
   roles: Partial<Record<Role, string>>;
+  /** Someone the Guide was told holds a role, waiting for them to confirm it (see src/shared/roles.ts). */
+  proposedRoles: Partial<Record<Role, ProposedRole>>;
+  /** People who rejected a role, so the Guide doesn't propose them for it again. */
+  declinedRoles: Partial<Record<Role, string[]>>;
   /** In words. */
   impact?: string;
   /** Computed from Cloudflare data. */
@@ -169,6 +177,8 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
     status: "investigating",
     startedAt: now.toISOString(),
     roles: {},
+    proposedRoles: {},
+    declinedRoles: {},
     links: {},
     timeline: [],
     signals: [],

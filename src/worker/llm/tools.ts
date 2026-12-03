@@ -10,6 +10,7 @@ import {
   type TimelineEntry,
   type TimelineKind,
 } from "../../shared/incident";
+import { proposeRole } from "../../shared/roles";
 
 /**
  * The record tools the model may call. Each one is validated in code before it touches the
@@ -198,7 +199,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
 
     assign_role: tool({
       description:
-        "Record who holds an incident role: commander (runs the incident), comms (status updates to stakeholders) or ops (hands-on fixes).",
+        "Record who holds an incident role: commander (runs the incident), comms (status updates to stakeholders) or ops (hands-on fixes). The person named is asked to confirm it, and the record shows them as the holder once they do.",
       inputSchema: z.object({
         role: z.enum(ROLES),
         person: z.string().describe("The person's name or handle."),
@@ -213,8 +214,11 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
             error: `Nobody said ${clean.value} holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
           };
         }
-        await update((incident) => ({ ...incident, roles: { ...incident.roles, [role]: clean.value } }));
-        return { ok: true, message: `${clean.value} is ${role}.` };
+        // Proposed, not recorded: the person named confirms or rejects it in the web app (#37).
+        const change = proposeRole(record.read(), role, clean.value, context.author, now().toISOString());
+        if (!change.ok) return { ok: false, error: change.error };
+        if (change.incident !== record.read()) await record.write(change.incident);
+        return { ok: true, message: change.message };
       },
     }),
 
