@@ -24,14 +24,7 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
 2. **App.** At https://api.slack.com/apps choose **Create New App**, then **From a manifest**, pick the demo workspace and paste [`slack-app-manifest.yaml`](slack-app-manifest.yaml). It sets the bot user, the scopes below, and the Events API subscription to `https://cf-ai-incident-guide.jmdiaz.workers.dev/webhooks/slack`.
 3. **Install it** to the workspace (**Install App**), and allow the permissions it asks for. Slack offers **Create and Install** as one button, but when the demo app was made (2026-12-03) it only created the app: if **Basic Information** says the app has 0 authed users, install it from **Install App**. Copy the **Bot User OAuth Token** (`xoxb-…`): that is `SLACK_BOT_TOKEN`. Until step 6, **Event Subscriptions** shows "Your URL didn't respond": the Worker turns that check away until it has the signing secret.
 4. **Signing secret.** Under **Basic Information > App Credentials**, copy the **Signing Secret**: that is `SLACK_SIGNING_SECRET`.
-5. **Give the deployed app its secrets.** Wrangler shows one `*` per character you paste, which is a quick check that the right value went in: `CHANNELS_WORKSPACE` is a 36-character UUID with dashes, `SLACK_SIGNING_SECRET` is 32 characters, and `SLACK_BOT_TOKEN` starts with `xoxb-` and is much longer. Basic Information's other values (Client Secret, 32 characters; Verification Token, 24) are easy to paste by mistake, and the Guide uses neither.
-
-   ```sh
-   npx wrangler secret put CHANNELS_WORKSPACE
-   npx wrangler secret put SLACK_SIGNING_SECRET
-   npx wrangler secret put SLACK_BOT_TOKEN
-   ```
-
+5. **Give the deployed app its secrets** with `npm run setup:channels` (section 5), which asks for `CHANNELS_WORKSPACE`, `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN` and checks each as you paste it. Press Enter at the Jira questions to leave Jira for later. Basic Information's other values (Client Secret, 32 characters; Verification Token, 24) are easy to paste by mistake, and the Guide uses neither: the setup catches the Verification Token, and step 6 catches a Client Secret.
 6. **Verify the Request URL.** Under **Event Subscriptions**, the Request URL shows as unverified until the Worker can check Slack's signature. Once the secrets are in, press **Retry** (or re-save the URL); it turns **Verified**. Slack can't save Event Subscriptions without this.
 7. **Responders.** Invite two or three people (or accounts of your own) to act as responders in the demo.
 
@@ -56,31 +49,20 @@ If #15 needs another scope, add it to the manifest and to the app (**OAuth & Per
    - **any status able to move to any other**, so the Guide can move a ticket straight from Investigating to Resolved, and people can move it back;
    - the **Priority** field on the project's issues, with **Highest**, **High** and **Medium** for SEV1, SEV2 and SEV3. These are Jira's default priorities.
 
-   Jira's menus change often, so these steps don't name them: `npm run check:channels` (step 6) reads the project and says what is missing.
+   Jira's menus change often, so these steps don't name them: `npm run setup:channels` (section 5) and `npm run check:channels` read the project and say what is missing.
 
    The demo's own project is **team-managed**, which makes this short: its board's columns are its statuses, so renaming the columns to the four names is enough, and a team-managed workflow lets any status move to any other unless you add rules. The Priority field and Jira's default priorities were already there. It also has an **Incident** issue type, which the Guide's tickets will use (#16). (Checked through Jira's REST API on 2026-12-03: every issue type has exactly the four statuses, and an issue in Identified can move to any of them.)
 3. **Integration user.** Make a second Atlassian account just for the Guide (for example a plus-address of your own email), give it access to Jira on the site, and add it to the `INC` project. The Guide ignores changes this account makes, so they don't come back as news, while changes you make in Jira under your own account do. It takes one of the Free plan's user seats.
 
    You can use your own account instead, and the demo does (decided 2026-12-03): no extra account or seat to look after. The cost is that the Guide then ignores your own changes in Jira too, so only other people's changes there reach it.
-4. **API token.** Signed in as the integration user, create an API token at https://id.atlassian.com/manage-profile/security/api-tokens. Use a token without scopes: the Guide calls the site's own address with the account's email and token (basic auth), and scoped tokens need a different address. The token is `JIRA_API_TOKEN`, and the account's email is `JIRA_EMAIL`.
-5. **Webhook.** As a Jira admin, open **Settings > System > WebHooks** and create one:
+4. **API token.** Signed in as the integration user, create an API token at https://id.atlassian.com/manage-profile/security/api-tokens. Use a token without scopes: the Guide calls the site's own address with the account's email and token (basic auth), and scoped tokens need a different address. The token is `JIRA_API_TOKEN`, and the account's email is `JIRA_EMAIL`. Atlassian shows a token only once, so make it just before step 5; if it's lost, make another and revoke the old one.
+5. **Secrets, account id and webhook.** Run `npm run setup:channels` (section 5). It signs in with the address, email and token, which also gives it the account's id (`JIRA_ACCOUNT_ID`), and checks the project. Then it makes the webhook's secret (`JIRA_WEBHOOK_SECRET`), copies it to your clipboard, and waits while you create the webhook: as a Jira admin, open **Settings > System > WebHooks** and create one with
    - **URL:** `https://cf-ai-incident-guide.jmdiaz.workers.dev/webhooks/jira`
-   - **Secret:** a long random string, for example from `node -e "console.log(crypto.randomBytes(32).toString('hex'))"`. That is `JIRA_WEBHOOK_SECRET`. Jira won't show it again after saving.
+   - **Secret:** paste the one on your clipboard. Jira won't show it again after saving.
    - **Issues (JQL):** `project = INC`
    - **Events:** issue **updated**, and comment **created**
 
    Jira signs each delivery with the secret (`X-Hub-Signature: sha256=…`), and retries a failed one up to five times with the same delivery id, which the Guide uses to drop repeats.
-6. **Account id.** Run `npm run check:channels -- --ask` and paste the values above when it asks (section 5). It signs in as the integration user and prints its account id: that is `JIRA_ACCOUNT_ID`.
-7. **Give the deployed app its secrets:**
-
-   ```sh
-   npx wrangler secret put JIRA_BASE_URL
-   npx wrangler secret put JIRA_PROJECT_KEY
-   npx wrangler secret put JIRA_EMAIL
-   npx wrangler secret put JIRA_API_TOKEN
-   npx wrangler secret put JIRA_WEBHOOK_SECRET
-   npx wrangler secret put JIRA_ACCOUNT_ID
-   ```
 
 ## 4. Webhooks during local development
 
@@ -93,7 +75,17 @@ Slack and Jira can't reach `localhost`, so local development uses a [Cloudflare 
 
 A quick tunnel gets a new address every time it starts, so update the dev app's Request URL and the dev webhook when you restart it.
 
-## 5. Checking it
+## 5. Giving the deployed app its secrets
+
+```sh
+npm run setup:channels -- --url https://cf-ai-incident-guide.jmdiaz.workers.dev
+```
+
+It asks for each value in turn, says where to find it, and checks it straight away: the workspace id's shape, the signing secret's shape, the bot token and its scopes with Slack, and the Jira values by signing in and reading the project. A wrong value is asked for again. Secrets don't show as you paste them, only their length afterwards. Enter alone skips a value and leaves the deployed one as it is, so you can run it once for Slack and again for Jira.
+
+At the end it lists the settings it has and asks before uploading them, in one go with `wrangler secret bulk`. The values are piped to Wrangler and never written to disk: don't keep the deployed values in a file either. Then it checks that the webhook routes are live. Wrangler can't show a secret once it is put, so to change one, run the setup again (or `npx wrangler secret put NAME`).
+
+## 6. Checking it
 
 ```sh
 npm run check:channels -- --ask --url https://cf-ai-incident-guide.jmdiaz.workers.dev
@@ -102,7 +94,7 @@ npm run check:channels
 
 The script signs in to Slack and Jira with the settings it is given, and prints `ok` or `FIX` for each part: the bot token and its scopes, the Jira sign-in, the `INC` project's statuses, the priorities, the integration user's account id and the workspace id. With `--url` it also checks that the deployment's webhook routes are live: each must refuse an unsigned request (401), where a route without its secrets answers 404.
 
-**Checking the deployed values (`--ask`).** Wrangler can't show a secret once it is put, so the script asks for each value in the terminal instead: paste it from where you copied it for `wrangler secret put`, and press Enter (Enter alone skips one). Secrets don't show as you paste them, only their length afterwards, and they are kept in memory only: nothing is written to disk. Don't keep the deployed values in a file; with `--ask`, the script doesn't read `.dev.vars` unless you name a file with `--vars`.
+**Checking values without uploading them (`--ask`).** The script asks for each value in the terminal, the same way the setup does, and checks them all without changing the deployment. With `--ask`, it doesn't read `.dev.vars` unless you name a file with `--vars`.
 
 **Checking local development's values.** Without `--ask`, the script reads `.dev.vars` (or `--vars <file>`), and its first line names the file and the settings it found (names only, never values).
 

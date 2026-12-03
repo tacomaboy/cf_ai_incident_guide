@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+// Sets the deployed Worker's Slack and Jira secrets (#18), checking each value as it is pasted.
+// It asks for each value in the terminal (secrets don't show on screen), checks it against Slack
+// and Jira straight away, and asks again if it is wrong. It also makes the Jira webhook's secret
+// and reads the Jira account id from the sign-in. At the end it uploads them all in one go with
+// `wrangler secret bulk`, piped in: nothing is written to disk.
+//
+// Run:  npm run setup:channels -- --url https://<app>
+// What each value is and where it comes from: docs/demo-setup.md.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { resolve as resolvePath } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import {
+  UUID_PATTERN,
+  checkJiraAccount,
+  checkJiraPriorities,
+  checkJiraStatuses,
+  checkSlackToken,
+  createPrompter,
+  heading,
+  jiraAuth,
+  jiraBaseProblem,
+  jiraKeyProblem,
+  out,
+  reportWebhook,
+  slackTokenProblem,
+  webhookStatus,
+} from "./check-channels.mjs";
+
+const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const WRANGLER = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+// Slack's signing secret is 32 hex characters (so is the Client Secret, the easy one to mix up).
+const SIGNING_SECRET_PATTERN = /^[0-9a-f]{32}$/;
+
+function parseArgs(argv) {
+  const at = argv.indexOf("--url");
+  return { url: at !== -1 && argv[at + 1] ? argv[at + 1].replace(/\/+$/, "") : "" };
+}
+
+function hint(text) {
+  console.log(`     ${text}`);
+}
+
+// Wraps a function that returns what is wrong with a value ("" when nothing is) as a check that
+// reports the problem and says whether the value is right.
+function shape(problemOf) {
+  return (value) => {
+    const problem = problemOf(value);
+    if (problem) out("FIX", problem);
+    return !problem;
+  };
+}
+
+// Asks until the value passes its check, or Enter skips it. Returns the value, or "" if skipped.
+async function askUntilRight(prompter, name, secret, isRight) {
+  for (;;) {
+    const value = await prompter.ask(name, secret);
+    if (!value) return "";
+    if (await isRight(value)) return value;
+    hint("Paste it again, or press Enter to skip it.");
+  }
+}
+
+function copyToClipboard(text) {
+  const [command, ...args] =
+    process.platform === "win32"
+      ? ["clip"]
+      : process.platform === "darwin"
+        ? ["pbcopy"]
+        : ["xclip", "-selection", "clipboard"];
+  return new Promise((done) => {
+    const child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"] });
+    child.on("error", () => done(false));
+    child.on("exit", (code) => done(code === 0));
+    child.stdin.on("error", () => {});
+    child.stdin.end(text);
+  });
+}
+
+// The webhook secret: one the Jira webhook already has, or a new one put on the clipboard for
+// Jira's form. Either way it says what the webhook needs, and waits for it to be saved.
+async function askWebhookSecret(prompter, url, key) {
+  hint("The Jira webhook's secret: press Enter to make a new one, or paste the one a webhook already has.");
+  const pasted = await prompter.ask("JIRA_WEBHOOK_SECRET", true, "a new one");
+  const secret = pasted || randomBytes(32).toString("hex");
+  let secretLine = "the one you pasted";
+  if (!pasted) {
+    secretLine = (await copyToClipboard(secret))
+      ? "paste it from your clipboard (a new secret was just copied there)"
+      : `${secret}  (it couldn't be copied to your clipboard, so it is shown once here)`;
+  }
+  console.log("");
+  hint("In Jira, as an admin: Settings > System > WebHooks. Create the webhook, or edit the one there:");
+  hint(`  URL:          ${url}/webhooks/jira`);
+  hint(`  Secret:       ${secretLine}`);
+  hint(`  Issues (JQL): project = ${key}`);
+  hint("  Events:       Issue updated, and Comment created");
+  await prompter.ask("Press Enter once the webhook is saved");
+  return secret;
+}
+
+// Jira's values are checked together: the address, email and API token by signing in, which also
+// gives the account id; then the project key against the site. Returns the values that passed.
+async function askJira(prompter, url) {
+  hint("Your Jira site's address, as in https://<site>.atlassian.net (Enter skips Jira)");
+  for (;;) {
+    const base = await askUntilRight(prompter, "JIRA_BASE_URL", false, shape(jiraBaseProblem));
+    if (!base) return {};
+    const email = await prompter.ask("JIRA_EMAIL");
+    hint("An API token for that account, from https://id.atlassian.com/manage-profile/security/api-tokens");
+    hint("(Create API token, not the one with scopes). Atlassian shows a token only once.");
+    const token = await prompter.ask("JIRA_API_TOKEN", true);
+    if (!email || !token) {
+      out("skip", "Jira needs the address, email and API token together: skipping Jira");
+      return {};
+    }
+
+    const site = base.replace(/\/+$/, "");
+    const auth = jiraAuth(email, token);
+    const me = await checkJiraAccount(site, auth);
+    if (!me) {
+      hint("Enter the address, email and token again, or press Enter to skip Jira.");
+      continue;
+    }
+    out("ok", `JIRA_ACCOUNT_ID will be ${me.accountId}, the account the Guide signs in as`);
+    const values = { JIRA_BASE_URL: site, JIRA_EMAIL: email, JIRA_API_TOKEN: token, JIRA_ACCOUNT_ID: me.accountId };
+
+    hint("The project's key, as in INC");
+    const key = await askUntilRight(prompter, "JIRA_PROJECT_KEY", false, async (value) => {
+      if (jiraKeyProblem(value)) {
+        out("FIX", jiraKeyProblem(value));
+        return false;
+      }
+      return checkJiraStatuses(value, site, auth);
+    });
+    await checkJiraPriorities(site, auth);
+    if (!key) {
+      out("skip", "No project key, so no webhook either (its JQL names the project)");
+      return values;
+    }
+    values.JIRA_PROJECT_KEY = key;
+    values.JIRA_WEBHOOK_SECRET = await askWebhookSecret(prompter, url, key);
+    return values;
+  }
+}
+
+// Uploads the secrets in one request (one new version of the Worker), piping them to Wrangler.
+export function uploadSecrets(secrets, wrangler = WRANGLER) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [wrangler, "secret", "bulk"], {
+      cwd: PROJECT_ROOT,
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+    child.on("error", () => done(false));
+    child.on("exit", (code) => done(code === 0));
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(secrets));
+  });
+}
+
+async function main() {
+  const { url } = parseArgs(process.argv.slice(2));
+  if (!process.stdin.isTTY) {
+    out("FIX", "setup:channels needs a terminal to type into");
+    process.exitCode = 1;
+    return;
+  }
+  if (!url) {
+    out("FIX", "Give the deployed app's address: npm run setup:channels -- --url https://<app>");
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(`Sets the Slack and Jira secrets of the Worker at ${url}.`);
+  console.log("Paste each value when it is asked for. Each is checked straight away, secrets don't show as you");
+  console.log("paste them, and nothing is written to disk. Enter alone skips a setting, which leaves the Worker's");
+  console.log("value as it is. Nothing is uploaded until you say yes at the end.");
+
+  const prompter = createPrompter();
+  const values = {};
+
+  heading("Workspace");
+  hint(`In the browser console of ${url} (F12 > Console), run:`);
+  hint('copy(localStorage.getItem("incident-guide.workspace"))');
+  values.CHANNELS_WORKSPACE = await askUntilRight(
+    prompter,
+    "CHANNELS_WORKSPACE",
+    true,
+    shape((value) =>
+      UUID_PATTERN.test(value) ? "" : `That is ${value.length} characters, but workspace ids are 36-character UUIDs`,
+    ),
+  );
+
+  heading("Slack");
+  hint("Slack app > Basic Information > App Credentials > Signing Secret");
+  values.SLACK_SIGNING_SECRET = await askUntilRight(
+    prompter,
+    "SLACK_SIGNING_SECRET",
+    true,
+    shape((value) =>
+      SIGNING_SECRET_PATTERN.test(value)
+        ? ""
+        : `That is ${value.length} characters, but a signing secret is 32 characters of 0-9 and a-f`,
+    ),
+  );
+  hint("Slack app > OAuth & Permissions > Bot User OAuth Token (it starts with xoxb-)");
+  values.SLACK_BOT_TOKEN = await askUntilRight(prompter, "SLACK_BOT_TOKEN", true, async (value) => {
+    if (slackTokenProblem(value)) {
+      out("FIX", slackTokenProblem(value));
+      return false;
+    }
+    return checkSlackToken(value);
+  });
+
+  heading("Jira");
+  Object.assign(values, await askJira(prompter, url));
+
+  heading("Upload");
+  const names = Object.keys(values).filter((name) => values[name]);
+  if (names.length === 0) {
+    prompter.close();
+    out("skip", "Nothing to upload");
+    return;
+  }
+  console.log(`These go to the Worker as secrets: ${names.join(", ")}`);
+  const answer = await prompter.ask("Upload them now? (y/N)");
+  prompter.close();
+  if (!/^y(es)?$/i.test(answer)) {
+    out("skip", "Nothing uploaded");
+    return;
+  }
+  const secrets = Object.fromEntries(names.map((name) => [name, values[name]]));
+  if (!(await uploadSecrets(secrets))) {
+    out("FIX", "Wrangler couldn't upload the secrets: its message is above");
+    process.exitCode = 1;
+    return;
+  }
+
+  // A new version of the Worker takes a few seconds to reach every location.
+  heading("Webhooks");
+  let failed = false;
+  for (const [name, prefix] of [
+    ["slack", "SLACK_"],
+    ["jira", "JIRA_"],
+  ]) {
+    let status = await webhookStatus(url, name);
+    const changed = names.some((setting) => setting.startsWith(prefix));
+    for (let tries = 0; changed && status !== 401 && tries < 10; tries++) {
+      await sleep(3000);
+      status = await webhookStatus(url, name);
+    }
+    reportWebhook(url, name, status);
+    if (status !== 401) failed = true;
+  }
+  if (values.SLACK_SIGNING_SECRET) {
+    hint("Slack checks the signing secret itself: on the Slack app's Event Subscriptions page, press Retry");
+    hint("next to the Request URL. It says Verified when the secret is right.");
+  }
+  process.exitCode = failed ? 1 : 0;
+}
+
+// Run only when started as a script, so a test can import uploadSecrets.
+const startedAs = process.argv[1] ? resolvePath(process.argv[1]) : "";
+if (startedAs.toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) main();

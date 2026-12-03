@@ -7,10 +7,14 @@
 //       npm run check:channels -- --url https://<app>   (also checks the deployed webhooks)
 //       npm run check:channels -- --ask                 (asks for each value instead, secrets hidden)
 // The setup steps are in docs/demo-setup.md. Exits with 1 if anything needs fixing.
+// scripts/setup-channels.mjs (npm run setup:channels) reuses the checks below to set the deployed
+// Worker's secrets.
 
 import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 
 // What --ask asks for, in order, and whether the value is a secret (not shown as it's typed).
 const ASKED_SETTINGS = [
@@ -38,19 +42,19 @@ const SLACK_SCOPES_REQUIRED = [
 const JIRA_STATUSES_REQUIRED = ["investigating", "identified", "monitoring", "resolved"];
 const JIRA_PRIORITIES_REQUIRED = ["highest", "high", "medium"];
 // A Jira project key is a short code in capitals (INC), easy to confuse with the project's name.
-const JIRA_KEY_PATTERN = /^[A-Z][A-Z0-9_]+$/;
+export const JIRA_KEY_PATTERN = /^[A-Z][A-Z0-9_]+$/;
 // The app makes every workspace id with crypto.randomUUID(), so any other shape is most likely a
 // different value pasted by mistake (Slack's 32-character secrets are the easy ones to mix up).
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let fixCount = 0;
 
-function out(marker, message) {
+export function out(marker, message) {
   if (marker === "FIX") fixCount++;
   console.log(`${marker.padEnd(4)} ${message}`);
 }
 
-function heading(title) {
+export function heading(title) {
   console.log(`\n== ${title} ==`);
 }
 
@@ -133,7 +137,8 @@ function buildEnv(varsPath, varsNamed) {
   return env;
 }
 
-async function checkSlackToken(token) {
+// Returns whether Slack took the token: a token with scopes missing is still the right token.
+export async function checkSlackToken(token) {
   try {
     const res = await fetch("https://slack.com/api/auth.test", {
       method: "POST",
@@ -142,7 +147,7 @@ async function checkSlackToken(token) {
     const data = await res.json();
     if (!data.ok) {
       out("FIX", `Slack refused the bot token: ${data.error}`);
-      return;
+      return false;
     }
     out("ok", `Connected to ${data.team} as ${data.user} (${data.user_id})`);
 
@@ -156,18 +161,24 @@ async function checkSlackToken(token) {
         `Bot scopes missing: ${missing.join(", ")} (add them under OAuth & Permissions, then reinstall the app)`,
       );
     }
+    return true;
   } catch (error) {
     out("FIX", `Slack auth.test failed: ${error.message}`);
+    return false;
   }
+}
+
+// The bot token's shape: Basic Information's values are the ones easily pasted by mistake.
+export function slackTokenProblem(token) {
+  return token.startsWith("xoxb-")
+    ? ""
+    : `SLACK_BOT_TOKEN doesn't start with xoxb- (it is ${token.length} characters): use OAuth & Permissions > Bot User OAuth Token, not a value from Basic Information`;
 }
 
 async function checkSlack(env) {
   heading("Slack");
-  if (env.SLACK_BOT_TOKEN && !env.SLACK_BOT_TOKEN.startsWith("xoxb-")) {
-    out(
-      "FIX",
-      `SLACK_BOT_TOKEN doesn't start with xoxb- (it is ${env.SLACK_BOT_TOKEN.length} characters): use Install App > Bot User OAuth Token, not a value from Basic Information`,
-    );
+  if (env.SLACK_BOT_TOKEN && slackTokenProblem(env.SLACK_BOT_TOKEN)) {
+    out("FIX", slackTokenProblem(env.SLACK_BOT_TOKEN));
   } else if (env.SLACK_BOT_TOKEN) {
     await checkSlackToken(env.SLACK_BOT_TOKEN);
   } else {
@@ -181,13 +192,19 @@ async function checkSlack(env) {
   }
 }
 
+// Basic auth for Jira Cloud's REST API: the account's email and an API token.
+export function jiraAuth(email, token) {
+  const credentials = Buffer.from(`${email}:${token}`).toString("base64");
+  return { authorization: `Basic ${credentials}`, accept: "application/json" };
+}
+
 // Returns the signed-in Jira user, or null when the remaining Jira calls should be skipped.
-async function checkJiraAccount(env, base, auth) {
+export async function checkJiraAccount(base, auth) {
   let me;
   try {
     const res = await fetch(`${base}/rest/api/3/myself`, { headers: auth });
     if (!res.ok) {
-      out("FIX", `Jira refused the API token: HTTP ${res.status}`);
+      out("FIX", `Jira refused the email and API token: HTTP ${res.status}`);
       return null;
     }
     me = await res.json();
@@ -195,35 +212,29 @@ async function checkJiraAccount(env, base, auth) {
     out("FIX", `Jira /myself request failed: ${error.message}`);
     return null;
   }
-
   out("ok", `Signed in as ${me.displayName} (${me.accountId})`);
-  if (!env.JIRA_ACCOUNT_ID) {
-    out("FIX", `Set JIRA_ACCOUNT_ID=${me.accountId} so the Guide ignores its own Jira changes`);
-  } else if (env.JIRA_ACCOUNT_ID !== me.accountId) {
-    out("FIX", `JIRA_ACCOUNT_ID is ${env.JIRA_ACCOUNT_ID} but this token belongs to ${me.accountId}`);
-  } else {
-    out("ok", "JIRA_ACCOUNT_ID matches");
-  }
   return me;
 }
 
-async function checkJiraStatuses(env, base, auth) {
-  if (!env.JIRA_PROJECT_KEY) {
-    out("FIX", "Set JIRA_PROJECT_KEY, e.g. INC");
-    return;
-  }
-  const key = env.JIRA_PROJECT_KEY;
+export function jiraKeyProblem(key) {
+  return JIRA_KEY_PATTERN.test(key)
+    ? ""
+    : "JIRA_PROJECT_KEY is the project's key, a short code in capitals such as INC (the start of its issue ids, as in INC-1), not the project's name";
+}
+
+// Returns whether the project was found (its statuses may still need fixing in Jira).
+export async function checkJiraStatuses(key, base, auth) {
   try {
     const res = await fetch(`${base}/rest/api/3/project/${encodeURIComponent(key)}/statuses`, {
       headers: auth,
     });
     if (res.status === 404) {
       out("FIX", `No project ${key} on ${base}`);
-      return;
+      return false;
     }
     if (!res.ok) {
       out("FIX", `Jira project statuses request failed: HTTP ${res.status}`);
-      return;
+      return false;
     }
     const issueTypes = await res.json();
     const names = new Set(
@@ -235,12 +246,14 @@ async function checkJiraStatuses(env, base, auth) {
     } else {
       out("FIX", `Project ${key} is missing statuses: ${missing.map(capitalise).join(", ")}`);
     }
+    return true;
   } catch (error) {
     out("FIX", `Jira project statuses request failed: ${error.message}`);
+    return false;
   }
 }
 
-async function checkJiraPriorities(base, auth) {
+export async function checkJiraPriorities(base, auth) {
   try {
     let res = await fetch(`${base}/rest/api/3/priority/search?maxResults=100`, { headers: auth });
     if (res.status === 404) {
@@ -265,7 +278,7 @@ async function checkJiraPriorities(base, auth) {
 }
 
 // JIRA_BASE_URL is the site's address alone: https://<site>.atlassian.net.
-function jiraBaseProblem(value) {
+export function jiraBaseProblem(value) {
   let url;
   try {
     url = new URL(value);
@@ -292,20 +305,22 @@ async function checkJira(env) {
   // Values that can't be right are reported before calling Jira, whose errors would say less.
   const baseProblem = jiraBaseProblem(env.JIRA_BASE_URL);
   if (baseProblem) out("FIX", baseProblem);
-  const keyRight = !env.JIRA_PROJECT_KEY || JIRA_KEY_PATTERN.test(env.JIRA_PROJECT_KEY);
-  if (!keyRight) {
-    out(
-      "FIX",
-      "JIRA_PROJECT_KEY is the project's key, a short code in capitals such as INC (the start of its issue ids, as in INC-1), not the project's name",
-    );
-  }
+  const key = env.JIRA_PROJECT_KEY;
+  if (!key) out("FIX", "Set JIRA_PROJECT_KEY, e.g. INC");
+  else if (jiraKeyProblem(key)) out("FIX", jiraKeyProblem(key));
 
   const base = env.JIRA_BASE_URL.replace(/\/+$/, "");
-  const credentials = Buffer.from(`${env.JIRA_EMAIL}:${env.JIRA_API_TOKEN}`).toString("base64");
-  const auth = { authorization: `Basic ${credentials}`, accept: "application/json" };
-
-  if (!baseProblem && (await checkJiraAccount(env, base, auth))) {
-    if (keyRight) await checkJiraStatuses(env, base, auth);
+  const auth = jiraAuth(env.JIRA_EMAIL, env.JIRA_API_TOKEN);
+  const me = baseProblem ? null : await checkJiraAccount(base, auth);
+  if (me) {
+    if (!env.JIRA_ACCOUNT_ID) {
+      out("FIX", `Set JIRA_ACCOUNT_ID=${me.accountId} so the Guide ignores its own Jira changes`);
+    } else if (env.JIRA_ACCOUNT_ID !== me.accountId) {
+      out("FIX", `JIRA_ACCOUNT_ID is ${env.JIRA_ACCOUNT_ID} but this token belongs to ${me.accountId}`);
+    } else {
+      out("ok", "JIRA_ACCOUNT_ID matches");
+    }
+    if (key && !jiraKeyProblem(key)) await checkJiraStatuses(key, base, auth);
     await checkJiraPriorities(base, auth);
   }
 
@@ -333,43 +348,45 @@ function checkWorkspace(env) {
   }
 }
 
+// Sends an unsigned request on purpose: a live webhook route refuses it with 401, and a route
+// without its secrets answers 404. Returns the HTTP status, or the error's message.
+export async function webhookStatus(url, name) {
+  try {
+    const res = await fetch(`${url}/webhooks/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    return res.status;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+export function reportWebhook(url, name, status) {
+  if (status === 401) {
+    out("ok", `/webhooks/${name} is live (it refused an unsigned request, as it should)`);
+  } else if (status === 404) {
+    out("FIX", `/webhooks/${name} isn't connected on ${url}: its secrets aren't all set`);
+  } else if (typeof status === "number") {
+    out("FIX", `/webhooks/${name} answered HTTP ${status}`);
+  } else {
+    out("FIX", `/webhooks/${name} request failed: ${status}`);
+  }
+}
+
 async function checkWebhooks(url) {
   heading("Webhooks");
   if (!url) {
     out("skip", "Pass --url https://<your app> to check the deployed webhooks");
     return;
   }
-
-  // Sent unsigned on purpose: a live webhook refuses it with 401.
-  for (const name of ["slack", "jira"]) {
-    try {
-      const res = await fetch(`${url}/webhooks/${name}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      if (res.status === 401) {
-        out("ok", `/webhooks/${name} is live (it refused an unsigned request, as it should)`);
-      } else if (res.status === 404) {
-        out("FIX", `/webhooks/${name} isn't connected on ${url}: set its secrets with npx wrangler secret put`);
-      } else {
-        out("FIX", `/webhooks/${name} answered HTTP ${res.status}`);
-      }
-    } catch (error) {
-      out("FIX", `/webhooks/${name} request failed: ${error.message}`);
-    }
-  }
+  for (const name of ["slack", "jira"]) reportWebhook(url, name, await webhookStatus(url, name));
 }
 
-// Asks in the terminal for each setting that isn't set yet, so the deployed values can be checked
-// without writing them to a file. A secret's characters aren't echoed, only its length afterwards;
-// values stay in this process's memory. Enter skips a setting.
-async function askForSettings(env) {
-  if (!process.stdin.isTTY) {
-    out("FIX", "--ask needs a terminal to type into");
-    return;
-  }
-  console.log("Paste each value, then press Enter (Enter alone skips it). Secrets don't show as you paste them.");
+// Asks questions in the terminal. A secret's characters aren't echoed (only its length afterwards),
+// and answers stay in this process's memory: nothing is written to disk.
+export function createPrompter() {
   let muted = false;
   const output = new Writable({
     write(chunk, encoding, done) {
@@ -383,22 +400,37 @@ async function askForSettings(env) {
     process.stdout.write("\n");
     process.exit(130);
   });
-  const question = (prompt) => new Promise((resolve) => rl.question(prompt, resolve));
+  const question = (prompt) => new Promise((done) => rl.question(prompt, done));
+  return {
+    // ifEmpty: what a hidden question shows when Enter alone is pressed.
+    async ask(label, secret = false, ifEmpty = "skipped") {
+      if (!secret) return (await question(`${label}: `)).trim();
+      process.stdout.write(`${label} (hidden): `);
+      muted = true;
+      const value = (await question("")).trim();
+      muted = false;
+      process.stdout.write(value ? `(${value.length} characters)\n` : `(${ifEmpty})\n`);
+      return value;
+    },
+    close: () => rl.close(),
+  };
+}
+
+// --ask: asks for each setting that isn't set yet, so the deployed values can be checked without
+// writing them to a file. Enter skips a setting.
+async function askForSettings(env) {
+  if (!process.stdin.isTTY) {
+    out("FIX", "--ask needs a terminal to type into");
+    return;
+  }
+  console.log("Paste each value, then press Enter (Enter alone skips it). Secrets don't show as you paste them.");
+  const prompter = createPrompter();
   for (const [name, secret] of ASKED_SETTINGS) {
     if (env[name]) continue;
-    let value;
-    if (secret) {
-      process.stdout.write(`${name} (hidden): `);
-      muted = true;
-      value = (await question("")).trim();
-      muted = false;
-      process.stdout.write(value ? `(${value.length} characters)\n` : "(skipped)\n");
-    } else {
-      value = (await question(`${name}: `)).trim();
-    }
+    const value = await prompter.ask(name, secret);
     if (value) env[name] = value;
   }
-  rl.close();
+  prompter.close();
 }
 
 async function main() {
@@ -414,4 +446,6 @@ async function main() {
   process.exitCode = fixCount > 0 ? 1 : 0;
 }
 
-main();
+// Run only when started as a script, not when setup-channels.mjs imports the checks.
+const startedAs = process.argv[1] ? resolvePath(process.argv[1]) : "";
+if (startedAs.toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) main();
