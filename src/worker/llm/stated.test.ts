@@ -125,6 +125,12 @@ describe("roleStated", () => {
     ["commander", "Priya", "Sam is IC and comms is Priya"],
     ["comms", "Sam", "Sam is IC, comms is Priya"],
     ["comms", "Priya", "I'm IC and comms is still open"],
+    // A word that only describes the role ("Current", "New") isn't its person.
+    ["commander", "Priya", "Current IC is Sam"],
+    // People after a role share it only while they don't start a clause of their own.
+    ["commander", "Priya", "IC is Sam and Priya is on comms"],
+    ["comms", "Sam", "IC is Sam and Priya is on comms"],
+    ["commander", "Priya", "IC is Sam and I'm on comms"],
   ] as const)("refuses %s for %s when the message %j doesn't give it to them", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(false);
   });
@@ -182,6 +188,15 @@ describe("roleStated", () => {
     ["commander", "Sam", "Sam is on comms, ops and IC"],
     ["commander", "Sam", "IC, comms and ops: Sam"],
     ["ops", "Sam", "IC, comms and ops: Sam"],
+    ["commander", "Sam", "Current IC is Sam"],
+    ["commander", "Sam", "New IC: Sam"],
+    ["commander", "Priya", "New IC is me"],
+    ["comms", "Sam", "Comms: Sam and Priya"],
+    ["comms", "Priya", "Comms: Sam and Priya"],
+    ["comms", "Priya", "Comms is Sam and Priya"],
+    ["comms", "Priya", "IC is Sam and Priya is on comms"],
+    ["comms", "Priya", "IC is Sam and I'm on comms"],
+    ["ops", "Ana", "Comms is Sam and Priya, ops is Ana"],
   ] as const)("gives %s to %s, the person %j names", (role, person, message) => {
     expect(roleStated(role, person, message, "", "Priya")).toBe(true);
   });

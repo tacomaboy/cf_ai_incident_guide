@@ -162,6 +162,26 @@ function couldBeAPerson(sentence: Token[], index: number, refs: Set<string>): bo
 }
 
 /**
+ * Whether a possible person's only sign of being one is a capital letter. Such a word may just
+ * describe the role, like "Current" in "Current IC is Sam".
+ */
+function onlyCapitalised(sentence: Token[], index: number, refs: Set<string>): boolean {
+  const { word, raw } = sentence[index]!;
+  return (
+    !refs.has(word) && !FIRST_PERSON.has(word) && !/'s$/i.test(raw) && !COPULAS.has(sentence[index + 1]?.word ?? "")
+  );
+}
+
+/** Whether a word starts a clause of its own: "I'm", "Priya's", or "Ana" in "Ana is on ops". */
+function opensClause(sentence: Token[], index: number): boolean {
+  const { word, raw } = sentence[index]!;
+  return ["i'm", "i'll", "i've"].includes(word) || /'s$/i.test(raw) || COPULAS.has(sentence[index + 1]?.word ?? "");
+}
+
+/** Words that may come between a role and the person named for it: "IC is Sam", "comms will be Ana". */
+const BEFORE_NAME = new Set([...COPULAS, "now", "currently", "still", "also", "going", "to", "been", "being"]);
+
+/**
  * Only "and", commas and linking words between two roles: "I'm IC and on comms", "on comms and
  * ops", "IC, comms and ops".
  */
@@ -183,7 +203,8 @@ type Subject = { words: Set<string>; endsAt?: number };
  * possible person before it in its clause ("Sam is IC", "I'm taking over as IC"), with anyone
  * joined to them by "and" at the start of the clause ("Sam and Ana are on comms"); or, with
  * nobody before it, the first possible person after it ("IC is Sam", "IC: Priya", and across
- * joined roles, "IC and comms: Sam"). The search stops at the previous or next role mention, so
+ * joined roles, "IC and comms: Sam"). A word before it that is only capitalised gives way to a
+ * person named right after it ("Current IC is Sam"). The search stops at the previous or next role mention, so
  * in "Sam is IC and I'm on comms" the IC is Sam and comms is the writer, and it skips a person
  * the previous role already took from after it, so in "IC is Sam and comms is Priya" comms is
  * Priya. A role joined to the one before it with no new person ("I'm IC and on comms", "Sam is
@@ -204,6 +225,11 @@ function subjectOf(sentence: Token[], mention: Span, mentions: Span[], refs: Set
     const i = before[n]!;
     if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
     if (!couldBeAPerson(sentence, i, refs)) continue;
+    if (onlyCapitalised(sentence, i, refs)) {
+      // "Current IC is Sam", "New IC: Sam": a person named right after the role wins.
+      const named = subjectAfter(sentence, mention, mentions, refs, { strict: true });
+      if (named.words.size > 0) return named;
+    }
     const subject = new Set([sentence[i]!.word]);
     // Joined people share the role only if they open the clause: in "IC is me and Sam is on
     // ops", the "me" belongs to IC, not to ops.
@@ -234,8 +260,19 @@ function namesItsOwn(sentence: Token[], mention: Span, mentions: Span[], refs: S
   return first !== undefined && (COPULAS.has(sentence[first]!.word) || couldBeAPerson(sentence, first, refs));
 }
 
-/** The first possible person after a role, past any roles joined to it ("IC and comms: Sam"). */
-function subjectAfter(sentence: Token[], mention: Span, mentions: Span[], refs: Set<string>): Subject {
+/**
+ * The first possible person after a role, past any roles joined to it ("IC and comms: Sam"), with
+ * anyone joined to them by "and" ("Comms: Sam and Priya") who doesn't start a clause of their own
+ * ("IC is Sam and Priya is on comms"). With `strict`, only "is", "will be" and the like may come
+ * before the person.
+ */
+function subjectAfter(
+  sentence: Token[],
+  mention: Span,
+  mentions: Span[],
+  refs: Set<string>,
+  { strict = false } = {},
+): Subject {
   for (let from = mention.end; ; ) {
     const next = nextMention(mentions, from);
     const after = positions(sentence, from, next?.start ?? Infinity);
@@ -243,9 +280,22 @@ function subjectAfter(sentence: Token[], mention: Span, mentions: Span[], refs: 
       from = next.end;
       continue;
     }
-    for (const i of after) {
+    for (let n = 0; n < after.length; n += 1) {
+      const i = after[n]!;
       if (CLAUSE_BREAKS.has(sentence[i]!.word)) break;
-      if (couldBeAPerson(sentence, i, refs)) return { words: new Set([sentence[i]!.word]), endsAt: sentence[i]!.end };
+      if (!couldBeAPerson(sentence, i, refs)) {
+        if (strict && !BEFORE_NAME.has(sentence[i]!.word)) break;
+        continue;
+      }
+      const words = new Set([sentence[i]!.word]);
+      let last = i;
+      for (let m = n + 1; m + 1 < after.length && sentence[after[m]!]!.word === "and"; m += 2) {
+        const joined = after[m + 1]!;
+        if (!couldBeAPerson(sentence, joined, refs) || opensClause(sentence, joined)) break;
+        words.add(sentence[joined]!.word);
+        last = joined;
+      }
+      return { words, endsAt: sentence[last]!.end };
     }
     return { words: new Set() };
   }
