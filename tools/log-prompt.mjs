@@ -8,11 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 try {
   const data = JSON.parse(readFileSync(0, 'utf8'));
-  // The app prepends notices of its own in <system-reminder> blocks; nobody typed those.
+  // Text the app writes on its own arrives through this hook too, and nobody typed it: notices
+  // (<system-reminder>), the Create PR button's instructions (<create-pr-command>) and CI-monitor
+  // notices are dropped, as are whole messages that are subagent reports.
   const prompt = String(data.prompt ?? '')
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .replace(/<(system-reminder|create-pr-command|ci-monitor-event)>[\s\S]*?<\/\1>/g, '')
     .trim();
-  // Reports from the agent's own subagents arrive through this hook too; they aren't prompts.
   const fromSubagent = /^<(agent-message|task-notification)[\s>]/.test(prompt);
   if (prompt && !fromSubagent) {
     const root = join(dirname(fileURLToPath(import.meta.url)), '..');
