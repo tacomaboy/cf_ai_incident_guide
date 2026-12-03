@@ -5,7 +5,7 @@ AI-assisted coding was used to build this project, and the assignment asks for t
 - **Agent:** Claude Code (Anthropic), in the Claude desktop app.
 - **How it is recorded:** `.claude/settings.json` registers `tools/log-prompt.mjs` as a `UserPromptSubmit` hook, which appends each prompt to this file the moment it is submitted. Prompts are not edited after the fact.
 - **Left out:** text the app adds on its own: its notices (`<system-reminder>`), the instructions its Create PR button sends (`<create-pr-command>`), CI-monitor notices, and the reports of the agent's own subagents. The hook leaves these out as it logs. Entries logged before it did were cleaned up once, on 2026-12-03, at the project owner's request after review on PR #32. Entries that held nothing else were removed, and no typed prompt was changed.
-- **Exceptions:** a few prompts came from sessions started outside this project folder, where the hook is not loaded, and were copied in by hand, verbatim: those from session `a6d67039`, which began before the folder existed (times approximate), and the two from session `1fe685b1`, which set up the demo Slack workspace and Jira site (times from that session's transcript).
+- **Exceptions:** a few prompts came from sessions started outside this project folder, where the hook is not loaded, and were copied in by hand, verbatim: those from session `a6d67039`, which began before the folder existed (times approximate), the two from session `1fe685b1`, which set up the demo Slack workspace and Jira site (times from that session's transcript), and those from session `d53a994e`, which set up automatic pull request reviews across all of the author's repositories (times from that session's transcript).
 
 ---
 
@@ -355,8 +355,26 @@ Two minor nits:
 </pasted_content id="ffa8">
 ```
 
+### 2026-12-03 04:05 UTC · session `d53a994e`
+
+```text
+I would like to configure my github account to automatically review my PRs using an LLM, what are my options?
+```
+
 ### 2026-12-03 04:09 UTC · session `f5da5245`
 
 ```text
 Strip them
+```
+
+### 2026-12-03 04:10 UTC · session `d53a994e`
+
+```text
+lets do 1 and 2, actually more reviews is helpful.  Set them up for me.  I want all repos to run these.
+```
+
+### 2026-12-03 04:25 UTC · session `d53a994e`
+
+```text
+Add it, log prompts
 ```
