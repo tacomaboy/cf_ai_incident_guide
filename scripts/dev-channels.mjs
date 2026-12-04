@@ -227,6 +227,8 @@ async function main() {
   if (signingSecret) {
     hint("Dev Slack app > Event Subscriptions > Request URL, then Save Changes once it says Verified:");
     hint(`  ${tunnelUrl}/webhooks/slack`);
+    hint("If Slack says the URL responded with an HTTP error and the log below shows webhook slack: HTTP 401,");
+    hint("the signing secret isn't the dev app's (the deployed app's looks the same). Ctrl+C and run this again.");
   } else {
     out("skip", "No signing secret, so /webhooks/slack isn't connected this time");
   }
