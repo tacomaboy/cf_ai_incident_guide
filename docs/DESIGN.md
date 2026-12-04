@@ -63,7 +63,7 @@ A **channel** is any system people use during an incident: where they talk (web 
 | Channel | When an incident opens | What the Guide hears | What the Guide updates |
 |---|---|---|---|
 | Web app | Incident page with a shareable link | Chat messages, buttons (resolve, confirm a suspect) | Live record and activity feed, streamed over SSE |
-| Slack | Creates `#inc-<n>-<slug>`, invites the responders, posts and pins a kickoff message with the Jira link | Every message in the channel (Events API); `@Incident Guide` mentions get a reply | Status and severity changes, suspected changes, reminders, the postmortem |
+| Slack | Creates `#inc-<n>-<slug>`, invites configured responders, and posts and pins a kickoff with the web link and the Jira link when available | Channel messages arrive through the Events API. `@Incident Guide` mentions get a reply. | Status and severity changes, suspected changes, reminders, the postmortem summary |
 | Jira | Creates a ticket in the INC project with summary, severity as priority, and the Slack and web links | Status, assignee and priority changes and comments (webhooks) | Status transitions, milestone comments, suspected changes, the postmortem, action items as linked issues |
 | GitHub | First scan of the affected service's repositories | Reads recent merged PRs, commits, releases and deployments | Nothing by default. Optional: a comment on a confirmed-cause PR linking the incident |
 | Cloudflare | First look at the service's metrics and the account's recent changes | Reads analytics (requests, errors and latency by status, path, location and Worker version), Workers logs, deployments and the audit log | Nothing: read-only. Its findings, with deep links to the matching dashboard views, are posted to the other channels |
@@ -104,11 +104,11 @@ The agent core only knows `Incident`, `IncidentEvent` and `InboundEvent`. `Incid
 
 The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
 
-**Simulated channels.** Until Slack and Jira are connected (#15, #16), `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for them. They subscribe and format like the real ones, but post what they would have sent into the incident's chat, badged with the channel and marked "simulated", and their opening steps report that they're simulated. They go through the same outbox, so the order, retries and parking are the real ones. Only one workspace, named by the `CHANNELS_WORKSPACE` secret, will get the real Slack and Jira; every other workspace keeps the simulated ones, so visitors to the public demo can't post into the demo Slack or Jira.
+**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. For Slack (#15), only the workspace named by `CHANNELS_WORKSPACE` uses the real adapter when `SLACK_BOT_TOKEN` is set. Jira remains simulated until #16.
 
 ### MCP for actions, webhooks for events
 
-Adapters call Slack, Jira, GitHub and Cloudflare through their MCP servers (Cloudflare runs its own, covering Workers observability, GraphQL analytics and audit logs), connected with the Agents SDK's MCP client, so most of an adapter is configuration and formatting rather than API code. MCP is request and response, though, so it can't tell the Guide that someone just wrote in Slack; inbound events arrive as webhooks (Slack Events API, Jira webhooks) at the Worker. If an MCP server lacks something the design needs (for example, creating a Slack channel), that adapter calls the vendor's REST API directly; the adapter boundary hides the difference.
+The Slack adapter uses the Slack Web API for provisioning and sending updates. The plan for Jira, GitHub and Cloudflare is to use their MCP servers where they expose the required operations. The adapter boundary hides the transport. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
 
 ### Code does what must happen; the model gets a small tool set
 
@@ -145,7 +145,7 @@ The web app only needs the server to push to it; everything the user does is an 
 **As built (#4, #5).** `/events` carries two kinds of event:
 
 - `record`: the whole record, on connect and after every change. It has no SSE `id`, so it doesn't move the browser's last event id. Workflow progress and reminders live in the record, so they arrive this way.
-- `activity`: one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding chat messages from people, the Guide's replies, and notices (opened, similar incidents, postmortem started, ready or failed). Reminders aren't notices: they're alerts in the record, shown in a bar (see "Reminders"). Slack messages and Jira changes join it with #15 and #16.
+- `activity` carries one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding web and Slack messages, the Guide's replies, and notices such as postmortem progress. Reminders are alerts in the record and appear in a bar. Jira updates can use the same feed when an incident is linked to a ticket (#16).
 
 On connect the agent sends the record, then the activity the browser hasn't seen: everything after `Last-Event-ID` when `EventSource` reconnects by itself, everything after `?after=` when a hidden tab reopens its stream (a new `EventSource` has no last id), or the latest 200 items for a page that is just opening. Streams end after five minutes and the browser reconnects.
 
@@ -173,8 +173,8 @@ So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) i
 |---|---|
 | `record` | Creates the incident record and registers it in the `TeamAgent` |
 | `jira` | Creates the Jira ticket (or finds it on retry) |
-| `slack` | Creates the channel, invites responders, posts and pins the kickoff message |
-| `link` | Adds the Slack and web links to Jira, sets the Slack channel topic to the Jira link, and saves the routing entries |
+| `slack` | Creates the channel, invites responders, posts and pins the kickoff, and sets the channel topic when a Jira link is available |
+| `link` | Saves the links on the incident and the webhook routing entries in the workspace |
 | `signals` | First look at the service's Cloudflare metrics: onset time, error rate, affected paths; posts the dashboard links (below) |
 | `changes` | Recent changes from GitHub and the Cloudflare audit log, ranked against the onset (below) |
 | `similar` | Asks the `TeamAgent` for similar past incidents and posts any matches |
@@ -183,7 +183,9 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 
-**Built so far (#4, #14):** `record` and `similar` work. Since #14 there is one step per channel that provisions something, taken from the channel registry in its order (`jira`, then `slack`); while they're simulated they report "Simulated: Jira isn't connected, so its posts show in the chat". `link` puts what they made into the record and saves their routing keys, or reports "Nothing to link". `signals` and `changes` report "not connected yet" and name their issue (#19, #17), so the web view shows the whole plan.
+**Built so far (#4, #14, #15).** The `record` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so Slack can use the Jira URL as soon as the Jira adapter provides one. A real Slack channel supplies its URL and routing key to `link`; simulated channels show why provisioning was skipped. `signals` and `changes` show their pending issues (#19, #17).
+
+Slack provisioning tags the channel with the incident id so a workflow retry can recover the same channel. If the requested name is already in use by a different incident, the adapter adds an incident-specific suffix.
 
 **Missed callbacks.** When an agent starts, and on `GET /agents/incident-agent/:id/jobs`, it asks the Workflows engine how each job it shows as running really stands. If a run finished or failed while the agent missed the callback, for example during a redeploy, the record is settled from the engine's answer instead of showing "running" forever.
 
@@ -195,7 +197,7 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 ## Listening to Slack
 
-The Guide reads every message in the incident channel but only replies when it is @mentioned or has something important (a reminder, a new suspect). To keep LLM calls down, channel messages are processed in batches (after 15 seconds of quiet, or every 10 messages): one extraction call turns the batch into record updates (timeline entries, status, roles, action items), validated in code. Slack messages appear in the web activity feed as they arrive, with the author and a Slack badge, so the web view stays current even before the batch is processed.
+Slack messages appear in the web activity feed as they arrive, with the author and a Slack badge. The incident agent processes them after 15 seconds of quiet or once 10 messages are waiting. One extraction call proposes record updates for each batch, and code validates the proposals. The Guide replies to @mentions and sends important updates through the outbox, including reminders and suspected changes. `@Incident Guide resolve` resolves the incident and starts the postmortem Workflow.
 
 ## Root-cause help: signals and changes
 
@@ -320,7 +322,7 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
   - **Confirmed holders stay.** A proposal never replaces a confirmed holder: they keep the role until the new person confirms. A newer statement replaces a proposal that is still waiting, and restating the confirmed holder withdraws it.
   - **Reject sticks.** Rejecting clears the proposal and adds the person to `declinedRoles`; `assign_role` then refuses to propose them for that role again unless they claim it themselves. The decline is kept under the proposal's name and the rejecting page's, and matched the way pages are, so after "Sam Lee" rejects a proposal for "Sam", neither "Sam" nor "Sam Lee" is proposed again ("Sam Patel" still can be). Confirming takes them off that list.
   - **What everyone sees.** Each decision is a notice in the feed ("Sam confirmed they're on comms."). The model sees `rolesAwaitingConfirmation` and `rolesDeclined` in the record and treats a waiting role as answered, and the record-a-role hint (#33) skips a role the writer has already been asked to confirm.
-  - Slack confirmation (a button in the incident channel) comes with #15.
+  - Slack messages can propose roles. The named person confirms or rejects the proposal in the web view. Buttons in Slack are future work.
 
 **Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
 
@@ -345,7 +347,7 @@ Each step reports progress to the agent, so every channel can show which step is
 
 **What testing showed (2026-12-01).** The first drafts gave action items to people who appear nowhere in the record, padded "What went well" with things the record doesn't say, and used the resolve time as the mitigation time because the model went straight to resolving. Now an owner is kept only if the record names that person, the analysis prompt requires every point to be supported by the record ("Not recorded." otherwise), at most three action items are suggested, and the chat prompt has the model mark the fix time with `set_status` monitoring before resolving.
 
-**Built so far (#4):** every step works except Jira and Slack, which wait for #16 and #15. `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents.
+**Built so far (#4, #15).** `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. The outbox also posts a summary in the incident's Slack channel. Jira publishing comes with #16.
 
 ## Reminders
 
@@ -367,7 +369,7 @@ Alerts change the record, so every open browser shows and hides the bar together
 
 **In the chat.** The system prompt includes `statusUpdateOverdueSince`. While an update is overdue, the Guide ends its reply with one short question about whether an update has gone out, and records it as a `comms` event when someone says so, which clears the alert.
 
-**Slack (#15)** will post a reminder message in the incident channel when an update falls due, where one message per reminder is the norm.
+**Slack (#15)** posts a reminder message in the incident channel when an update falls due or the commander check fires.
 
 ## Memory (#6)
 

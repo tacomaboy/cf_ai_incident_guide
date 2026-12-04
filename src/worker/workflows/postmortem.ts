@@ -56,7 +56,7 @@ export class PostmortemWorkflow extends TrackedWorkflow<PostmortemParams> {
           openActionItems: actionItems.filter((item) => !item.done).map((item) => item.text),
         });
       }
-      return { value: null, detail: "Saved here; Jira and Slack not connected yet (#16, #15)" };
+      return { value: null, detail: "Saved to the incident record" };
     });
 
     await step.reportComplete();

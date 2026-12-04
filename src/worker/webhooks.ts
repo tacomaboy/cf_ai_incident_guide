@@ -30,7 +30,7 @@ export async function handleWebhook(
     return new Response("Too large.", { status: 413 });
   }
 
-  const { response, events } = await adapter.receive(request);
+  const { response, events, prepare } = await adapter.receive(request);
   // One line per webhook, so `wrangler tail` (or the dev server's output) shows Slack and Jira getting
   // through while they are being set up (docs/demo-setup.md). No content: messages stay out of the logs.
   const received = `webhook ${adapter.id}: HTTP ${response.status}, ${events.length} event${events.length === 1 ? "" : "s"}`;
@@ -38,7 +38,7 @@ export async function handleWebhook(
     console.log(received);
   } else {
     ctx.waitUntil(
-      routeInbound(env, events)
+      routeInbound(env, events, prepare)
         .then((routed) => console.log(`${received}, ${routed} routed to an incident`))
         .catch((error) => console.error(`routing ${adapter.id} events failed`, error)),
     );
@@ -47,7 +47,11 @@ export async function handleWebhook(
 }
 
 /** Hands each event to its incident's agent. Returns how many found an incident. */
-export async function routeInbound(env: Env, events: InboundEvent[]): Promise<number> {
+export async function routeInbound(
+  env: Env,
+  events: InboundEvent[],
+  prepare?: (events: InboundEvent[]) => Promise<InboundEvent[]>,
+): Promise<number> {
   const workspace = channelSettings(env).CHANNELS_WORKSPACE;
   if (!workspace) return 0;
   const keys = [...new Set(events.flatMap((event) => (event.route ? [event.route] : [])))];
@@ -64,7 +68,7 @@ export async function routeInbound(env: Env, events: InboundEvent[]): Promise<nu
   let routed = 0;
   for (const [incidentId, batch] of byIncident) {
     const agent = await getAgentByName(env.IncidentAgent, incidentId);
-    await agent.receiveInbound(batch);
+    await agent.receiveInbound(prepare ? await prepare(batch) : batch);
     routed += batch.length;
   }
   return routed;

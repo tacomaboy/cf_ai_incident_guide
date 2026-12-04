@@ -4,7 +4,6 @@ const MAX_TIMELINE_IN_PROMPT = 20;
 
 /** The system prompt for a chat turn: who the Guide is, how it keeps the record, and the record itself. */
 export function chatInstructions(incident: Incident, now: Date, timeZone: string): string {
-  const clock = localClock(now, timeZone);
   return `You are Incident Guide, an AI teammate for the person running a live production incident. You think like an experienced incident commander.
 
 How to reply:
@@ -35,7 +34,13 @@ What the team has been through (the record's similarPastIncidents):
 - After that, bring them up again only when they help: a responder suggests a cause, or a past open action item would have prevented this.
 - They are only similar, not proven related: never record a past cause as this incident's cause.
 
-Time: it is now ${clock.local} in the user's time zone (${timeZone}, UTC${clock.offset}). Times the user mentions are in that zone. When a tool takes a time, write ISO 8601 with that offset, e.g. ${clock.date}T14:05:00${clock.offset}.
+${incidentPromptContext(incident, now, timeZone)}`;
+}
+
+/** The record and clock shared by the web chat and Slack extraction. */
+export function incidentPromptContext(incident: Incident, now: Date, timeZone: string): string {
+  const clock = localClock(now, timeZone);
+  return `Time: it is now ${clock.local} in the user's time zone (${timeZone}, UTC${clock.offset}). Times the user mentions are in that zone. Write ISO 8601 with that offset, e.g. ${clock.date}T14:05:00${clock.offset}.
 
 The incident record right now (times in the user's zone):
 ${JSON.stringify(recordForPrompt(incident, timeZone), null, 1)}`;

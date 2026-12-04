@@ -10,6 +10,8 @@ export type IncidentOpenParams = {
   workspace: string;
   /** What the reporter first said. */
   description: string;
+  /** Absolute link to the web incident, when supplied by the request that opened it. */
+  webUrl?: string;
 };
 
 /** Steps whose source isn't built yet, and the issue that builds it. */
@@ -25,7 +27,7 @@ const NOT_CONNECTED = [
  */
 export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
   async run(event: AgentWorkflowEvent<IncidentOpenParams>, step: AgentWorkflowStep) {
-    const { incidentId, workspace, description } = event.payload;
+    const { incidentId, workspace, description, webUrl } = event.payload;
 
     const { title } = await this.track(step, "record", async () => {
       const record = await this.agent.recordForWorkflow();
@@ -40,12 +42,18 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
     // channel, from the registry: adding a channel adds its step here.
     const opened = await this.agent.recordForWorkflow();
     const provisioned: { links: Partial<Incident["links"]>; routes: string[] }[] = [];
+    const registerRoutes = async (routes: string[]) => {
+      const team = await getAgentByName(this.env.TeamAgent, workspace);
+      await team.addRoutes(incidentId, routes);
+    };
     for (const channel of channelsFor(this.env, opened)) {
       const provision = channel.provision;
       if (!provision) continue;
       provisioned.push(
         await this.track(step, channel.id, async () => {
-          const made = await provision.run(await this.agent.recordForWorkflow());
+          const record = await this.agent.recordForWorkflow();
+          const links = Object.assign({}, record.links, ...provisioned.map((made) => made.links)) as Incident["links"];
+          const made = await provision.run({ ...record, links }, { description, ...(webUrl ? { webUrl } : {}), registerRoutes });
           return {
             value: { links: made.links ?? {}, routes: made.routes ?? [] },
             detail: made.detail,
@@ -63,10 +71,7 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
       if (Object.keys(links).length === 0 && routes.length === 0) {
         return { value: null, skipped: true, detail: "Nothing to link: no channel is connected" };
       }
-      if (routes.length > 0) {
-        const team = await getAgentByName(this.env.TeamAgent, workspace);
-        await team.addRoutes(incidentId, routes);
-      }
+      if (routes.length > 0) await registerRoutes(routes);
       await this.agent.channelsLinked(links);
       const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
       return {

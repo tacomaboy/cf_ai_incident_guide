@@ -1,8 +1,8 @@
 # Secrets and settings for the integrations, by name.
 #
 # Local development: copy this file to .dev.vars (gitignored) and fill in what you have. For the
-# Slack and Jira webhooks, `npm run dev:channels` takes the workspace id and optional Slack
-# signing secret without writing them to disk (docs/demo-setup.md, section 4). It makes the dev
+# Slack and Jira webhooks, `npm run dev:channels` takes the workspace id and optional dev Slack
+# settings without writing them to disk (docs/demo-setup.md, section 4). It makes the dev
 # Jira secret from the workspace id, so only the webhook URL changes each run. A different workspace
 # id, such as after clearing the local app's storage, gives a different secret. Never put the
 # deployed app's values here.
@@ -12,7 +12,7 @@
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
 # stands in for it (see "Demo environment" in docs/DESIGN.md).
 
-# The one workspace whose incidents use the real Slack and Jira once they're connected (#14);
+# The one workspace whose incidents use the real channel adapters when configured (#14);
 # every other workspace's incidents get the simulated ones. Inbound webhooks are routed to it.
 # It's the id in that browser's localStorage ("incident-guide.workspace").
 CHANNELS_WORKSPACE=
@@ -20,6 +20,8 @@ CHANNELS_WORKSPACE=
 # Slack (#15): the bot token, and the signing secret that verifies Events API requests.
 SLACK_BOT_TOKEN=
 SLACK_SIGNING_SECRET=
+# Optional: comma-separated emails of existing Slack workspace members to invite.
+SLACK_RESPONDER_EMAILS=
 
 # Jira Cloud (#16). JIRA_BASE_URL looks like https://your-site.atlassian.net;
 # JIRA_PROJECT_KEY is the incident project, e.g. INC.
