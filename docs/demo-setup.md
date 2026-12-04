@@ -26,7 +26,11 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
 4. **Signing secret.** Under **Basic Information > App Credentials**, copy the **Signing Secret**: that is `SLACK_SIGNING_SECRET`.
 5. **Give the deployed app its secrets** with `npm run setup:channels` (section 5), which asks for `CHANNELS_WORKSPACE`, `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN` and checks each as you paste it. Press Enter at the Jira questions to leave Jira for later. Basic Information's other values (Client Secret, 32 characters; Verification Token, 24) are easy to paste by mistake, and the Guide uses neither: the setup catches the Verification Token, and step 6 catches a Client Secret.
 6. **Verify the Request URL.** Under **Event Subscriptions**, the Request URL shows as unverified until the Worker can check Slack's signature. Once the secrets are in, press **Retry** (or re-save the URL); it turns **Verified**. Slack can't save Event Subscriptions without this.
-7. **Responders.** Invite two or three people (or accounts of your own) to act as responders in the demo.
+7. **Responders.** Invite two or three people to act as responders in the demo. The demo uses extra accounts of the owner's own (decided 2026-12-04), so it needs no one else:
+   - **Addresses.** If your email supports plus addressing (Gmail does), each `you+name@…` reaches your inbox but is a separate person to Slack, for example `you+priya@…`, `you+sam@…` and `you+alex@…`. Otherwise, use other addresses you own.
+   - **Invite them** from the workspace's **Invite people** (or **Add coworkers**), then open each invitation email and join, leaving the password and any code to Slack's own pages.
+   - **Display names** are what the Guide shows and matches, e.g. "Priya Shah", "Sam Lee" and "Alex Kim". Names are identities in this demo (#37), so give each a different one.
+   - **Acting as one** needs its own sign-in: a separate Chrome profile or a private window per responder, since one browser session holds one account per workspace.
 
 | Bot scope | What the Guide uses it for |
 |---|---|
