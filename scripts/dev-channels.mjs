@@ -10,6 +10,8 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { UUID_PATTERN, createPrompter, heading, out } from "./check-channels.mjs";
 
@@ -20,6 +22,9 @@ const PORT = 5173;
 const LOCAL_URL = `http://127.0.0.1:${PORT}`;
 const TUNNEL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const SIGNING_SECRET_PATTERN = /^[0-9a-f]{32}$/;
+// Keep system and dev tool settings, including Wrangler's sign-in for remote Workers AI.
+// CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, if set for Wrangler, also reach the Worker as its Cloudflare settings (#19).
+const VITE_ENV_PATTERN = /^(path|pathext|systemroot|systemdrive|windir|comspec|os|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|username|userdomain|user|logname|shell|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|commonprogramfiles|commonprogramfiles\(x86\)|commonprogramw6432|allusersprofile|public|number_of_processors|processor_architecture|processor_identifier|lang|language|lc_[a-z]+|tz|term|term_program|colorterm|force_color|no_color|wt_session|ci|xdg_[a-z_]+|(http|https|all|no)_proxy|node_options|node_extra_ca_certs|node_use_system_ca|ssl_cert_file|ssl_cert_dir|(cloudflare|wrangler|miniflare)_[a-z0-9_]+)$/i;
 
 const children = [];
 
@@ -50,8 +55,16 @@ function copyToClipboard(text) {
   return result.status === 0;
 }
 
-function hasCloudflared() {
-  return spawnSync("cloudflared", ["--version"], { stdio: "ignore" }).status === 0;
+// cloudflared on the PATH, or where its Windows installer puts it: a terminal opened before the
+// install doesn't have it on its PATH yet. Returns "" when it isn't installed.
+function findCloudflared() {
+  const candidates = ["cloudflared"];
+  if (process.platform === "win32") {
+    for (const base of [process.env["ProgramFiles(x86)"], process.env.ProgramFiles]) {
+      if (base) candidates.push(`${base}\\cloudflared\\cloudflared.exe`);
+    }
+  }
+  return candidates.find((command) => spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0) ?? "";
 }
 
 // Asks until the value has the right shape, or Enter skips it.
@@ -67,9 +80,9 @@ async function askShaped(prompter, name, problemOf) {
 }
 
 // Starts the quick tunnel and resolves with its address once cloudflared prints it.
-function startTunnel() {
+function startTunnel(cloudflared) {
   return new Promise((resolve, reject) => {
-    const tunnel = spawn("cloudflared", ["tunnel", "--no-autoupdate", "--url", LOCAL_URL], {
+    const tunnel = spawn(cloudflared, ["tunnel", "--no-autoupdate", "--url", LOCAL_URL], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(tunnel);
@@ -87,7 +100,9 @@ function startTunnel() {
     tunnel.stderr.on("data", onData);
     tunnel.on("exit", (code) => {
       clearTimeout(timer);
-      reject(new Error(`cloudflared stopped (exit code ${code})`));
+      // cloudflared's last error line says why, e.g. "status 429" when quick tunnels were made too often.
+      const why = seen.split(/\r?\n/).reverse().find((line) => /fail|error|\bERR\b/i.test(line))?.trim();
+      reject(new Error(why ? `cloudflared stopped: ${why}` : `cloudflared stopped (exit code ${code})`));
     });
   });
 }
@@ -98,8 +113,17 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (!hasCloudflared()) {
-    out("FIX", "cloudflared isn't installed. On Windows: winget install --id Cloudflare.cloudflared, then open a new terminal");
+  const cloudflareEnv = process.env.CLOUDFLARE_ENV;
+  const devVarsFiles = cloudflareEnv ? [`.dev.vars.${cloudflareEnv}`, ".dev.vars"] : [".dev.vars"];
+  const devVarsFile = devVarsFiles.find((name) => existsSync(join(PROJECT_ROOT, name)));
+  if (devVarsFile) {
+    out("FIX", `The dev server reads only ${devVarsFile}, so the values typed here wouldn't reach it. Move the file aside while you use dev:channels, or put the dev values in it and run npm run dev.`);
+    process.exitCode = 1;
+    return;
+  }
+  const cloudflared = findCloudflared();
+  if (!cloudflared) {
+    out("FIX", "cloudflared isn't installed. On Windows: winget install --id Cloudflare.cloudflared");
     process.exitCode = 1;
     return;
   }
@@ -139,18 +163,22 @@ async function main() {
   heading("Tunnel");
   let tunnelUrl;
   try {
-    tunnelUrl = await startTunnel();
+    tunnelUrl = await startTunnel(cloudflared);
   } catch (error) {
     out("FIX", `The tunnel didn't start: ${error.message}`);
+    if (/\b429\b/.test(error.message)) hint("Cloudflare limits how often quick tunnels are made. Wait a few minutes and run it again.");
     stopAll(1);
     return;
   }
   out("ok", `${tunnelUrl} forwards to ${LOCAL_URL}`);
 
-  // CLOUDFLARE_INCLUDE_PROCESS_ENV makes the dev server read its secrets from the environment, as
-  // well as from .dev.vars. It passes on every environment variable, so the Worker must never list
-  // or return its bindings (nothing in src/worker does).
-  const env = { ...process.env, CLOUDFLARE_INCLUDE_PROCESS_ENV: "true", CHANNELS_WORKSPACE: workspace };
+  // Without .dev.vars, this flag makes Wrangler read bindings from the filtered child environment.
+  const env = { CLOUDFLARE_INCLUDE_PROCESS_ENV: "true", CHANNELS_WORKSPACE: workspace };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (VITE_ENV_PATTERN.test(name) && name.toUpperCase() !== "CLOUDFLARE_INCLUDE_PROCESS_ENV") {
+      env[name] = value;
+    }
+  }
   if (signingSecret) env.SLACK_SIGNING_SECRET = signingSecret;
   if (webhookSecret) env.JIRA_WEBHOOK_SECRET = webhookSecret;
   const vite = spawn(process.execPath, [VITE, "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
