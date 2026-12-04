@@ -145,6 +145,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `GET /agents/incident-agent/:id/events` | Live record and activity, as Server-Sent Events; replays what a reconnecting browser missed |
 | `POST /agents/incident-agent/:id/chat` | A chat turn: the new message only; the reply streams back as Server-Sent Events |
 | `POST /agents/incident-agent/:id/postmortem` | Runs the postmortem again after a failure |
+| `POST /agents/incident-agent/:id/opening` | Retries failed setup from the original report on the same incident |
 | `POST /agents/incident-agent/:id/channels` | Retry on a channel that is out of sync: sends what was waiting, in order |
 | `GET /agents/incident-agent/:id/jobs` | How the Workflows engine sees this incident's runs; also settles any run whose callback was missed |
 | `GET /agents/team-agent/:id` | That workspace's `TeamAgent`: its incidents |

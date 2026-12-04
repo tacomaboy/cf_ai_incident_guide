@@ -89,6 +89,7 @@ type SlackInboxRow = { seq: number; message: string; received_at: number; attemp
  * - POST /postmortem  start the postmortem again after a failure
  * - POST /roles       the person a role names confirms or rejects it (#37)
  * - POST /channels    Retry on a channel that is out of sync (#14)
+ * - POST /opening     start the opening Workflow again after a failure
  * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
@@ -202,6 +203,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "channels") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.retryChannel(request);
+    }
+    if (path === "opening") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.retryOpening(request);
     }
     if (path === "postmortem") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -748,9 +753,24 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // (startedAt) begins at the same moment and moves earlier when a detection says "since 7:40".
     const now = new Date().toISOString();
     this.setState({ ...this.state, workspace, timeZone, startedAt: now, detectedAt: now });
-    const webUrl = new URL(`/incidents/${encodeURIComponent(this.name)}`, origin).href;
-    await this.startJob(OPEN_WORKFLOW, { incidentId: this.name, workspace, description, webUrl });
+    await this.startOpening(workspace, description, origin);
     await this.schedule(this.demo() ? MINUTE : 5 * MINUTE, "commanderCheck");
+  }
+
+  private async retryOpening(request: Request): Promise<Response> {
+    const { opening, workspace, title } = this.state;
+    if (opening.status !== "failed") return plainText("Only a failed setup can be retried.", 409);
+    const first = this.activity.firstWebMessage();
+    const description = first?.parts.filter(isTextUIPart).map((part) => part.text).join("\n").trim() || title;
+    if (!workspace || !description) return plainText("The original incident report is unavailable.", 409);
+
+    await this.startOpening(workspace, description, new URL(request.url).origin);
+    return Response.json(this.snapshot(this.state), { status: 202 });
+  }
+
+  private startOpening(workspace: string, description: string, origin: string): Promise<void> {
+    const webUrl = new URL(`/incidents/${encodeURIComponent(this.name)}`, origin).href;
+    return this.startJob(OPEN_WORKFLOW, { incidentId: this.name, workspace, description, webUrl });
   }
 
   /** Starts a Workflow for this incident and tracks it in the record, so every browser sees it. */
@@ -762,7 +782,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         : POSTMORTEM_STEPS;
     // Our own id, recorded first, so progress that arrives before runWorkflow returns still matches.
     const workflowId = crypto.randomUUID();
-    this.setJob(key, { status: "running", workflowId, steps: pendingSteps(steps) });
+    this.setJob(key, { status: "running", workflowId, steps: pendingSteps(steps), error: undefined });
     try {
       await this.runWorkflow(workflow, params, { id: workflowId, agentBinding: "IncidentAgent" });
       if (key === "postmortem") this.notice("Writing the postmortem. Its steps show under Postmortem in the record.");

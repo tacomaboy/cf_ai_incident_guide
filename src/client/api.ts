@@ -69,6 +69,16 @@ export async function retryChannel(id: string, channel: string): Promise<string 
   }
 }
 
+/** Retries a failed opening Workflow. Progress arrives on the incident stream. */
+export async function retryOpening(id: string): Promise<string | null> {
+  try {
+    const response = await fetch(`${agentPath(id)}/opening`, { method: "POST" });
+    return response.ok ? null : (await response.text()) || "Setup couldn't be retried. Try again.";
+  } catch {
+    return "Setup couldn't be retried. Check your connection and try again.";
+  }
+}
+
 /**
  * Confirms or rejects a role the Guide proposed. Only the person it names may: the agent checks
  * `author` against the proposal (#37). Returns an error message, or null.

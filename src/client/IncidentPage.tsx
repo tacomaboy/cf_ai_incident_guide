@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
 import { AlertBar } from "./AlertBar";
-import { agentPath, authorName, deleteIncident, setAuthorName, workspaceId } from "./api";
+import { agentPath, authorName, deleteIncident, retryOpening, setAuthorName, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
 import { RecordPanel } from "./RecordPanel";
 import { useRoleDecider } from "./RoleConfirm";
@@ -129,7 +129,12 @@ export function IncidentPage({ id }: { id: string }) {
         </section>
         <aside className="record-column" aria-label="Incident record">
           {incident ? (
-            <RecordPanel incident={incident} channels={channels} decider={state === "deleted" ? undefined : decider} />
+            <RecordPanel
+              incident={incident}
+              channels={channels}
+              decider={state === "deleted" ? undefined : decider}
+              onRetryOpening={state === "deleted" ? undefined : () => retryOpening(id)}
+            />
           ) : (
             <p className="empty">Loading the record…</p>
           )}

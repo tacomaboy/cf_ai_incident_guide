@@ -3,6 +3,7 @@ import { introspectWorkflow, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
+import { registerChannel } from "../src/worker/channels/registry";
 import { agent, chat, feed, newId, record, request, settled } from "./app";
 import { fakeWorkersAI, WORKFLOW_REPLIES } from "./fake-ai";
 
@@ -75,6 +76,55 @@ describe("IncidentOpenWorkflow", () => {
     expect((await record(id)).opening).toEqual(done.opening);
     const jobs = await request(`/agents/incident-agent/${id}/jobs`);
     expect(await jobs.json()).toEqual({ opening: "complete", postmortem: null });
+  });
+
+  it("retries failed setup with the original report and the same incident number", async () => {
+    fakeWorkersAI();
+    const id = newId();
+    const description = "Checkout fails after signing in.";
+    const retry = () => request(`/agents/incident-agent/${id}/opening`, { method: "POST" });
+    expect((await retry()).status).toBe(409);
+
+    const introspector = await introspectWorkflow(env.INCIDENT_OPEN_WORKFLOW);
+    try {
+      await introspector.modifyAll(async (workflow) => {
+        await workflow.disableRetryDelays();
+        await workflow.mockStepError({ name: "jira" }, new Error("Jira connection failed"));
+      });
+      await chat(id, description);
+      await settled(id);
+    } finally {
+      await introspector.dispose();
+    }
+
+    const failed = await record(id);
+    expect(failed.opening).toMatchObject({ status: "failed", error: expect.stringContaining("Jira connection failed") });
+    expect(failed.number).toBeGreaterThan(0);
+    await chat(id, "A second browser confirms the problem.");
+
+    const provision = vi.fn(async () => ({ detail: "Checked retry input" }));
+    const remove = registerChannel({
+      id: "retry-probe",
+      outbound: (_env, incident) => incident.id === id ? {
+        id: "retry-probe", label: "Retry probe", simulated: false, subscribes: [],
+        provision: { label: "Check retry input", run: provision }, deliver: async () => {},
+      } : null,
+    });
+    try {
+      const results = await Promise.all([retry(), retry()]);
+      expect(results.map(({ status }) => status).sort()).toEqual([202, 409]);
+      const done = await settled(id);
+      expect(done).toMatchObject({ number: failed.number, title: failed.title, startedAt: failed.startedAt, opening: { status: "done" } });
+      expect(done.opening.workflowId).not.toBe(failed.opening.workflowId);
+      expect(done.opening.error).toBeUndefined();
+      expect(provision).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id, number: failed.number }),
+        expect.objectContaining({ description, webUrl: `https://guide.test/incidents/${id}` }),
+      );
+      expect((await feed(id)).filter((line) => line.startsWith("notice: Opened INC-"))).toHaveLength(1);
+    } finally {
+      remove();
+    }
   });
 });
 

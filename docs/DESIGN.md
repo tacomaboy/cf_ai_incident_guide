@@ -181,7 +181,7 @@ So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) i
 | `changes` | Recent changes from GitHub and the Cloudflare audit log, ranked against the onset (below) |
 | `similar` | Asks the `TeamAgent` for similar past incidents and posts any matches |
 
-Each step is idempotent and retried on its own, so a Slack outage during provisioning doesn't leave a half-open incident.
+Each step is idempotent and retried on its own. If a step runs out of attempts, **Retry setup** starts a new Workflow from the original report. It reuses the same incident number, title and any channels already created.
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 

@@ -64,6 +64,13 @@ export class ActivityLog {
     return rows.reverse().map((row) => JSON.parse(row.data) as ChatMessage);
   }
 
+  /** The reporter's original message, for restarting an opening Workflow. */
+  firstWebMessage(): ChatMessage | undefined {
+    this.ensure();
+    const [row] = this.sql`SELECT data FROM activity WHERE type = 'message' AND source = 'web' ORDER BY seq LIMIT 1` as Row[];
+    return row ? JSON.parse(row.data) as ChatMessage : undefined;
+  }
+
   hasMessage(id: string): boolean {
     this.ensure();
     return this.sql`SELECT 1 AS found FROM activity WHERE message_id = ${id}`.length > 0;

@@ -31,6 +31,9 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
 
     const { title } = await this.track(step, "record", async () => {
       const record = await this.agent.recordForWorkflow();
+      if (record.number > 0) {
+        return { value: { number: record.number, title: record.title }, detail: `INC-${record.number}: ${record.title}` };
+      }
       const title = await writeTitle(this.env, description);
       const team = await getAgentByName(this.env.TeamAgent, workspace);
       const { number } = await team.registerIncident({ id: incidentId, title, openedAt: record.startedAt });
