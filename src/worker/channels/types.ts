@@ -30,6 +30,7 @@ export type IncidentEvent =
   | { type: "suspect_updated"; change: SuspectedChange }
   | { type: "reminder"; kind: "status_update_due" | "no_commander"; since: string }
   | { type: "links_changed"; links: Incident["links"] }
+  | { type: "channel_reply"; text: string; threadTs?: string }
   | { type: "postmortem_ready"; markdown: string };
 
 export type IncidentEventType = IncidentEvent["type"];
@@ -67,7 +68,15 @@ export interface ChannelAdapter {
    * Called by IncidentOpenWorkflow, as its own step. Idempotent: finds an existing channel or
    * ticket before creating one.
    */
-  provision?: { label: string; run(incident: Incident): Promise<Provisioned> };
+  provision?: {
+    label: string;
+    run(incident: Incident, context?: {
+      description: string;
+      webUrl?: string;
+      /** Make inbound events routable before workspace members are invited. */
+      registerRoutes?(keys: string[]): Promise<void>;
+    }): Promise<Provisioned>;
+  };
   /**
    * Delivers one event in this channel's own format. Throwing means "try again later": the outbox
    * retries with backoff, in order, and parks the channel after repeated failures.
@@ -94,7 +103,7 @@ export type InboundEvent = {
   /** Written by the Guide's own bot or integration user: ignored, so nothing echoes back. */
   self?: boolean;
 } & (
-  | { kind: "message"; text: string }
+  | { kind: "message"; text: string; slack?: { text: string; mentioned: boolean; threadTs: string; userId?: string } }
   | { kind: "field"; field: "status"; value: Status }
   | { kind: "field"; field: "severity"; value: Severity }
 );
@@ -107,7 +116,12 @@ export interface InboundAdapter {
    * retries a webhook that isn't answered within 3 seconds) and the events to route afterwards.
    * A bad signature gets a 401 and no events.
    */
-  receive(request: Request): Promise<{ response: Response; events: InboundEvent[] }>;
+  receive(request: Request): Promise<{
+    response: Response;
+    events: InboundEvent[];
+    /** Optional enrichment after the acknowledgement and only for routed events. */
+    prepare?: (events: InboundEvent[]) => Promise<InboundEvent[]>;
+  }>;
 }
 
 /** One entry in the channel registry. */

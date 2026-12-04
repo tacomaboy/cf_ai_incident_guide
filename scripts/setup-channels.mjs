@@ -214,6 +214,8 @@ async function main() {
     }
     return checkSlackToken(value);
   });
+  hint("Optional: comma-separated email addresses of existing Slack workspace members to invite to new incident channels.");
+  values.SLACK_RESPONDER_EMAILS = await prompter.ask("SLACK_RESPONDER_EMAILS", true);
 
   heading("Jira");
   Object.assign(values, await askJira(prompter, url));

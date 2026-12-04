@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs `npm run dev` with the real Slack and Jira webhooks reaching it (#18), without a secrets file.
-// It starts a Cloudflare quick tunnel and asks for the local workspace id and the optional dev Slack
-// signing secret (both hidden). The dev Jira webhook secret comes from the workspace id, so only the
+// It starts a Cloudflare quick tunnel and asks for the local workspace id and optional dev Slack
+// settings (hidden). The dev Jira webhook secret comes from the workspace id, so only the
 // webhook URL changes each run. A different workspace id gives a different Jira secret. It starts
 // the dev server with those values in its environment and prints the tunnel's address for Slack and Jira.
 //
@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UUID_PATTERN, createPrompter, heading, out } from "./check-channels.mjs";
+import { UUID_PATTERN, createPrompter, heading, out, slackTokenProblem } from "./check-channels.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VITE = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
@@ -207,6 +207,13 @@ async function main() {
       ? ""
       : `That is ${value.length} characters, but a signing secret is 32 characters of 0-9 and a-f`,
   );
+  hint("Dev Slack app > OAuth & Permissions > Bot User OAuth Token (xoxb-). Enter skips real Slack channel creation and posting.");
+  const botToken = await askShaped(prompter, "SLACK_BOT_TOKEN", slackTokenProblem);
+  let responderEmails = "";
+  if (botToken) {
+    hint("Optional: comma-separated email addresses of existing dev Slack workspace members to invite to new incident channels.");
+    responderEmails = await prompter.ask("SLACK_RESPONDER_EMAILS", true);
+  }
 
   prompter.close();
 
@@ -222,6 +229,8 @@ async function main() {
     }
   }
   if (signingSecret) env.SLACK_SIGNING_SECRET = signingSecret;
+  if (botToken) env.SLACK_BOT_TOKEN = botToken;
+  if (responderEmails) env.SLACK_RESPONDER_EMAILS = responderEmails;
   env.JIRA_WEBHOOK_SECRET = webhookSecret;
   const vite = spawn(process.execPath, [VITE, "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
     cwd: PROJECT_ROOT,

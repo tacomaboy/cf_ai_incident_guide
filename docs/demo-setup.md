@@ -2,9 +2,9 @@
 
 How to set up the Slack workspace and Jira site the demo runs against, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
 
-**What works once this is done.** The Worker's webhook routes (`/webhooks/slack`, `/webhooks/jira`) go live and check every request's signature. Creating a Slack channel and a Jira ticket per incident, and posting to them, arrive with #15 and #16. Until then, incidents keep the simulated Slack and Jira, whose posts show in the chat.
+**What works once this is done.** Opening a new incident creates and links its Slack channel. The Guide pins a kickoff message, mirrors channel messages to the web feed, and posts important updates. `SLACK_BOT_TOKEN` enables channel creation and posting. `SLACK_SIGNING_SECRET` verifies events the Slack app sends to the Worker. Jira ticket creation remains simulated until #16.
 
-**Only one workspace is connected.** The real Slack and Jira serve the incidents of one workspace, named by `CHANNELS_WORKSPACE`. Every other visitor to the public demo gets the simulated ones, so nobody else can post into the demo Slack or Jira (decided in #14).
+**Only one workspace is connected.** The real adapters serve the workspace named by `CHANNELS_WORKSPACE`. Visitors to other workspaces see simulated posts in the web feed (decided in #14).
 
 ## 1. Your workspace id
 
@@ -24,13 +24,14 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
 2. **App.** At https://api.slack.com/apps choose **Create New App**, then **From a manifest**, pick the demo workspace and paste [`slack-app-manifest.yaml`](slack-app-manifest.yaml). It sets the bot user, the scopes below, and the Events API subscription to `https://cf-ai-incident-guide.jmdiaz.workers.dev/webhooks/slack`.
 3. **Install it** to the workspace (**Install App**), and allow the permissions it asks for. Slack offers **Create and Install** as one button, but when the demo app was made (2026-12-03) it only created the app: if **Basic Information** says the app has 0 authed users, install it from **Install App**. Copy the **Bot User OAuth Token** (`xoxb-…`): that is `SLACK_BOT_TOKEN`. Until step 6, **Event Subscriptions** shows "Your URL didn't respond": the Worker turns that check away until it has the signing secret.
 4. **Signing secret.** Under **Basic Information > App Credentials**, copy the **Signing Secret**: that is `SLACK_SIGNING_SECRET`.
-5. **Give the deployed app its secrets** with `npm run setup:channels` (section 5), which asks for `CHANNELS_WORKSPACE`, `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN` and checks each as you paste it. Press Enter at the Jira questions to leave Jira for later. Basic Information's other values (Client Secret, 32 characters; Verification Token, 24) are easy to paste by mistake, and the Guide uses neither: the setup catches the Verification Token, and step 6 catches a Client Secret.
+5. **Give the deployed app its secrets** with `npm run setup:channels` (section 5), which asks for `CHANNELS_WORKSPACE`, `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` and optional `SLACK_RESPONDER_EMAILS`. Press Enter at the Jira questions to leave Jira for later. **Signing Secret** is in Basic Information, below **Client Secret**. Slack's Request URL check in step 6 verifies that you used the Signing Secret.
 6. **Verify the Request URL.** Under **Event Subscriptions**, the Request URL shows as unverified until the Worker can check Slack's signature. Once the secrets are in, press **Retry** (or re-save the URL); it turns **Verified**. Slack can't save Event Subscriptions without this.
 7. **Responders.** Invite two or three people to act as responders in the demo. The demo uses extra accounts of the owner's own (decided 2026-12-04), so it needs no one else:
    - **Addresses.** If your email supports plus addressing (Gmail does), each `you+name@…` reaches your inbox but is a separate person to Slack, for example `you+priya@…`, `you+sam@…` and `you+alex@…`. Otherwise, use other addresses you own.
    - **Invite them** from the workspace's **Invite people** (or **Add coworkers**), then open each invitation email and join, leaving the password and any code to Slack's own pages.
    - **Display names** are what the Guide shows and matches, e.g. "Priya Shah", "Sam Lee" and "Alex Kim". Names are identities in this demo (#37), so give each a different one.
    - **Acting as one** needs its own sign-in: a separate Chrome profile or a private window per responder, since one browser session holds one account per workspace.
+   - **Automatic channel invites.** Set `SLACK_RESPONDER_EMAILS` to the comma-separated email addresses those members use in Slack. Run `npm run setup:channels` again to supply the list after the accounts have joined, or set it with `npx wrangler secret put SLACK_RESPONDER_EMAILS`. Invitations apply to new incident channels.
 
 | Bot scope | What the Guide uses it for |
 |---|---|
@@ -43,7 +44,7 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
 | `users:read` | Showing people's names instead of user ids |
 | `users:read.email` | Finding responders by email to invite them |
 
-If #15 needs another scope, add it to the manifest and to the app (**OAuth & Permissions**), then reinstall the app: Slack only grants new scopes on install.
+If you change the scopes in **OAuth & Permissions**, reinstall the app to grant them.
 
 ## 3. Jira
 
@@ -70,12 +71,12 @@ If #15 needs another scope, add it to the manifest and to the app (**OAuth & Per
 
 ## 4. Webhooks during local development
 
-Slack and Jira can't reach `localhost`, so local development uses a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), which needs no Cloudflare account. It goes to a **second** Slack app and a **second** Jira webhook, so the deployed app's keep working. Local development doesn't need any of this unless you're trying the real Slack and Jira: without it, incidents use the simulated ones.
+Use a Cloudflare quick tunnel to deliver Slack and Jira webhooks to the local dev server. A separate Slack app and a separate Jira webhook let the deployed app keep receiving its own events. Regular `npm run dev` uses simulated channels with no setup. [Cloudflare quick tunnels](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/)
 
 Once:
 
 1. Install `cloudflared` (on Windows: `winget install --id Cloudflare.cloudflared`, then open a new terminal).
-2. Make the dev Slack app from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) as in section 2, with another name such as "Incident Guide (dev)", and install it. Its Request URL doesn't matter yet: it changes every session.
+2. Make the dev Slack app from the manifest as in section 2, with another name such as "Incident Guide (dev)", and install it. Use a separate Slack workspace if you want to keep test incident channels separate. Set the Request URL when the tunnel starts. [Slack app manifest](slack-app-manifest.yaml)
 
 Each session:
 
@@ -83,7 +84,7 @@ Each session:
 npm run dev:channels
 ```
 
-It starts the tunnel and asks for the local app's workspace id (`localhost` has storage of its own, so it differs from the deployed one) and the dev Slack app's signing secret. Both prompts are hidden. Press Enter at the Slack prompt to skip Slack. The script makes the dev Jira secret from the workspace id, so the secret stays the same between runs and only the webhook URL changes. A different workspace id, such as after clearing the local app's storage, gives a different secret. The script starts the dev server and prints the tunnel's address, like `https://<random-words>.trycloudflare.com`, and what to update.
+It starts the tunnel and asks for the local app's workspace id, the dev Slack app's signing secret and bot token, and optional responder emails. The prompts are hidden. Use the workspace id from `http://localhost:5173` and keep opening incidents there. Press Enter to skip any Slack setting. The dev Jira secret stays the same for the same workspace id. The script starts the dev server, then prints the new tunnel URL and the webhook settings.
 
 - **Dev Slack app > Event Subscriptions:** set the Request URL to `<tunnel>/webhooks/slack` and save once it says Verified.
 - **Jira > Settings > System > WebHooks** is where you create or edit the dev webhook ("Incident Guide (dev)", JQL `project = INC`, events "Issue updated" and "Comment created"). Update the URL to `<tunnel>/webhooks/jira` each run. To set the secret once, press `c` in the `dev:channels` terminal, then choose **Change secret** in Jira and paste it. If the clipboard copy fails, the terminal shows the secret. Set it again only if the log shows `webhook jira: HTTP 401`.
@@ -113,4 +114,6 @@ The script signs in to Slack and Jira with the settings it is given, and prints 
 
 **Checking local development's values.** Without `--ask`, the script reads `.dev.vars` (or `--vars <file>`), and its first line names the file and the settings it found (names only, never values).
 
-To watch webhooks arrive, run `npx wrangler tail` against the deployment (or watch `npm run dev`'s output): the Worker logs one line per webhook, for example `webhook slack: HTTP 200, 1 event, 0 routed to an incident`. Events reach an incident once #15 and #16 save its Slack channel and Jira ticket as routes; until then, "0 routed" is expected.
+Watch the dev server's output or run `npx wrangler tail` against the deployment to see one line per webhook. Slack events reach the incident once the opening Workflow saves its channel route. An event from an unrelated channel shows `0 routed to an incident` in the log.
+
+To try the Slack integration after setting up the Request URL, open a new incident from the connected web workspace. Follow the channel link and check the pinned kickoff and the configured responders' membership. Send a message with a record update, such as "The rollback finished and we're monitoring now." The message should appear in the web feed immediately. After 15 seconds of quiet or 10 messages, the Guide processes the batch. Change the incident status from the web app and check for the Slack update. To finish, mention the Guide with `@Incident Guide resolve` and watch the postmortem progress on the web.

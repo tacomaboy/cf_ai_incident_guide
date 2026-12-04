@@ -34,6 +34,7 @@ import {
 } from "../../shared/incident";
 import { decideRole, displayName } from "../../shared/roles";
 import { ActivityLog, type NewActivity } from "../activity";
+import { channelSettings } from "../channels/config";
 import { eventsBetween } from "../channels/events";
 import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
 import { channelsFor } from "../channels/registry";
@@ -42,6 +43,7 @@ import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
+import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
 import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
@@ -68,6 +70,13 @@ const JOBS = { [OPEN_WORKFLOW]: "opening", [POSTMORTEM_WORKFLOW]: "postmortem" }
 type JobKey = (typeof JOBS)[keyof typeof JOBS];
 
 const MINUTE = 60;
+const SLACK_BATCH_SIZE = 10;
+const SLACK_QUIET_MS = 15_000;
+const SLACK_RETRY_MS = 30_000;
+const SLACK_ATTEMPTS = 3;
+const SLACK_TOOL_OPTIONS = { toolCallId: "slack-extraction", messages: [], context: {} };
+
+type SlackInboxRow = { seq: number; message: string; received_at: number; attempts: number; retry_at: number };
 
 /**
  * One per incident, and the single source of truth for it: the record, reminders, the Workflows
@@ -91,6 +100,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * limit is approximate and lets a quick burst through.
    */
   private replying = false;
+  private processingSlack = false;
   private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
   /** Record changes waiting to reach Slack, Jira and the other channels (#14). */
   private readonly outbox = new Outbox((strings, ...values) => this.sql(strings, ...values));
@@ -114,6 +124,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
       // Not news for the channels, so it doesn't go through the outbox.
       super.setState(upgradeIncident({ ...stored, id: this.name }));
     }
+    this.sql`CREATE TABLE IF NOT EXISTS slack_inbox (
+      seq INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE, message TEXT NOT NULL, received_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
+    )`;
+    await this.scheduleSlackBatch();
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
     // And send the channels anything still waiting from before.
@@ -252,7 +267,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
           this.replying = false;
           return tooManyRequests("This demo allows a few new incidents a minute per person. Wait a minute, then try again.");
         }
-        await this.open(safeWorkspace(workspace), zone, typed);
+        await this.open(safeWorkspace(workspace), zone, typed, new URL(request.url).origin);
       } catch (error) {
         this.replying = false;
         throw error;
@@ -404,6 +419,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         this.outbox.delivered(row.id);
         continue;
       }
+      // The opening Workflow will wake delivery as soon as it records the real channel's id.
+      if (channel === "slack" && !adapter.simulated && !this.state.links.slackChannelId) return;
       try {
         await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
         this.outbox.delivered(row.id);
@@ -471,7 +488,6 @@ export class IncidentAgent extends Agent<Env, Incident> {
   async receiveInbound(events: InboundEvent[]): Promise<{ applied: number }> {
     let applied = 0;
     for (const event of events) {
-      if (!this.seen.firstTime(event.channel, event.id, Date.now())) continue;
       if (event.self) continue;
       if (event.kind === "message") {
         const text = event.text.trim().slice(0, MAX_MESSAGE_CHARS);
@@ -483,14 +499,175 @@ export class IncidentAgent extends Agent<Env, Incident> {
           parts: [{ type: "text", text }],
           metadata: { source: event.source, ...(author ? { author } : {}) },
         };
-        if (this.addActivity({ at: event.at, type: "message", source: event.source, ...(author ? { author } : {}), message })) {
+        const activity: NewActivity = { at: event.at, type: "message", source: event.source, ...(author ? { author } : {}), message };
+        const workspace = channelSettings(this.env).CHANNELS_WORKSPACE;
+        if (event.slack && event.channel === "slack" && workspace && this.state.workspace === workspace) {
+          const { text: cleanText, mentioned, threadTs } = event.slack;
+          const slack: SlackMessage = { text: cleanText.trim().slice(0, MAX_MESSAGE_CHARS), mentioned, threadTs, at: event.at, ...(author ? { author } : {}) };
+          // The feed and pending extraction share a transaction, and the feed's unique message id
+          // deduplicates Slack retries and the second event it sends for a mention.
+          const saved = this.ctx.storage.transactionSync(() => {
+            const item = this.activity.append(activity);
+            if (item) {
+              this.sql`INSERT INTO slack_inbox (seq, message_id, message, received_at)
+                       VALUES (${item.seq}, ${message.id}, ${JSON.stringify(slack)}, ${Date.now()})`;
+            } else if (mentioned) {
+              // If Slack's plain callback didn't identify the bot, the mention callback can still
+              // enrich the pending message without adding a second feed entry or resetting quiet time.
+              this.sql`UPDATE slack_inbox SET message = ${JSON.stringify(slack)}
+                       WHERE message_id = ${message.id} AND json_extract(message, '$.mentioned') = 0`;
+            }
+            return item;
+          });
+          if (saved) {
+            this.events.send(activityEvent(saved));
+            applied += 1;
+          }
+        } else if (this.addActivity(activity)) {
           applied += 1;
         }
-      } else if (await this.applyField(event)) {
+      } else if (this.seen.firstTime(event.channel, event.id, Date.now()) && (await this.applyField(event))) {
         applied += 1;
       }
     }
+    await this.scheduleSlackBatch();
     return { applied };
+  }
+
+  private slackInbox(): SlackInboxRow[] {
+    return this.sql`SELECT * FROM slack_inbox ORDER BY seq LIMIT ${SLACK_BATCH_SIZE}` as SlackInboxRow[];
+  }
+
+  private slackBatchDue(rows: SlackInboxRow[]): number {
+    const immediate = rows.length === SLACK_BATCH_SIZE || rows.some((row) => isSlackResolve(JSON.parse(row.message) as SlackMessage));
+    return Math.max(rows[0]!.retry_at, immediate ? 0 : rows.at(-1)!.received_at + SLACK_QUIET_MS);
+  }
+
+  private async scheduleSlackBatch(): Promise<void> {
+    const rows = this.slackInbox();
+    if (rows.length === 0 || this.processingSlack) return;
+    const now = Math.floor(Date.now() / 1000);
+    const due = Math.max(now + 1, Math.ceil(this.slackBatchDue(rows) / 1000));
+    // A previously booked alarm can wake early and see the newer quiet deadline.
+    const booked = this.getSchedules().some(({ callback, time }) => callback === "processSlackBatch" && time > now && time <= due);
+    if (!booked) await this.schedule(new Date(due * 1000), "processSlackBatch");
+  }
+
+  /** A durable alarm handles ten messages at a time, or a smaller batch after a quiet period. */
+  async processSlackBatch(): Promise<void> {
+    if (this.processingSlack) return;
+    const rows = this.slackInbox();
+    if (rows.length === 0) return;
+    if (this.slackBatchDue(rows) > Date.now()) return this.scheduleSlackBatch();
+
+    this.processingSlack = true;
+    try {
+      const messages = rows.map((row) => ({ seq: row.seq, message: JSON.parse(row.message) as SlackMessage }));
+      const batch = messages.filter(({ message }) => !isSlackResolve(message));
+      try {
+        await this.recordSlackBatch(batch);
+      } finally {
+        // Resolve is deterministic, even when extraction fails. A successful extraction is
+        // applied first so the postmortem can include the facts leading up to resolution.
+        for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
+          const result = await this.slackTools(message, true).resolve_incident.execute({ at: null }, SLACK_TOOL_OPTIONS);
+          if ("ok" in result) this.queueSlackReply(seq, message.threadTs, result.ok ? result.message : result.error);
+        }
+      }
+      this.sql`DELETE FROM slack_inbox WHERE seq <= ${rows.at(-1)!.seq}`;
+    } catch (error) {
+      const head = rows[0]!;
+      const attempts = head.attempts + 1;
+      console.warn("Slack batch extraction failed", error instanceof Error ? error.name : "Unknown error");
+      if (attempts < SLACK_ATTEMPTS) {
+        this.sql`UPDATE slack_inbox SET attempts = ${attempts}, retry_at = ${Date.now() + SLACK_RETRY_MS} WHERE seq = ${head.seq}`;
+      } else {
+        this.notice("The Guide couldn't extract updates from the latest Slack messages. The messages are saved in the activity feed.", "warning");
+        this.sql`DELETE FROM slack_inbox WHERE seq <= ${rows.at(-1)!.seq}`;
+      }
+    } finally {
+      this.processingSlack = false;
+      await this.scheduleSlackBatch();
+    }
+  }
+
+  private async recordSlackBatch(batch: { seq: number; message: SlackMessage }[]): Promise<void> {
+    if (batch.length === 0) return;
+    const { changes, replies } = await extractSlack(this.env, this.state, batch.map(({ message }) => message));
+    for (const { message, operation } of changes.sort((a, b) => a.message - b.message)) {
+      const evidence = batch[message];
+      if (evidence) await this.applySlackOperation(evidence.message, operation);
+    }
+    for (const reply of replies) {
+      const entry = batch[reply.message];
+      if (entry?.message.mentioned && reply.text.trim()) {
+        this.queueSlackReply(entry.seq, entry.message.threadTs, reply.text.trim().slice(0, 1200));
+      }
+    }
+  }
+
+  private slackTools(message: SlackMessage, mayResolve = false) {
+    const at = new Date(message.at);
+    return recordTools(this.record, {
+      source: "slack",
+      ...(message.author ? { author: message.author } : {}),
+      now: () => (Number.isFinite(at.getTime()) ? at : new Date()),
+      mayResolve,
+      severitiesStated: severitiesStated(message.text, ""),
+      mayAssignRole: (role, person) => roleStated(role, person, message.text, "", message.author),
+    });
+  }
+
+  private async applySlackOperation(message: SlackMessage, operation: SlackOperation): Promise<void> {
+    const tools = this.slackTools(message);
+    switch (operation.type) {
+      case "timeline":
+        await tools.add_timeline_event.execute({ ...operation, at: operation.at ?? message.at }, SLACK_TOOL_OPTIONS);
+        break;
+      case "status": {
+        // A later web, Jira or Slack change wins over a delayed extraction.
+        const at = Date.parse(operation.at ?? message.at);
+        if (at < (lastChangeAt(this.state, "status") ?? -Infinity)) break;
+        await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+      }
+      case "severity":
+        if (Date.parse(message.at) >= (lastChangeAt(this.state, "severity") ?? -Infinity)) {
+          await tools.set_severity.execute(operation, SLACK_TOOL_OPTIONS);
+        }
+        break;
+      case "role":
+        await tools.assign_role.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+      case "action_item":
+        await tools.add_action_item.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+      case "impact":
+        await tools.set_impact.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+      case "service":
+        await tools.set_service.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+    }
+  }
+
+  private queueSlackReply(seq: number, threadTs: string, text: string): void {
+    const at = Date.now();
+    const message: ChatMessage = {
+      id: `slack-guide-${seq}`,
+      role: "assistant",
+      parts: [{ type: "text", text }],
+      metadata: { source: "guide" },
+    };
+    const saved = this.ctx.storage.transactionSync(() => {
+      const item = this.activity.append({ at: new Date(at).toISOString(), type: "message", source: "guide", message });
+      if (item) this.outbox.add("slack", { type: "channel_reply", text, threadTs }, at);
+      return item;
+    });
+    if (saved) {
+      this.events.send(activityEvent(saved));
+      void this.keepAliveWhile(() => this.deliverOutbox());
+    }
   }
 
   private async applyField(event: Extract<InboundEvent, { kind: "field" }>): Promise<boolean> {
@@ -546,16 +723,18 @@ export class IncidentAgent extends Agent<Env, Incident> {
   /** The link step: what provisioning made goes into the record, and each channel hears about the others. */
   channelsLinked(links: Partial<Incident["links"]>): void {
     this.setState({ ...this.state, links: { ...this.state.links, ...links } });
+    if (links.slackChannelId) void this.keepAliveWhile(() => this.deliverOutbox());
   }
 
   // ---- Opening and Workflows ----
 
-  private async open(workspace: string, timeZone: string, description: string): Promise<void> {
+  private async open(workspace: string, timeZone: string, description: string, origin: string): Promise<void> {
     // Opening is when a person reported the problem: that is when it was detected. Its start
     // (startedAt) begins at the same moment and moves earlier when a detection says "since 7:40".
     const now = new Date().toISOString();
     this.setState({ ...this.state, workspace, timeZone, startedAt: now, detectedAt: now });
-    await this.startJob(OPEN_WORKFLOW, { incidentId: this.name, workspace, description });
+    const webUrl = new URL(`/incidents/${encodeURIComponent(this.name)}`, origin).href;
+    await this.startJob(OPEN_WORKFLOW, { incidentId: this.name, workspace, description, webUrl });
     await this.schedule(this.demo() ? MINUTE : 5 * MINUTE, "commanderCheck");
   }
 
@@ -852,6 +1031,10 @@ function describeWorkflowError(error: string): string {
 /** A channel's feed badge: its own name when the feed knows it. */
 function asSource(channel: string): Source {
   return (SOURCES as readonly string[]).includes(channel) ? (channel as Source) : "guide";
+}
+
+function isSlackResolve(message: SlackMessage): boolean {
+  return message.mentioned && /^resolve(?: (?:this|the) incident)?[.!]?$/i.test(message.text);
 }
 
 /** When the record last changed a field, from its timeline (ms), so an older change from a channel loses. */

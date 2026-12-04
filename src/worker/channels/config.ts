@@ -14,6 +14,8 @@ export type ChannelSettings = {
   CHANNELS_WORKSPACE?: string;
   SLACK_BOT_TOKEN?: string;
   SLACK_SIGNING_SECRET?: string;
+  /** Comma-separated emails for existing Slack members to invite to each incident. */
+  SLACK_RESPONDER_EMAILS?: string;
   JIRA_WEBHOOK_SECRET?: string;
   /** The Jira integration user's account id, so its own changes aren't taken as news. */
   JIRA_ACCOUNT_ID?: string;
