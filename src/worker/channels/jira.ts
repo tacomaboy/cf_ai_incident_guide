@@ -18,7 +18,7 @@ export const jira: ChannelDefinition = {
       CHANNELS_WORKSPACE && incident.workspace === CHANNELS_WORKSPACE && !previouslySimulated &&
       JIRA_BASE_URL && JIRA_PROJECT_KEY && JIRA_EMAIL && JIRA_API_TOKEN && JIRA_ACCOUNT_ID
     ) {
-      return jiraOutbound({ baseUrl: JIRA_BASE_URL, projectKey: JIRA_PROJECT_KEY, email: JIRA_EMAIL, token: JIRA_API_TOKEN });
+      return jiraOutbound({ baseUrl: JIRA_BASE_URL, projectKey: JIRA_PROJECT_KEY, email: JIRA_EMAIL, token: JIRA_API_TOKEN }, services);
     }
     return simulates(env, "jira") ? simulatedJira(services) : null;
   },

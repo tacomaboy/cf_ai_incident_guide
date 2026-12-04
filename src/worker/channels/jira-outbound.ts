@@ -2,7 +2,7 @@ import type { ActionItem, Incident, Severity, Status } from "../../shared/incide
 import { ROLE_PHRASES } from "../../shared/roles";
 import { jiraApi, type JiraCredentials } from "./jira-api";
 import { JIRA_PRIORITIES } from "./simulated";
-import type { ChannelAdapter } from "./types";
+import type { ChannelAdapter, ChannelServices } from "./types";
 
 const COMMENT_PROPERTY = "incident-guide.delivery";
 const STATUS_NAMES: Record<Status, string> = {
@@ -17,7 +17,7 @@ type Named = { id: string; name: string };
 type Issue = { key: string };
 type Document = ReturnType<typeof document>;
 
-export function jiraOutbound(credentials: JiraCredentials): ChannelAdapter {
+export function jiraOutbound(credentials: JiraCredentials, services?: Pick<ChannelServices, "recordJiraActionKey">): ChannelAdapter {
   const api = jiraApi(credentials);
   const { projectKey } = credentials;
 
@@ -29,7 +29,7 @@ export function jiraOutbound(credentials: JiraCredentials): ChannelAdapter {
       "severity_changed", "status_changed", "resolved", "role_confirmed", "timeline_entry",
       "suspect_found", "suspect_updated", "links_changed", "action_item_added", "postmortem_ready",
     ],
-    canDeliver: (incident) => Boolean(incident.links.jiraKey),
+    canDeliver: (incident) => Boolean(incident.links.jiraKey && incident.links.jiraUrl),
     provision: {
       label: "Create the Jira ticket",
       async run(incident, context) {
@@ -48,6 +48,8 @@ export function jiraOutbound(credentials: JiraCredentials): ChannelAdapter {
           const priority = incident.severity ? await priorityId(api, incident.severity) : undefined;
           ({ key } = await createIssue(api, projectKey, "Incident", label, incident.title, document(paragraphs), priority));
         }
+        // Jira search may not find a newly created ticket until its index catches up.
+        if (!incident.links.jiraKey) await context?.recordLinks?.({ jiraKey: key });
         const routes = [`jira:${key}`];
         await context?.registerRoutes?.(routes);
         await transition(api, key, incident.status);
@@ -100,7 +102,7 @@ export function jiraOutbound(credentials: JiraCredentials): ChannelAdapter {
           if (event.links.slackUrl) await linkExternal(api, key, "slack", "Slack incident channel", event.links.slackUrl);
           return;
         case "action_item_added":
-          await makeActionItem(api, projectKey, incident, key, event.item);
+          await makeActionItem(api, projectKey, incident, key, event.item, services?.recordJiraActionKey);
           return;
         case "postmortem_ready":
           await attachPostmortem(api, key, event.markdown);
@@ -193,15 +195,23 @@ async function addComment(api: Api, key: string, delivery: number, text: string,
   });
 }
 
-async function makeActionItem(api: Api, projectKey: string, incident: Incident, key: string, item: ActionItem): Promise<void> {
-  const label = `incident-guide-action-${await digest(JSON.stringify([incident.id, item.id]))}`;
-  const paragraphs = [paragraph(`Follow-up from ${key}.`, `${api.baseUrl}/browse/${encodeURIComponent(key)}`), paragraph(item.text)];
-  if (item.owner) paragraphs.push(paragraph(`Owner: ${item.owner}`));
-  const issue = (await findIssue(api, projectKey, label)) ?? await createIssue(api, projectKey, "Task", label, item.text, document(paragraphs));
+async function makeActionItem(
+  api: Api, projectKey: string, incident: Incident, key: string, item: ActionItem,
+  recordKey: ChannelServices["recordJiraActionKey"],
+): Promise<void> {
+  let actionKey = incident.actionItems.find((action) => action.id === item.id)?.jiraKey ?? item.jiraKey;
+  if (!actionKey) {
+    const label = `incident-guide-action-${await digest(JSON.stringify([incident.id, item.id]))}`;
+    const paragraphs = [paragraph(`Follow-up from ${key}.`, `${api.baseUrl}/browse/${encodeURIComponent(key)}`), paragraph(item.text)];
+    if (item.owner) paragraphs.push(paragraph(`Owner: ${item.owner}`));
+    const issue = (await findIssue(api, projectKey, label)) ?? await createIssue(api, projectKey, "Task", label, item.text, document(paragraphs));
+    actionKey = issue.key;
+    recordKey?.(item.id, actionKey);
+  }
   // Jira treats an existing link as success. Do not include a comment that Jira would add again.
   await api.request("/issueLink", {
     method: "POST",
-    json: { type: { name: "Relates" }, inwardIssue: { key: issue.key }, outwardIssue: { key } },
+    json: { type: { name: "Relates" }, inwardIssue: { key: actionKey }, outwardIssue: { key } },
   });
 }
 

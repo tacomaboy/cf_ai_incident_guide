@@ -45,6 +45,8 @@ export type Delivery = { id: number; attempt: number };
 export type ChannelServices = {
   /** Shows a line in the incident's activity feed, badged with this channel. Simulated adapters post here. */
   post(text: string): void;
+  /** Remembers a created Jira task before the adapter attempts to link it. */
+  recordJiraActionKey?(itemId: string, jiraKey: string): void;
 };
 
 /** What provisioning made for an incident: links for the record and keys that route webhooks back to it. */
@@ -80,6 +82,8 @@ export interface ChannelAdapter {
       webUrl?: string;
       /** Make inbound events routable before workspace members are invited. */
       registerRoutes?(keys: string[]): Promise<void>;
+      /** Record an external identifier before continuing a fallible provisioning step. */
+      recordLinks?(links: Partial<Incident["links"]>): Promise<void>;
     }): Promise<Provisioned>;
   };
   /**

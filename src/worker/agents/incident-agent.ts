@@ -384,6 +384,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     return channelsFor(this.env, incident, (channel) => ({
       post: (text) =>
         this.addActivity({ at: new Date().toISOString(), type: "notice", source: asSource(channel), tone: "info", text, simulated: true }),
+      recordJiraActionKey: (itemId, jiraKey) => {
+        const actionItems = this.state.actionItems.map((item) => item.id === itemId ? { ...item, jiraKey } : item);
+        this.setState({ ...this.state, actionItems });
+      },
     }));
   }
 
@@ -888,9 +892,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   postmortemReady(input: { markdown: string; actionItems: ActionItem[] }): void {
+    // Keep action items and their Jira keys recorded while the Workflow drafted from its snapshot.
+    const actionItems = new Map([...input.actionItems, ...this.state.actionItems].map((item) => [item.id, item]));
     this.setState({
       ...this.state,
-      actionItems: input.actionItems,
+      actionItems: [...actionItems.values()],
       postmortem: { ...this.state.postmortem, markdown: input.markdown },
     });
     this.notice("The postmortem draft is ready, under Postmortem in the record.");

@@ -56,14 +56,14 @@ describe("Jira ticket delivery", () => {
     expect(jira.outbound(env as unknown as Env, previous, services)?.simulated).toBe(true);
   });
 
-  it("provisions the right issue with priority, routes and cross-links even after a retry", async () => {
-    let created = false;
+  it("reuses the incident ticket after a remote-link failure before Jira indexes it", async () => {
+    let record = incident;
     let routed = false;
     let firstLink = true;
     const calls = mockJira(({ path, method, query }) => {
       if (path === "/search/jql") {
         expect(query.get("jql")).toMatch(/^project = "INC" AND labels = "incident-guide-[0-9a-f]+"$/);
-        return { issues: created ? [{ key: "INC-12" }] : [] };
+        return { issues: [] };
       }
       if (path === "/priority/search") {
         expect(query.get("priorityName")).toBe("High");
@@ -71,11 +71,11 @@ describe("Jira ticket delivery", () => {
       }
       if (path === "/issue/createmeta/INC/issuetypes") return types;
       if (path === "/issue" && method === "POST") {
-        created = true;
         return { key: "INC-12" };
       }
       if (path === "/issue/INC-12" && method === "GET") return { fields: { status: { name: "Investigating" } } };
       if (path === "/issue/INC-12/remotelink") {
+        expect(record.links.jiraKey).toBe("INC-12");
         expect(routed).toBe(true);
         if (firstLink) {
           firstLink = false;
@@ -89,6 +89,9 @@ describe("Jira ticket delivery", () => {
     const context = {
       description: "Checkout failed after deploy.",
       webUrl: WEB_URL,
+      recordLinks: async (links: Partial<Incident["links"]>) => {
+        record = { ...record, links: { ...record.links, ...links } };
+      },
       registerRoutes: async (routes: string[]) => {
         expect(routes).toEqual(["jira:INC-12"]);
         routed = true;
@@ -96,13 +99,16 @@ describe("Jira ticket delivery", () => {
     };
     expect(adapter.canDeliver?.(incident)).toBe(false);
     await expect(adapter.provision!.run(incident, context)).rejects.toThrow("HTTP 503");
-    const provisioned = await adapter.provision!.run(incident, context);
+    expect(record.links).toEqual({ jiraKey: "INC-12" });
+    expect(adapter.canDeliver?.(record)).toBe(false);
+    const provisioned = await adapter.provision!.run(record, context);
     expect(provisioned).toMatchObject({ links: linked.links, routes: ["jira:INC-12"] });
     expect(adapter.canDeliver?.(linked)).toBe(true);
 
     await adapter.deliver(linked, { type: "links_changed", links: { ...linked.links, slackUrl: SLACK_URL } }, { id: 1, attempt: 1 });
     const createdIssues = calls.filter(({ path, method }) => path === "/issue" && method === "POST");
     expect(createdIssues).toHaveLength(1);
+    expect(calls.filter(({ path }) => path === "/search/jql")).toHaveLength(1);
     expect(createdIssues[0]?.body).toMatchObject({ fields: {
       project: { key: "INC" }, issuetype: { id: "1" }, summary: "Checkout error", priority: { id: "3" },
       description: { type: "doc", version: 1, content: [
@@ -150,18 +156,19 @@ describe("Jira ticket delivery", () => {
   });
 
   it("keeps one linked task and one markdown attachment through retries", async () => {
-    let created = false;
+    const action = { type: "action_item_added", item: { id: "action-1", text: "Add rollout alerts", done: false } } as const;
+    let record: Incident = { ...linked, actionItems: [action.item] };
     let linkedOnce = false;
     let attachment: File | null = null;
     const calls = mockJira(({ path, method, body, headers, query }) => {
-      if (path === "/search/jql") return { issues: created ? [{ key: "INC-14" }] : [] };
+      if (path === "/search/jql") return { issues: [] };
       if (path === "/issue/createmeta/INC/issuetypes") return types;
       if (path === "/issue" && method === "POST") {
         expect(body).toMatchObject({ fields: { issuetype: { id: "2" }, summary: "Add rollout alerts" } });
-        created = true;
         return { key: "INC-14" };
       }
       if (path === "/issueLink") {
+        expect(record.actionItems[0]?.jiraKey).toBe("INC-14");
         expect(body).toEqual({ type: { name: "Relates" }, inwardIssue: { key: "INC-14" }, outwardIssue: { key: "INC-12" } });
         if (!linkedOnce) {
           linkedOnce = true;
@@ -181,14 +188,20 @@ describe("Jira ticket delivery", () => {
       }
       throw new Error(`Unexpected ${method} ${path}`);
     });
-    const adapter = jiraOutbound(credentials);
-    const action = { type: "action_item_added", item: { id: "action-1", text: "Add rollout alerts", done: false } } as const;
+    const adapter = jiraOutbound(credentials, {
+      recordJiraActionKey(itemId: string, jiraKey: string) {
+        expect(itemId).toBe(action.item.id);
+        record = { ...record, actionItems: record.actionItems.map((item) => item.id === itemId ? { ...item, jiraKey } : item) };
+      },
+    });
     const postmortem = { type: "postmortem_ready", markdown: "## Summary\n\nThe rollback restored checkout." } as const;
-    await expect(adapter.deliver(linked, action, { id: 5, attempt: 1 })).rejects.toThrow("HTTP 503");
-    await adapter.deliver(linked, action, { id: 5, attempt: 2 });
+    await expect(adapter.deliver(record, action, { id: 5, attempt: 1 })).rejects.toThrow("HTTP 503");
+    expect(action.item).not.toHaveProperty("jiraKey");
+    await adapter.deliver(record, action, { id: 5, attempt: 2 });
     await expect(adapter.deliver(linked, postmortem, { id: 6, attempt: 1 })).rejects.toThrow("HTTP 503");
     await adapter.deliver(linked, postmortem, { id: 6, attempt: 2 });
     expect(calls.filter(({ path, method }) => path === "/issue" && method === "POST")).toHaveLength(1);
+    expect(calls.filter(({ path }) => path === "/search/jql")).toHaveLength(1);
     expect(calls.filter(({ path }) => path.endsWith("attachments"))).toHaveLength(1);
     await expect((attachment as File | null)?.text()).resolves.toBe(postmortem.markdown);
   });
