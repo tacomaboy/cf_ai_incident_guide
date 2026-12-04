@@ -70,6 +70,7 @@ The Slack, Jira, GitHub and Cloudflare integrations are optional. Their secrets 
 | `npm test` | All the tests (Vitest): unit tests in Node, then the Worker, agents and Workflows inside the Workers runtime (see [Testing](#testing)) |
 | `npm run types` | Regenerates `worker-configuration.d.ts` after a binding changes in `wrangler.jsonc` |
 | `npm run deploy` | Builds and deploys to Cloudflare |
+| `npm run dev:channels` | Runs the dev server with a Cloudflare quick tunnel for Slack and Jira webhooks. Asks for the local workspace id and optional dev Slack signing secret, both hidden. The dev Jira secret comes from the workspace id, so only the webhook URL changes each run. A different workspace id, such as after clearing the local app's storage, gives a different secret. [Setup instructions](docs/demo-setup.md#4-webhooks-during-local-development) |
 | `npm run setup:channels -- --url <app>` | Sets the deployed Worker's Slack and Jira secrets: asks for each value (secrets hidden), checks it with Slack or Jira, makes the Jira webhook's secret, then uploads them all with `wrangler secret bulk`, nothing saved to disk ([docs/demo-setup.md](docs/demo-setup.md)) |
 | `npm run check:channels` | Checks the Slack and Jira settings in `.dev.vars`, or with `-- --ask` the ones you paste in (secrets hidden, nothing saved): the tokens, scopes, the `INC` project's statuses and priorities; with `-- --url <app>`, that the deployment's webhook routes are live ([docs/demo-setup.md](docs/demo-setup.md)) |
 
@@ -130,6 +131,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `.github/workflows/ci.yml` | CI: typecheck, tests and build on every PR, deploy on every push to `main` |
 | `docs/demo-setup.md`, `docs/slack-app-manifest.yaml` | Setting up the demo Slack workspace and Jira site, and the Slack app's manifest |
 | `scripts/check-channels.mjs` | `npm run check:channels`: checks the Slack and Jira setup |
+| `scripts/dev-channels.mjs` | `npm run dev:channels`: the dev server plus a quick tunnel for Slack and Jira's webhooks |
 | `scripts/setup-channels.mjs` | `npm run setup:channels`: sets the deployed Worker's Slack and Jira secrets, checking each value |
 | `test/` | Tests in the Workers runtime, the Workers AI fake they share, and the web app's requests as helpers |
 | `vitest.config.ts` | The two test projects: `unit` in Node, `workers` in `workerd` |

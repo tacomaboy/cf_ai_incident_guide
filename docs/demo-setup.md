@@ -66,14 +66,25 @@ If #15 needs another scope, add it to the manifest and to the app (**OAuth & Per
 
 ## 4. Webhooks during local development
 
-Slack and Jira can't reach `localhost`, so local development uses a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), which needs no Cloudflare account:
+Slack and Jira can't reach `localhost`, so local development uses a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/), which needs no Cloudflare account. It goes to a **second** Slack app and a **second** Jira webhook, so the deployed app's keep working. Local development doesn't need any of this unless you're trying the real Slack and Jira: without it, incidents use the simulated ones.
 
-1. Install `cloudflared` once (on Windows: `winget install --id Cloudflare.cloudflared`).
-2. Run `npm run dev`, then in a second terminal `cloudflared tunnel --url http://localhost:5173`. It prints an address like `https://<random-words>.trycloudflare.com`. (`vite.config.ts` allows `*.trycloudflare.com` hosts for this.)
-3. Point a **second** Slack app and a **second** Jira webhook at that address (`/webhooks/slack`, `/webhooks/jira`), so the deployed app's keep working. Make the Slack app from the same manifest with another name, such as "Incident Guide (dev)", and the tunnel's address as its `request_url`.
-4. Put the local values in `.dev.vars` (copy `.dev.vars.example`): the dev app's token and signing secret, the dev webhook's secret, and your `localhost` workspace id. `npm run dev` reads the local Worker's secrets from this file, so keep the deployed app's values out of it: the dev Slack app and the dev webhook have secrets of their own. Local development doesn't need any of this unless you're trying the real Slack and Jira: without these settings, incidents use the simulated ones.
+Once:
 
-A quick tunnel gets a new address every time it starts, so update the dev app's Request URL and the dev webhook when you restart it.
+1. Install `cloudflared` (on Windows: `winget install --id Cloudflare.cloudflared`, then open a new terminal).
+2. Make the dev Slack app from [`slack-app-manifest.yaml`](slack-app-manifest.yaml) as in section 2, with another name such as "Incident Guide (dev)", and install it. Its Request URL doesn't matter yet: it changes every session.
+
+Each session:
+
+```sh
+npm run dev:channels
+```
+
+It starts the tunnel and asks for the local app's workspace id (`localhost` has storage of its own, so it differs from the deployed one) and the dev Slack app's signing secret. Both prompts are hidden. Press Enter at the Slack prompt to skip Slack. The script makes the dev Jira secret from the workspace id, so the secret stays the same between runs and only the webhook URL changes. A different workspace id, such as after clearing the local app's storage, gives a different secret. The script starts the dev server and prints the tunnel's address, like `https://<random-words>.trycloudflare.com`, and what to update.
+
+- **Dev Slack app > Event Subscriptions:** set the Request URL to `<tunnel>/webhooks/slack` and save once it says Verified.
+- **Jira > Settings > System > WebHooks** is where you create or edit the dev webhook ("Incident Guide (dev)", JQL `project = INC`, events "Issue updated" and "Comment created"). Update the URL to `<tunnel>/webhooks/jira` each run. To set the secret once, press `c` in the `dev:channels` terminal, then choose **Change secret** in Jira and paste it. If the clipboard copy fails, the terminal shows the secret. Set it again only if the log shows `webhook jira: HTTP 401`.
+
+The dev server's output shows one line per webhook. If Slack says the Request URL "responded with an HTTP error" and that line says `HTTP 401`, the signing secret typed in isn't the dev app's Signing Secret (its Client Secret, just above it, and the deployed app's have the same shape): stop it and run it again with the dev app's. Ctrl+C stops the dev server and the tunnel. The values go to the dev server through its environment (`CLOUDFLARE_INCLUDE_PROCESS_ENV`), so nothing is written to disk, and `.dev.vars` isn't needed. Only basic system and dev tool settings go along with these values. A `.dev.vars` file would win over them (the dev server then reads only that file), so `dev:channels` stops if it finds one: move it aside while you use `dev:channels`, and never put the deployed app's values in it. The dev setup leaves `JIRA_ACCOUNT_ID` unset, so your own changes in Jira come through to the local Guide even though the demo signs in to Jira as you. (`vite.config.ts` allows `*.trycloudflare.com` hosts for the tunnel.)
 
 ## 5. Giving the deployed app its secrets
 
