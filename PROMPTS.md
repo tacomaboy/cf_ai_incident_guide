@@ -614,3 +614,42 @@ Verified
 ```text
 Done, check them
 ```
+
+### 2026-12-04 16:41 UTC · session `d98082f2`
+
+```text
+I have updated the `Incident Guide` secret in Jira, and tagged "@Incident Guide" and "@Incident Guide (dev)" in Slack.  What is next
+```
+
+### 2026-12-04 16:45 UTC · session `d98082f2`
+
+```text
+<pasted_content id="3f0e">
+PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents> npm run dev:channels
+
+> cf-ai-incident-guide@0.1.0 dev:channels
+> node scripts/dev-channels.mjs
+
+Starts the dev server with Slack and Jira's webhooks reaching it through a Cloudflare quick tunnel.
+Secrets don't show as you paste them, and are only given to the dev server: nothing is written to disk.
+Use the dev Slack app's values here, never the deployed app's (docs/demo-setup.md, section 4).
+
+== Workspace ==
+     The local app's workspace id: in the browser console of http://localhost:5173, run
+     copy(localStorage.getItem("incident-guide.workspace"))
+     (If you haven't opened the local app before, run npm run dev once, open it, and copy it from there.)
+CHANNELS_WORKSPACE (hidden): (36 characters)
+
+== Slack ==
+     The dev Slack app ("Incident Guide (dev)") > Basic Information > App Credentials > Signing Secret
+SLACK_SIGNING_SECRET (hidden): (32 characters)
+
+== Jira ==
+Connect the dev Jira webhook too? (Y/n): Y
+
+== Tunnel ==
+FIX  The tunnel didn't start: cloudflared stopped: quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed
+     Cloudflare limits how often quick tunnels are made. Wait a few minutes and run it again.
+PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents>
+</pasted_content id="3f0e">
+```

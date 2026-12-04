@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Runs `npm run dev` with the real Slack and Jira webhooks reaching it (#18), without a secrets file.
-// It asks for the dev Slack app's signing secret and the local workspace id (hidden), makes a new
-// secret for the dev Jira webhook, starts a Cloudflare quick tunnel to the dev server, and starts
-// the dev server with those values in its environment. Then it prints the tunnel's address for the
-// dev Slack app and the dev Jira webhook: a quick tunnel gets a new one every time it starts.
+// It starts a Cloudflare quick tunnel, asks for the dev Slack app's signing secret and the local
+// workspace id (hidden), and makes a new secret for the dev Jira webhook. It starts the dev server
+// with those values in its environment and prints the tunnel's address for Slack and Jira: a quick
+// tunnel gets a new one every time it starts.
 //
 // Run:  npm run dev:channels        (Ctrl+C stops the tunnel and the dev server)
 // Setup: docs/demo-setup.md, section 4. Needs cloudflared.
@@ -41,7 +41,6 @@ function stopChild(child) {
 }
 
 function stopAll(code) {
-  for (const child of children) stopChild(child);
   process.exit(code);
 }
 
@@ -163,6 +162,28 @@ async function main() {
   console.log("Secrets don't show as you paste them, and are only given to the dev server: nothing is written to disk.");
   console.log("Use the dev Slack app's values here, never the deployed app's (docs/demo-setup.md, section 4).");
 
+  heading("Tunnel");
+  const maxAttempts = 20;
+  const retrySeconds = 60;
+  let tunnelUrl;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      tunnelUrl = await startTunnel(cloudflared);
+      break;
+    } catch (error) {
+      const rateLimited = error.message.includes("429");
+      if (!rateLimited || attempt === maxAttempts) {
+        out("FIX", `The tunnel didn't start: ${error.message}`);
+        if (rateLimited) hint("Cloudflare limits how often quick tunnels are made. Wait a few minutes and run it again.");
+        stopAll(1);
+        return;
+      }
+      hint(`Cloudflare is limiting new quick tunnels (HTTP 429). Trying again in ${retrySeconds} seconds (try ${attempt + 1} of ${maxAttempts}); Ctrl+C stops.`);
+      await new Promise((resolve) => setTimeout(resolve, retrySeconds * 1000));
+    }
+  }
+  out("ok", `${tunnelUrl} forwards to ${LOCAL_URL}`);
+
   const prompter = createPrompter();
   heading("Workspace");
   hint(`The local app's workspace id: in the browser console of http://localhost:${PORT}, run`);
@@ -174,7 +195,7 @@ async function main() {
   if (!workspace) {
     prompter.close();
     out("FIX", "Without a workspace id neither webhook is connected: run npm run dev instead");
-    process.exitCode = 1;
+    stopAll(1);
     return;
   }
 
@@ -190,18 +211,6 @@ async function main() {
   const jira = /^(y|yes|)$/i.test(await prompter.ask("Connect the dev Jira webhook too? (Y/n)"));
   prompter.close();
   const webhookSecret = jira ? randomBytes(32).toString("hex") : "";
-
-  heading("Tunnel");
-  let tunnelUrl;
-  try {
-    tunnelUrl = await startTunnel(cloudflared);
-  } catch (error) {
-    out("FIX", `The tunnel didn't start: ${error.message}`);
-    if (/\b429\b/.test(error.message)) hint("Cloudflare limits how often quick tunnels are made. Wait a few minutes and run it again.");
-    stopAll(1);
-    return;
-  }
-  out("ok", `${tunnelUrl} forwards to ${LOCAL_URL}`);
 
   // Without .dev.vars, this flag makes Wrangler read bindings from the filtered child environment.
   const env = { CLOUDFLARE_INCLUDE_PROCESS_ENV: "true", CHANNELS_WORKSPACE: workspace };
@@ -266,6 +275,10 @@ async function main() {
   }
 }
 
+// The prompt helper exits directly on Ctrl+C, after the tunnel has already started.
+process.on("exit", () => {
+  for (const child of children) stopChild(child);
+});
 process.on("SIGINT", () => stopAll(130));
 process.on("SIGTERM", () => stopAll(143));
 main();

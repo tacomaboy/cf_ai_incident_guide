@@ -79,7 +79,7 @@ Each session:
 npm run dev:channels
 ```
 
-It asks for the local app's workspace id (`localhost` has storage of its own, so it differs from the deployed one) and the dev app's signing secret, makes a new secret for the dev Jira webhook, and starts the tunnel and the dev server. Then it prints the tunnel's address, like `https://<random-words>.trycloudflare.com`, and what to change:
+It starts the tunnel, asks for the local app's workspace id (`localhost` has storage of its own, so it differs from the deployed one) and the dev app's signing secret, makes a new secret for the dev Jira webhook, and starts the dev server. Then it prints the tunnel's address, like `https://<random-words>.trycloudflare.com`, and what to change:
 
 - **Dev Slack app > Event Subscriptions:** set the Request URL to `<tunnel>/webhooks/slack` and save once it says Verified.
 - **Jira > Settings > System > WebHooks:** create the dev webhook ("Incident Guide (dev)", JQL `project = INC`, issue updated and comment created), or edit it, with `<tunnel>/webhooks/jira` and the new secret, which it copies to your clipboard (copying the tunnel URLs overwrites it, so press `c` in the `dev:channels` terminal to copy the secret again).
