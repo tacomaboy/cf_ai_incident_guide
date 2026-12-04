@@ -87,11 +87,14 @@ function startTunnel(cloudflared) {
     });
     children.push(tunnel);
     let seen = "";
+    let started = false;
     const timer = setTimeout(() => reject(new Error("cloudflared didn't print a tunnel address within 60 seconds")), 60000);
     const onData = (chunk) => {
-      seen += chunk;
-      const match = TUNNEL_PATTERN.exec(seen);
+      // Only the latest output is kept: cloudflared logs for as long as the tunnel runs.
+      seen = (seen + chunk).slice(-8192);
+      const match = !started && TUNNEL_PATTERN.exec(seen);
       if (match) {
+        started = true;
         clearTimeout(timer);
         resolve(match[0]);
       }
@@ -101,8 +104,15 @@ function startTunnel(cloudflared) {
     tunnel.on("exit", (code) => {
       clearTimeout(timer);
       // cloudflared's last error line says why, e.g. "status 429" when quick tunnels were made too often.
-      const why = seen.split(/\r?\n/).reverse().find((line) => /fail|error|\bERR\b/i.test(line))?.trim();
-      reject(new Error(why ? `cloudflared stopped: ${why}` : `cloudflared stopped (exit code ${code})`));
+      const why = seen.split(/\r?\n/).reverse().find((line) => /\bERR\b|\bfailed\b|\berror\b/i.test(line) && !/\sINF\s/.test(line))?.trim();
+      const message = why ? `cloudflared stopped: ${why}` : `cloudflared stopped (exit code ${code})`;
+      if (!started) {
+        reject(new Error(message));
+        return;
+      }
+      // After it started, Slack and Jira can no longer reach the dev server, so stop that too.
+      out("FIX", `The tunnel stopped (${message}): stopping the dev server too. Run npm run dev:channels again.`);
+      stopAll(1);
     });
   });
 }
