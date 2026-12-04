@@ -696,3 +696,39 @@ Using secrets defined in process.env
 ok   Copied the Jira webhook secret to your clipboard
 </pasted_content id="3f0e">
 ```
+
+### 2026-12-04 17:42 UTC · session `d98082f2`
+
+```text
+ok got it, looks better now
+```
+
+### 2026-12-04 17:43 UTC · session `d98082f2`
+
+```text
+Done, check them
+```
+
+### 2026-12-04 17:44 UTC · session `d98082f2`
+
+```text
+Yes, tick them
+```
+
+### 2026-12-04 17:45 UTC · session `d98082f2`
+
+```text
+Done, check them
+```
+
+### 2026-12-04 17:57 UTC · session `d98082f2`
+
+```text
+Use my own accounts
+```
+
+### 2026-12-04 17:58 UTC · session `f5da5245`
+
+```text
+Not now
+```
