@@ -26,7 +26,7 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
     label: "Jira",
     simulated: false,
     subscribes: [
-      "severity_changed", "status_changed", "resolved", "role_confirmed", "timeline_entry",
+      "opened", "severity_changed", "status_changed", "resolved", "role_confirmed", "timeline_entry",
       "suspect_found", "suspect_updated", "links_changed", "action_item_added", "postmortem_ready",
     ],
     canDeliver: (incident) => Boolean(incident.links.jiraKey && incident.links.jiraUrl),
@@ -52,7 +52,6 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
         if (!incident.links.jiraKey) await context?.recordLinks?.({ jiraKey: key });
         const routes = [`jira:${key}`];
         await context?.registerRoutes?.(routes);
-        await transition(api, key, incident.status);
         for (const { title, url, name } of links) {
           if (url) await linkExternal(api, key, name, title, url);
         }
@@ -70,6 +69,11 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
       const comment = (text: string, url?: string) => addComment(api, key, delivery.id, text, url);
 
       switch (event.type) {
+        case "opened":
+          // Provisioning can receive Jira edits before it finishes. Start status sync only once
+          // the ticket is linked, when delivery can use the live record instead of its snapshot.
+          await transition(api, key, incident.status);
+          return;
         case "severity_changed": {
           // An older queued change must not undo a more recent Jira edit or web update.
           if (incident.severity !== event.to) return;

@@ -73,7 +73,11 @@ describe("Jira ticket delivery", () => {
       if (path === "/issue" && method === "POST") {
         return { key: "INC-12" };
       }
-      if (path === "/issue/INC-12" && method === "GET") return { fields: { status: { name: "Investigating" } } };
+      if (path === "/issue/INC-12" && method === "GET") {
+        expect(record.links.jiraUrl).toBe(linked.links.jiraUrl);
+        expect(query.get("fields")).toBe("status");
+        return { fields: { status: { name: "Monitoring" } } };
+      }
       if (path === "/issue/INC-12/remotelink") {
         expect(record.links.jiraKey).toBe("INC-12");
         expect(routed).toBe(true);
@@ -94,6 +98,8 @@ describe("Jira ticket delivery", () => {
       },
       registerRoutes: async (routes: string[]) => {
         expect(routes).toEqual(["jira:INC-12"]);
+        // A Jira user moves the issue as soon as the Guide starts receiving its webhooks.
+        if (!routed) record = { ...record, status: "monitoring" };
         routed = true;
       },
     };
@@ -104,8 +110,16 @@ describe("Jira ticket delivery", () => {
     const provisioned = await adapter.provision!.run(record, context);
     expect(provisioned).toMatchObject({ links: linked.links, routes: ["jira:INC-12"] });
     expect(adapter.canDeliver?.(linked)).toBe(true);
+    expect(record.status).toBe("monitoring");
+    expect(calls.some(({ path, query }) => path.endsWith("/transitions") || query.get("fields") === "status")).toBe(false);
 
-    await adapter.deliver(linked, { type: "links_changed", links: { ...linked.links, slackUrl: SLACK_URL } }, { id: 1, attempt: 1 });
+    record = { ...record, links: { ...record.links, ...provisioned.links } };
+    expect(adapter.subscribes).toContain("opened");
+    await adapter.deliver(record, { type: "opened", number: incident.number, title: incident.title, severity: incident.severity }, { id: 1, attempt: 1 });
+    expect(calls.filter(({ query }) => query.get("fields") === "status")).toHaveLength(1);
+    expect(calls.some(({ path }) => path.endsWith("/transitions"))).toBe(false);
+
+    await adapter.deliver(record, { type: "links_changed", links: { ...record.links, slackUrl: SLACK_URL } }, { id: 2, attempt: 1 });
     const createdIssues = calls.filter(({ path, method }) => path === "/issue" && method === "POST");
     expect(createdIssues).toHaveLength(1);
     expect(calls.filter(({ path }) => path === "/search/jql")).toHaveLength(1);
