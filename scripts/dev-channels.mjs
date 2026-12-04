@@ -201,6 +201,7 @@ async function main() {
 
   heading("Slack");
   hint('The dev Slack app ("Incident Guide (dev)") > Basic Information > App Credentials > Signing Secret');
+  hint("Not the Client Secret just above it, nor the deployed app's Signing Secret: all three look alike.");
   const signingSecret = await askShaped(prompter, "SLACK_SIGNING_SECRET", (value) =>
     SIGNING_SECRET_PATTERN.test(value)
       ? ""
@@ -238,7 +239,7 @@ async function main() {
     hint("Dev Slack app > Event Subscriptions > Request URL, then Save Changes once it says Verified:");
     hint(`  ${tunnelUrl}/webhooks/slack`);
     hint("If Slack says the URL responded with an HTTP error and the log below shows webhook slack: HTTP 401,");
-    hint("the signing secret isn't the dev app's (the deployed app's looks the same). Ctrl+C and run this again.");
+    hint("the signing secret isn't the dev app's Signing Secret (its Client Secret and the deployed app's look the same). Ctrl+C and run this again.");
   } else {
     out("skip", "No signing secret, so /webhooks/slack isn't connected this time");
   }

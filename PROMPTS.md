@@ -665,3 +665,34 @@ Do I need to wait for PR 43 to merge?
 ```text
 Update dev:channels so it only asks for the necessary values, that will prevent me from breaking existing valid ones.
 ```
+
+### 2026-12-04 17:24 UTC · session `d98082f2`
+
+```text
+<pasted_content id="3f0e">
+== Point Slack and Jira at the tunnel ==
+     Dev Slack app > Event Subscriptions > Request URL, then Save Changes once it says Verified:
+       https://hawaiian-onto-assessed-que.trycloudflare.com/webhooks/slack        
+     If Slack says the URL responded with an HTTP error and the log below shows webhook slack: HTTP 401,
+     the signing secret isn't the dev app's (the deployed app's looks the same). Ctrl+C and run this again.
+     Jira > Settings > System > WebHooks: create or edit the dev webhook.
+     The URL changes every run, so update it in Jira each time.
+       Name:         Incident Guide (dev)
+       URL:          https://hawaiian-onto-assessed-que.trycloudflare.com/webhooks/jira
+       Issues (JQL): project = INC
+       Events:       Issue updated, and Comment created
+       Secret:       stays the same between runs. Set it once: press c here, then Change secret and paste.
+                     Do it again only if the log shows webhook jira: HTTP 401.    
+     The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event.
+     Press c to copy the Jira webhook secret, Ctrl+C to stop.
+
+⎔ Establishing remote connection...
+Using secrets defined in process.env
+
+  VITE v8.4.0  ready in 5010 ms
+
+  ➜  Local:   http://127.0.0.1:5173/
+  ➜  Debug:   http://127.0.0.1:5173/__debug
+ok   Copied the Jira webhook secret to your clipboard
+</pasted_content id="3f0e">
+```
