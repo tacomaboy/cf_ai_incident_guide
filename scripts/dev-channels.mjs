@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Runs `npm run dev` with the real Slack and Jira webhooks reaching it (#18), without a secrets file.
-// It starts a Cloudflare quick tunnel, asks for the dev Slack app's signing secret and the local
-// workspace id (hidden), and makes a new secret for the dev Jira webhook. It starts the dev server
-// with those values in its environment and prints the tunnel's address for Slack and Jira: a quick
-// tunnel gets a new one every time it starts.
+// It starts a Cloudflare quick tunnel and asks for the local workspace id and the optional dev Slack
+// signing secret (both hidden). The dev Jira webhook secret comes from the workspace id, so only the
+// webhook URL changes each run. A different workspace id gives a different Jira secret. It starts
+// the dev server with those values in its environment and prints the tunnel's address for Slack and Jira.
 //
 // Run:  npm run dev:channels        (Ctrl+C stops the tunnel and the dev server)
 // Setup: docs/demo-setup.md, section 4. Needs cloudflared.
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -159,7 +159,7 @@ async function main() {
   }
 
   console.log("Starts the dev server with Slack and Jira's webhooks reaching it through a Cloudflare quick tunnel.");
-  console.log("Secrets don't show as you paste them, and are only given to the dev server: nothing is written to disk.");
+  console.log("Secrets don't show as you paste them, and nothing is written to disk.");
   console.log("Use the dev Slack app's values here, never the deployed app's (docs/demo-setup.md, section 4).");
 
   heading("Tunnel");
@@ -207,10 +207,11 @@ async function main() {
       : `That is ${value.length} characters, but a signing secret is 32 characters of 0-9 and a-f`,
   );
 
-  heading("Jira");
-  const jira = /^(y|yes|)$/i.test(await prompter.ask("Connect the dev Jira webhook too? (Y/n)"));
   prompter.close();
-  const webhookSecret = jira ? randomBytes(32).toString("hex") : "";
+
+  // The same workspace gives Jira the same secret each run, so only the webhook URL changes.
+  // The secret is as private as the workspace id, and nothing is stored.
+  const webhookSecret = createHmac("sha256", workspace).update("incident-guide: dev Jira webhook secret").digest("hex");
 
   // Without .dev.vars, this flag makes Wrangler read bindings from the filtered child environment.
   const env = { CLOUDFLARE_INCLUDE_PROCESS_ENV: "true", CHANNELS_WORKSPACE: workspace };
@@ -220,7 +221,7 @@ async function main() {
     }
   }
   if (signingSecret) env.SLACK_SIGNING_SECRET = signingSecret;
-  if (webhookSecret) env.JIRA_WEBHOOK_SECRET = webhookSecret;
+  env.JIRA_WEBHOOK_SECRET = webhookSecret;
   const vite = spawn(process.execPath, [VITE, "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
     cwd: PROJECT_ROOT,
     env,
@@ -241,27 +242,20 @@ async function main() {
   } else {
     out("skip", "No signing secret, so /webhooks/slack isn't connected this time");
   }
-  if (webhookSecret) {
-    const copied = copyToClipboard(webhookSecret);
-    hint("Jira > Settings > System > WebHooks: create the dev webhook, or edit it (Change secret for the secret):");
-    hint("  Name:         Incident Guide (dev)");
-    hint(`  URL:          ${tunnelUrl}/webhooks/jira`);
-    hint("  Issues (JQL): project = INC");
-    hint("  Events:       Issue updated, and Comment created");
-    hint(
-      copied
-        ? "  Secret:       after filling in the fields above, press c in this terminal, then paste into Secret"
-        : `  Secret:       ${webhookSecret}  (it couldn't be copied to your clipboard, so it is shown once here)`,
-    );
-    hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event.");
-    hint("Press c to copy the Jira webhook secret again, Ctrl+C to stop.");
-  } else {
-    hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event. Ctrl+C stops it all.");
-  }
+  hint("Jira > Settings > System > WebHooks: create or edit the dev webhook.");
+  hint("The URL changes every run, so update it in Jira each time.");
+  hint("  Name:         Incident Guide (dev)");
+  hint(`  URL:          ${tunnelUrl}/webhooks/jira`);
+  hint("  Issues (JQL): project = INC");
+  hint("  Events:       Issue updated, and Comment created");
+  hint("  Secret:       stays the same between runs. Set it once: press c here, then Change secret and paste.");
+  hint("                Do it again only if the log shows webhook jira: HTTP 401.");
+  hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event.");
+  hint("Press c to copy the Jira webhook secret, Ctrl+C to stop.");
   console.log("");
 
   // Single key presses, so pasted text is never echoed; Ctrl+C then arrives as input, not a signal.
-  if (webhookSecret && process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
+  if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
     process.stdin.setRawMode(true);
     process.stdin.resume();
     process.stdin.setEncoding("utf8");
@@ -269,8 +263,12 @@ async function main() {
       // Raw mode delivers Ctrl+C as input. Ignore chunks containing more than one character.
       if (key === "\u0003") stopAll(130);
       if (key !== "c" && key !== "C") return;
-      if (copyToClipboard(webhookSecret)) out("ok", "Copied the Jira webhook secret to your clipboard");
-      else out("FIX", "Couldn't copy the Jira webhook secret to your clipboard");
+      if (copyToClipboard(webhookSecret)) {
+        out("ok", "Copied the Jira webhook secret to your clipboard");
+      } else {
+        out("FIX", "Couldn't copy the Jira webhook secret to your clipboard");
+        hint(`Secret: ${webhookSecret}`);
+      }
     });
   }
 }

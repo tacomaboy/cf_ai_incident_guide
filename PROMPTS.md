@@ -653,3 +653,15 @@ FIX  The tunnel didn't start: cloudflared stopped: quick tunnel provisioning fai
 PS C:\Users\jason\Desktop\LLM Projects\Cloudflare agents>
 </pasted_content id="3f0e">
 ```
+
+### 2026-12-04 16:57 UTC · session `d98082f2`
+
+```text
+Do I need to wait for PR 43 to merge?
+```
+
+### 2026-12-04 17:01 UTC · session `d98082f2`
+
+```text
+Update dev:channels so it only asks for the necessary values, that will prevent me from breaking existing valid ones.
+```
