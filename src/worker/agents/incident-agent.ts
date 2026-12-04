@@ -384,6 +384,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     return channelsFor(this.env, incident, (channel) => ({
       post: (text) =>
         this.addActivity({ at: new Date().toISOString(), type: "notice", source: asSource(channel), tone: "info", text, simulated: true }),
+      recordJiraActionKey: (itemId, jiraKey) => {
+        const actionItems = this.state.actionItems.map((item) => item.id === itemId ? { ...item, jiraKey } : item);
+        this.setState({ ...this.state, actionItems });
+      },
     }));
   }
 
@@ -420,7 +424,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         continue;
       }
       // The opening Workflow will wake delivery as soon as it records the real channel's id.
-      if (channel === "slack" && !adapter.simulated && !this.state.links.slackChannelId) return;
+      if (adapter.canDeliver?.(this.state) === false) return;
       try {
         await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
         this.outbox.delivered(row.id);
@@ -524,6 +528,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
             applied += 1;
           }
         } else if (this.addActivity(activity)) {
+          if (event.channel === "jira") {
+            const entry: TimelineEntry = { at: event.at, kind: "comment", source: event.source, text, ...(author ? { author } : {}) };
+            this.setState(withTimelineEntry(this.state, entry), event.channel);
+          }
           applied += 1;
         }
       } else if (this.seen.firstTime(event.channel, event.id, Date.now()) && (await this.applyField(event))) {
@@ -675,7 +683,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private async applyField(event: Extract<InboundEvent, { kind: "field" }>): Promise<boolean> {
     const current = this.state;
     // The record wins: a resolved incident stays resolved, and an older change doesn't undo a newer one.
-    if (current.status === "resolved") return false;
+    if (current.status === "resolved" && event.field !== "assignee") return false;
     if (!this.noteCurrentFieldChange(event.field, Date.parse(event.at))) return false;
     const label = this.channels().find((channel) => channel.id === event.channel)?.label ?? event.channel;
     const author = displayName(event.author);
@@ -687,10 +695,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       source: event.source,
       ...(author ? { author } : {}),
     });
-    const withEntry = (incident: Incident, text: string): Incident => ({
-      ...incident,
-      timeline: [...incident.timeline, entry(text)].sort((a, b) => a.at.localeCompare(b.at)),
-    });
+    const withEntry = (incident: Incident, text: string) => withTimelineEntry(incident, entry(text));
 
     let next: Incident;
     if (event.field === "status") {
@@ -706,19 +711,25 @@ export class IncidentAgent extends Agent<Env, Incident> {
               },
               `Status changed from ${current.status} to ${event.value} ${where}.`,
             );
-    } else {
+    } else if (event.field === "severity") {
       if (event.value === current.severity) return false;
       const text = current.severity
         ? `Severity changed from ${current.severity} to ${event.value} ${where}.`
         : `Severity set to ${event.value} ${where}.`;
       next = withEntry({ ...current, severity: event.value }, text);
+    } else {
+      const previous = current.jiraAssignee;
+      const assignee = event.value;
+      if (previous !== undefined && previous?.accountId === assignee?.accountId && previous?.name === assignee?.name) return false;
+      const text = assignee ? `Jira assignee set to ${assignee.name} ${where}.` : `Jira assignee cleared ${where}.`;
+      next = withEntry({ ...current, jiraAssignee: assignee }, text);
     }
     await this.commit(next, event.channel);
     return true;
   }
 
   /** Both channels report when a field was observed, even when its value already matched. */
-  private noteCurrentFieldChange(field: "status" | "severity", at: number): boolean {
+  private noteCurrentFieldChange(field: InboundField, at: number): boolean {
     if (!Number.isFinite(at)) return false;
     const reported = this.fieldTimes.note(field, at);
     return at >= Math.max(lastChangeAt(this.state, field) ?? -Infinity, reported ?? -Infinity);
@@ -727,7 +738,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   /** The link step: what provisioning made goes into the record, and each channel hears about the others. */
   channelsLinked(links: Partial<Incident["links"]>): void {
     this.setState({ ...this.state, links: { ...this.state.links, ...links } });
-    if (links.slackChannelId) void this.keepAliveWhile(() => this.deliverOutbox());
+    void this.keepAliveWhile(() => this.deliverOutbox());
   }
 
   // ---- Opening and Workflows ----
@@ -881,9 +892,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   postmortemReady(input: { markdown: string; actionItems: ActionItem[] }): void {
+    // Keep action items and their Jira keys recorded while the Workflow drafted from its snapshot.
+    const actionItems = new Map([...input.actionItems, ...this.state.actionItems].map((item) => [item.id, item]));
     this.setState({
       ...this.state,
-      actionItems: input.actionItems,
+      actionItems: [...actionItems.values()],
       postmortem: { ...this.state.postmortem, markdown: input.markdown },
     });
     this.notice("The postmortem draft is ready, under Postmortem in the record.");
@@ -1042,13 +1055,26 @@ function isSlackResolve(message: SlackMessage): boolean {
 }
 
 /** When the record last changed a field, from its timeline (ms), so an older change from a channel loses. */
-function lastChangeAt(incident: Incident, field: "status" | "severity"): number | undefined {
-  const pattern = field === "status" ? /^(Status changed|Incident resolved)/ : /^Severity/;
+type InboundField = Extract<InboundEvent, { kind: "field" }>["field"];
+
+const FIELD_CHANGE_TEXT: Record<InboundField, RegExp> = {
+  status: /^(Status changed|Incident resolved)/,
+  severity: /^Severity/,
+  assignee: /^Jira assignee/,
+};
+
+function lastChangeAt(incident: Incident, field: InboundField): number | undefined {
+  const pattern = FIELD_CHANGE_TEXT[field];
   const times = incident.timeline
     .filter((entry) => entry.kind === "status" && pattern.test(entry.text))
     .map((entry) => Date.parse(entry.at))
     .filter((time) => Number.isFinite(time));
   return times.length > 0 ? Math.max(...times) : undefined;
+}
+
+function withTimelineEntry(incident: Incident, entry: TimelineEntry): Incident {
+  const timeline = [...incident.timeline, entry].sort((a, b) => a.at.localeCompare(b.at));
+  return { ...incident, timeline };
 }
 
 function activityEvent(item: ActivityItem): ServerEvent {

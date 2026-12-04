@@ -105,6 +105,12 @@ export function RecordPanel({
           <RoleFact label="Commander" role="commander" incident={incident} decider={decider} />
           <RoleFact label="Comms" role="comms" incident={incident} decider={decider} />
           <RoleFact label="Ops" role="ops" incident={incident} decider={decider} />
+          {incident.jiraAssignee !== undefined && (
+            <div className="fact">
+              <dt>Jira assignee</dt>
+              <dd>{incident.jiraAssignee?.name ?? <span className="muted">Unassigned</span>}</dd>
+            </div>
+          )}
           <div className="fact">
             <dt>Impact</dt>
             <dd>{impact ? <span>{impact}</span> : <span className="muted">Unknown</span>}</dd>
@@ -186,7 +192,10 @@ export function RecordPanel({
                 <li key={entry.at + idx} className={"timeline-item kind-" + entry.kind}>
                   <time className="when" dateTime={entry.at}>{formatTime(entry.at)}</time>
                   <span className="kind">{entry.kind}</span>
-                  <span className="what">{entry.text}</span>
+                  <span className="what">
+                    {entry.text}
+                    {entry.kind === "comment" && entry.author && <span className="muted"> · {entry.author}</span>}
+                  </span>
                   <span className={"source source-" + entry.source}>{entry.source}</span>
                 </li>
               ))}

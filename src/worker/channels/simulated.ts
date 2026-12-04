@@ -40,6 +40,7 @@ const KIND_LABELS: Record<TimelineKind, string> = {
   action: "Action",
   comms: "Update posted",
   status: "Status",
+  comment: "Jira comment",
 };
 
 const STATUS_NAMES: Record<Status, string> = {
@@ -65,6 +66,8 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
         "status_changed",
         "resolved",
         "role_confirmed",
+        "jira_assignee_changed",
+        "jira_comment",
         "timeline_entry",
         "action_item_added",
         "suspect_found",
@@ -85,7 +88,10 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
             return `**${inc} is resolved.** The postmortem is being written.`;
           case "role_confirmed":
             return `${event.person} is ${ROLE_PHRASES[event.role]}.`;
+          case "jira_assignee_changed":
+            return event.assignee ? `Jira assignee: ${event.assignee}.` : "Jira assignee cleared.";
           case "timeline_entry":
+          case "jira_comment":
             return `${KIND_LABELS[event.entry.kind]}: ${event.entry.text}${event.entry.author ? ` (${event.entry.author})` : ""}`;
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;

@@ -16,7 +16,7 @@ export type Status = (typeof STATUSES)[number];
 export const ROLES = ["commander", "comms", "ops"] as const;
 export type Role = (typeof ROLES)[number];
 
-export const TIMELINE_KINDS = ["detection", "finding", "action", "comms", "status"] as const;
+export const TIMELINE_KINDS = ["detection", "finding", "action", "comms", "status", "comment"] as const;
 export type TimelineKind = (typeof TIMELINE_KINDS)[number];
 
 export type TimelineEntry = {
@@ -95,6 +95,8 @@ export type Alerts = {
 /** A role waiting for the person named to confirm it. */
 export type ProposedRole = { person: string; at: string };
 
+export type JiraAssignee = { accountId: string; name: string };
+
 export type Incident = {
   id: string;
   /** The TeamAgent this incident belongs to; set when it opens. */
@@ -117,6 +119,8 @@ export type Incident = {
   resolvedAt?: string;
   /** Who holds each role. Since #37, a holder is only recorded once they confirm it themselves. */
   roles: Partial<Record<Role, string>>;
+  /** The Jira ticket's assignee, once observed. Null means Jira left the ticket unassigned. */
+  jiraAssignee?: JiraAssignee | null;
   /** Someone the Guide was told holds a role, waiting for them to confirm it (see src/shared/roles.ts). */
   proposedRoles: Partial<Record<Role, ProposedRole>>;
   /** People who rejected a role, so the Guide doesn't propose them for it again. */

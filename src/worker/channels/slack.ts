@@ -44,9 +44,10 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
     id: "slack",
     label: "Slack",
     simulated: false,
+    canDeliver: (incident) => Boolean(incident.links.slackChannelId),
     subscribes: [
       "severity_changed", "status_changed", "resolved", "suspect_found", "suspect_updated",
-      "reminder", "links_changed", "postmortem_ready", "channel_reply",
+      "reminder", "links_changed", "postmortem_ready", "channel_reply", "jira_assignee_changed", "jira_comment",
     ],
     provision: {
       label: "Create the Slack channel",
@@ -249,6 +250,12 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
       return `Status: ${statusName(event.from)} → *${statusName(event.to)}*.`;
     case "resolved":
       return `*INC-${incident.number} is resolved.* The postmortem is being written.`;
+    case "jira_assignee_changed":
+      return event.assignee ? `*Jira assignee:* ${escapeSlack(event.assignee)}.` : "Jira assignee cleared.";
+    case "jira_comment": {
+      const author = event.entry.author ? ` from ${escapeSlack(event.entry.author)}` : "";
+      return `*Jira comment${author}*\n${escapeSlack(shorten(event.entry.text, 1800))}`;
+    }
     case "suspect_found":
       return `*Change worth a look:* ${link(event.change.url, event.change.title) ?? escapeSlack(event.change.title)}\n${escapeSlack(event.change.reason)}`;
     case "suspect_updated": {

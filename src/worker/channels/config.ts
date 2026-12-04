@@ -7,7 +7,7 @@ export type ChannelSettings = {
   /** Comma-separated channels whose simulated stand-ins are on, e.g. "slack,jira" (wrangler.jsonc). */
   SIMULATED_CHANNELS?: string;
   /**
-   * The one workspace whose incidents get the real Slack and Jira once they are connected; every
+   * The one workspace whose incidents get real Slack and Jira when configured; every
    * other workspace gets the simulated ones. A secret, because a workspace id also authorizes
    * deleting that workspace.
    */
@@ -16,6 +16,10 @@ export type ChannelSettings = {
   SLACK_SIGNING_SECRET?: string;
   /** Comma-separated emails for existing Slack members to invite to each incident. */
   SLACK_RESPONDER_EMAILS?: string;
+  JIRA_BASE_URL?: string;
+  JIRA_PROJECT_KEY?: string;
+  JIRA_EMAIL?: string;
+  JIRA_API_TOKEN?: string;
   JIRA_WEBHOOK_SECRET?: string;
   /** The Jira integration user's account id, so its own changes aren't taken as news. */
   JIRA_ACCOUNT_ID?: string;

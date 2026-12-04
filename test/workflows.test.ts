@@ -79,6 +79,21 @@ describe("IncidentOpenWorkflow", () => {
 });
 
 describe("PostmortemWorkflow", () => {
+  it("keeps Jira task keys and action items saved after the snapshot", async () => {
+    const id = newId();
+    const existing = { id: "existing", text: "Add a canary", done: false };
+    const late = { id: "late", text: "Check rollout alerts", done: false };
+    const suggested = { id: "suggested", text: "Review the response", done: false };
+    await runInDurableObject(await agent(id), (instance: IncidentAgent) => {
+      instance.setState({ ...instance.state, actionItems: [existing] });
+      const snapshot = instance.state.actionItems;
+      instance.setState({ ...instance.state, actionItems: [{ ...existing, jiraKey: "INC-2" }, late] });
+      instance.postmortemReady({ markdown: "## Summary\nCheckout recovered.", actionItems: [...snapshot, suggested] });
+    });
+
+    expect((await record(id)).actionItems).toEqual([{ ...existing, jiraKey: "INC-2" }, suggested, late]);
+  });
+
   /** Opens an incident that started 40 minutes ago, was mitigated 10 minutes ago, and resolves it. */
   async function resolveAnIncident(workspace: string) {
     const ai = fakeWorkersAI([
