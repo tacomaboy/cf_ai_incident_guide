@@ -16,7 +16,7 @@ function mockJira(handler: (call: Call) => unknown) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: URL, init: RequestInit) => {
     expect(url.origin).toBe("https://demo.atlassian.net");
-    expect(init.redirect).toBe("error");
+    expect(init.redirect).toBe("manual");
     const headers = new Headers(init.headers);
     expect(headers.get("Authorization")).toBe(`Basic ${btoa("guide@example.com:test-token")}`);
     const call = {

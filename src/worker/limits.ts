@@ -4,9 +4,10 @@
  * binding; the limits themselves are in wrangler.jsonc.
  */
 
-/** Routes that spend Workers AI: a chat turn (up to ten model calls), a postmortem, a similarity search. */
+/** Routes that spend Workers AI: chat, opening and postmortem Workflows, and similarity search. */
 const AI_ROUTES = [
   /^\/agents\/incident-agent\/[^/]+\/chat\/?$/,
+  /^\/agents\/incident-agent\/[^/]+\/opening\/?$/,
   /^\/agents\/incident-agent\/[^/]+\/postmortem\/?$/,
   /^\/agents\/team-agent\/[^/]+\/similar\/?$/,
 ];

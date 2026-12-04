@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ChannelHealth, Incident, Job, JobStep, Role } from "../shared/incident";
 import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
@@ -40,6 +41,31 @@ export function JobSteps({ job }: { job: Job }) {
   );
 }
 
+function RetryOpening({ retry }: { retry: () => Promise<string | null> }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  return (
+    <>
+      <button
+        type="button"
+        className="primary small"
+        disabled={busy}
+        onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          setProblem(null);
+          setProblem(await retry());
+          setBusy(false);
+        }}
+      >
+        {busy ? "Retrying…" : "Retry setup"}
+      </button>
+      {problem && <p className="job-error" role="alert">{problem}</p>}
+    </>
+  );
+}
+
 /**
  * Who holds a role, and anyone the Guide has asked to confirm it (#37). The person a proposal
  * names gets Confirm and Reject; everyone else sees that it is waiting.
@@ -72,10 +98,12 @@ export function RecordPanel({
   incident,
   channels = [],
   decider,
+  onRetryOpening,
 }: {
   incident: Incident;
   channels?: ChannelHealth[];
   decider?: RoleDecider;
+  onRetryOpening?: () => Promise<string | null>;
 }) {
   const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
 
@@ -177,6 +205,7 @@ export function RecordPanel({
             <span className={"job-status " + incident.opening.status}>{incident.opening.status}</span>
           </h2>
           <JobSteps job={incident.opening} />
+          {incident.opening.status === "failed" && onRetryOpening && <RetryOpening retry={onRetryOpening} />}
         </section>
       )}
 

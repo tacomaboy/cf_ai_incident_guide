@@ -35,7 +35,8 @@ export function jiraApi(credentials: JiraCredentials) {
         method,
         headers,
         body: form ?? (json ? JSON.stringify(json) : null),
-        redirect: "error",
+        // Reject redirects below without forwarding the Jira token or requiring a Workers flag.
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error(`Jira ${method} ${path}: HTTP ${response.status}`);
