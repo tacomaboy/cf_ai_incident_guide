@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Runs `npm run dev` with the real Slack and Jira webhooks reaching it (#18), without a secrets file.
 // It starts a Cloudflare quick tunnel and asks for the local workspace id and optional dev Slack
-// settings (hidden). The dev Jira webhook secret comes from the workspace id, so only the
-// webhook URL changes each run. A different workspace id gives a different Jira secret. It starts
+// settings (hidden). Pass --jira to connect a Jira project for outbound work. The dev Jira webhook
+// secret comes from the workspace id, so only the webhook URL changes each run. A different
+// workspace id gives a different Jira secret. It starts
 // the dev server with those values in its environment and prints the tunnel's address for Slack and Jira.
 //
 // Run:  npm run dev:channels        (Ctrl+C stops the tunnel and the dev server)
+//       npm run dev:channels -- --jira
 // Setup: docs/demo-setup.md, section 4. Needs cloudflared.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -14,7 +16,7 @@ import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UUID_PATTERN, createPrompter, heading, out, slackTokenProblem } from "./check-channels.mjs";
+import { UUID_PATTERN, checkJiraAccount, createPrompter, heading, jiraAuth, jiraBaseProblem, jiraKeyProblem, out, slackTokenProblem } from "./check-channels.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VITE = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
@@ -90,6 +92,30 @@ async function askShaped(prompter, name, problemOf) {
     out("FIX", problem);
     hint("Paste it again, or press Enter to skip it.");
   }
+}
+
+async function askJiraConnection(prompter) {
+  heading("Jira");
+  hint("Use your development Jira site's address, such as https://<site>.atlassian.net. Enter skips outbound Jira.");
+  const base = await askShaped(prompter, "JIRA_BASE_URL", jiraBaseProblem);
+  if (!base) return {};
+  const key = await askShaped(prompter, "JIRA_PROJECT_KEY", jiraKeyProblem);
+  if (!key) return {};
+  const email = await prompter.ask("JIRA_EMAIL", true);
+  hint("Use an API token without scopes from the Jira integration account.");
+  const token = await prompter.ask("JIRA_API_TOKEN", true);
+  if (!email || !token) return {};
+
+  const site = new URL(base).origin;
+  const account = await checkJiraAccount(site, jiraAuth(email, token));
+  if (!account?.accountId) return {};
+  return {
+    JIRA_BASE_URL: site,
+    JIRA_PROJECT_KEY: key,
+    JIRA_EMAIL: email,
+    JIRA_API_TOKEN: token,
+    JIRA_ACCOUNT_ID: account.accountId,
+  };
 }
 
 // Starts the quick tunnel and resolves with its address once cloudflared prints it.
@@ -215,6 +241,10 @@ async function main() {
     responderEmails = await prompter.ask("SLACK_RESPONDER_EMAILS", true);
   }
 
+  const connectJira = process.argv.includes("--jira", 2);
+  const jira = connectJira ? await askJiraConnection(prompter) : {};
+  if (connectJira && !jira.JIRA_ACCOUNT_ID) out("skip", "This session will use simulated Jira posts.");
+
   prompter.close();
 
   // The same workspace gives Jira the same secret each run, so only the webhook URL changes.
@@ -231,6 +261,7 @@ async function main() {
   if (signingSecret) env.SLACK_SIGNING_SECRET = signingSecret;
   if (botToken) env.SLACK_BOT_TOKEN = botToken;
   if (responderEmails) env.SLACK_RESPONDER_EMAILS = responderEmails;
+  Object.assign(env, jira);
   env.JIRA_WEBHOOK_SECRET = webhookSecret;
   const vite = spawn(process.execPath, [VITE, "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
     cwd: PROJECT_ROOT,
@@ -256,7 +287,7 @@ async function main() {
   hint("The URL changes every run, so update it in Jira each time.");
   hint("  Name:         Incident Guide (dev)");
   hint(`  URL:          ${tunnelUrl}/webhooks/jira`);
-  hint("  Issues (JQL): project = INC");
+  hint(`  Issues (JQL): project = ${jira.JIRA_PROJECT_KEY ?? "INC"}`);
   hint("  Events:       Issue updated, and Comment created");
   hint("  Secret:       stays the same between runs. Set it once: press c here, then Change secret and paste.");
   hint("                Do it again only if the log shows webhook jira: HTTP 401.");

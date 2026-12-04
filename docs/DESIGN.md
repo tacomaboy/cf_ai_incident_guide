@@ -100,15 +100,15 @@ type ChannelDefinition = {
 };
 ```
 
-The agent core only knows `Incident`, `IncidentEvent` and `InboundEvent`. `IncidentEvent` is worked out by comparing the record before and after each change (`eventsBetween` in `events.ts`): opened, severity or status changed, resolved, role confirmed, timeline entry, action item added, suspect found or updated, reminder, links changed, postmortem ready. `InboundEvent` is a message or a status or severity change, with its author, source, the routing key that finds its incident (`slack:<channel id>`, `jira:<issue key>`) and whether the Guide wrote it itself.
+The agent core only knows `Incident`, `IncidentEvent` and `InboundEvent`. `IncidentEvent` is worked out by comparing the record before and after each change (`eventsBetween` in `events.ts`). It covers opening, severity or status changes, resolution, role confirmations, Jira assignee changes, timeline entries, action items, suspects, reminders, links and the postmortem. `InboundEvent` is a message or a field change such as status, severity or Jira assignee. It carries the author, source, routing key (`slack:<channel id>` or `jira:<issue key>`) and whether the Guide wrote it itself.
 
 The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
 
-**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. For Slack (#15), only the workspace named by `CHANNELS_WORKSPACE` uses the real adapter when `SLACK_BOT_TOKEN` is set. Jira remains simulated until #16.
+**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. Only the workspace named by `CHANNELS_WORKSPACE` can use real Slack (#15) or Jira (#16). Each adapter uses its own connection settings.
 
-### MCP for actions, webhooks for events
+### External APIs and webhooks
 
-The Slack adapter uses the Slack Web API for provisioning and sending updates. The plan for Jira, GitHub and Cloudflare is to use their MCP servers where they expose the required operations. The adapter boundary hides the transport. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
+The Slack adapter uses the Slack Web API. Jira uses Jira Cloud REST API v3 for creating issues, transitioning status, adding web and Slack links, and publishing comments, attachments and linked tasks. GitHub and Cloudflare can use their MCP servers where they expose the required operations. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
 
 ### Code does what must happen; the model gets a small tool set
 
@@ -132,6 +132,7 @@ When the agent changes the record, it writes the change and one outbox row per s
 - **Duplicates.** The agent keeps the ids it has handled per channel. A Slack message's id is its channel and timestamp, which Slack's retries and the second copy it sends as an `app_mention` share; a Jira comment's id is the comment's, and a field change's is Jira's delivery id (the same across Jira's retries) plus the field.
 - **Echoes.** Slack events from the installation's own bot user (`authorizations[0].user_id`) and Jira events by the integration user (`JIRA_ACCOUNT_ID`) are dropped.
 - **Newer wins.** A status or severity change from a channel applies only if the incident isn't resolved and it is no older than the last change to that field: the newest on the timeline, or the newest any channel reported, which the agent keeps even when it matched the record. Webhooks can arrive out of order, so a change undone in Jira mustn't win by arriving after its undo. It is noted on the timeline ("Status changed from investigating to identified in Jira by Priya.") and goes to every channel but the one it came from.
+- **Jira ownership and comments.** The Jira assignee is recorded separately from the confirmed incident commander. Signed assignee updates record who made the change and update the web view and Slack. Jira comments also appear in the web feed and Slack.
 
 ## Web app transport: HTTP in, SSE out
 
@@ -145,7 +146,7 @@ The web app only needs the server to push to it; everything the user does is an 
 **As built (#4, #5).** `/events` carries two kinds of event:
 
 - `record`: the whole record, on connect and after every change. It has no SSE `id`, so it doesn't move the browser's last event id. Workflow progress and reminders live in the record, so they arrive this way.
-- `activity` carries one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding web and Slack messages, the Guide's replies, and notices such as postmortem progress. Reminders are alerts in the record and appear in a bar. Jira updates can use the same feed when an incident is linked to a ticket (#16).
+- `activity` carries one item of the activity feed, with its sequence number as the SSE `id`. The feed is a SQLite table in the incident's agent (`src/worker/activity.ts`) holding web and Slack messages, Jira comments, the Guide's replies, and notices such as postmortem progress. Reminders are alerts in the record and appear in a bar.
 
 On connect the agent sends the record, then the activity the browser hasn't seen: everything after `Last-Event-ID` when `EventSource` reconnects by itself, everything after `?after=` when a hidden tab reopens its stream (a new `EventSource` has no last id), or the latest 200 items for a page that is just opening. Streams end after five minutes and the browser reconnects.
 
@@ -183,7 +184,7 @@ Each step is idempotent and retried on its own, so a Slack outage during provisi
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 
-**Built so far (#4, #14, #15).** The `record` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so Slack can use the Jira URL as soon as the Jira adapter provides one. A real Slack channel supplies its URL and routing key to `link`; simulated channels show why provisioning was skipped. `signals` and `changes` show their pending issues (#19, #17).
+**Built so far (#4, #14, #15, #16).** The `record` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so the Slack kickoff and topic can use the new Jira URL. Real adapters register webhook routes during provisioning, and their links appear in the record as soon as each step finishes. The `link` step records the complete set, and the outbox adds the Slack link to the Jira ticket. Simulated channels show why provisioning was skipped. `signals` and `changes` show their pending issues (#19, #17).
 
 Slack provisioning tags the channel with the incident id so a workflow retry can recover the same channel. If the requested name is already in use by a different incident, the adapter adds an incident-specific suffix.
 
@@ -347,7 +348,7 @@ Each step reports progress to the agent, so every channel can show which step is
 
 **What testing showed (2026-12-01).** The first drafts gave action items to people who appear nowhere in the record, padded "What went well" with things the record doesn't say, and used the resolve time as the mitigation time because the model went straight to resolving. Now an owner is kept only if the record names that person, the analysis prompt requires every point to be supported by the record ("Not recorded." otherwise), at most three action items are suggested, and the chat prompt has the model mark the fix time with `set_status` monitoring before resolving.
 
-**Built so far (#4, #15).** `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. The outbox also posts a summary in the incident's Slack channel. Jira publishing comes with #16.
+**Built so far (#4, #15, #16).** `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. Through the outbox, it posts a summary in the incident's Slack channel, attaches the markdown draft to the Jira ticket, and publishes follow-ups as linked Jira tasks.
 
 ## Reminders
 
@@ -456,7 +457,7 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 
 - **One connected workspace.** The real Slack and Jira serve only the `CHANNELS_WORKSPACE`'s incidents; the public demo's other visitors get the simulated ones (#14).
 - **An integration user for Jira.** The Guide calls Jira as a second Atlassian account with an API token (basic auth on the site's own address), and drops webhook events that account caused. Changes made in Jira under anyone else's account still come back as news.
-- **A Jira project shaped like the Guide.** Statuses named after the Guide's (matched by name), any status able to move to any other, and Jira's default priorities for SEV1 to SEV3. `npm run check:channels` reads the project and says what is missing, since Jira's menus for this change often.
+- **A Jira project shaped like the Guide.** Incident tickets use the `Incident` issue type and follow-ups use `Task`. Status names match the Guide's, and Jira's default priorities cover SEV1 to SEV3. `npm run check:channels` checks the statuses and priorities.
 - **Webhooks in local development** come through a Cloudflare quick tunnel to Vite's dev server (port 5173), which allows `*.trycloudflare.com` hosts. A second Slack app and a second Jira webhook point at the tunnel, so the deployed app's keep working. `npm run dev:channels` starts the tunnel and the dev server together, and gives the dev server its secrets through a filtered environment (`CLOUDFLARE_INCLUDE_PROCESS_ENV`), so no channel secret is written to disk. It stops if a `.dev.vars` file would take precedence. A quick tunnel's address changes each time it starts, so the dev Slack app's Request URL and the dev Jira webhook's URL need updating each session. The dev Jira secret comes from the workspace id and stays the same between runs. A different workspace id, such as after clearing the local app's storage, gives a different secret.
 - **Seeing them arrive.** The Worker logs one line per webhook (channel, status and how many events reached an incident, never their content), visible with `wrangler tail`.
 

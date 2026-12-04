@@ -2,7 +2,8 @@
 #
 # Local development: copy this file to .dev.vars (gitignored) and fill in what you have. For the
 # Slack and Jira webhooks, `npm run dev:channels` takes the workspace id and optional dev Slack
-# settings without writing them to disk (docs/demo-setup.md, section 4). It makes the dev
+# settings without writing them to disk. Add `-- --jira` to prompt for the Jira credentials
+# (docs/demo-setup.md, section 4). The script makes the dev
 # Jira secret from the workspace id, so only the webhook URL changes each run. A different workspace
 # id, such as after clearing the local app's storage, gives a different secret. Never put the
 # deployed app's values here.
@@ -23,14 +24,14 @@ SLACK_SIGNING_SECRET=
 # Optional: comma-separated emails of existing Slack workspace members to invite.
 SLACK_RESPONDER_EMAILS=
 
-# Jira Cloud (#16). JIRA_BASE_URL looks like https://your-site.atlassian.net;
-# JIRA_PROJECT_KEY is the incident project, e.g. INC.
+# Jira Cloud (#16). Use your Jira Cloud site URL (https://your-site.atlassian.net), the incident
+# project key (for example, INC), and an API token without scopes.
 JIRA_BASE_URL=
 JIRA_PROJECT_KEY=
 JIRA_EMAIL=
 JIRA_API_TOKEN=
 JIRA_WEBHOOK_SECRET=
-# The integration user's account id, so the Guide's own Jira changes don't come back as news.
+# Required for outbound Jira. The integration user's account id keeps the Guide's updates from echoing back.
 JIRA_ACCOUNT_ID=
 
 # GitHub (#17): a read-only fine-grained token for the services' repositories.

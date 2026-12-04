@@ -51,17 +51,21 @@ export function eventsBetween(previous: Incident, next: Incident): IncidentEvent
     }
   }
 
+  const previousAssignee = previous.jiraAssignee;
+  const assignee = next.jiraAssignee;
+  if (
+    assignee !== undefined &&
+    (previousAssignee === undefined || previousAssignee?.accountId !== assignee?.accountId || previousAssignee?.name !== assignee?.name)
+  ) {
+    events.push({ type: "jira_assignee_changed", assignee: assignee?.name ?? null });
+  }
+
   // 5. timeline_entry
-  const prevKeys = new Set(
-    previous.timeline
-      .filter((e) => e.kind !== "status")
-      .map((e) => `${e.at}|${e.kind}|${e.text}`)
-  );
+  const prevKeys = new Set(previous.timeline.filter((entry) => entry.kind !== "status").map(timelineKey));
   for (const entry of next.timeline) {
     if (entry.kind === "status") continue;
-    const key = `${entry.at}|${entry.kind}|${entry.text}`;
-    if (!prevKeys.has(key)) {
-      events.push({ type: "timeline_entry", entry });
+    if (!prevKeys.has(timelineKey(entry))) {
+      events.push({ type: entry.kind === "comment" && entry.source === "jira" ? "jira_comment" : "timeline_entry", entry });
     }
   }
 
@@ -122,4 +126,8 @@ export function eventsBetween(previous: Incident, next: Incident): IncidentEvent
   }
 
   return events;
+}
+
+function timelineKey(entry: Incident["timeline"][number]): string {
+  return JSON.stringify([entry.at, entry.kind, entry.source, entry.author, entry.text]);
 }

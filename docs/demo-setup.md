@@ -2,7 +2,7 @@
 
 How to set up the Slack workspace and Jira site the demo runs against, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
 
-**What works once this is done.** Opening a new incident creates and links its Slack channel. The Guide pins a kickoff message, mirrors channel messages to the web feed, and posts important updates. `SLACK_BOT_TOKEN` enables channel creation and posting. `SLACK_SIGNING_SECRET` verifies events the Slack app sends to the Worker. Jira ticket creation remains simulated until #16.
+**What works once this is done.** Opening a new incident creates a Jira issue and a Slack channel in the connected workspace, with links between the web view, Jira and Slack. The Guide pins the Slack kickoff, mirrors Slack messages and Jira comments to the web feed, and posts important updates. The Jira issue tracks status and priority. When the incident resolves, Jira receives the markdown postmortem and linked follow-up tasks.
 
 **Only one workspace is connected.** The real adapters serve the workspace named by `CHANNELS_WORKSPACE`. Visitors to other workspaces see simulated posts in the web feed (decided in #14).
 
@@ -50,14 +50,18 @@ If you change the scopes in **OAuth & Permissions**, reinstall the app to grant 
 
 1. **Site.** Create a free Jira Cloud site for the demo (for example `incident-guide-demo.atlassian.net`). Its address, `https://<site>.atlassian.net`, is `JIRA_BASE_URL`.
 2. **Project.** Create a project with the key `INC`: that is `JIRA_PROJECT_KEY` (the key, which starts each issue's id as in `INC-1`, not the project's name). Either project type works, as long as it ends up with:
-   - **Statuses** named exactly **Investigating**, **Identified**, **Monitoring** and **Resolved** (the Guide's statuses; it matches them by name, ignoring case);
-   - **any status able to move to any other**, so the Guide can move a ticket straight from Investigating to Resolved, and people can move it back;
-   - the **Priority** field on the project's issues, with **Highest**, **High** and **Medium** for SEV1, SEV2 and SEV3. These are Jira's default priorities.
+   - Statuses named **Investigating**, **Identified**, **Monitoring** and **Resolved**. The Guide matches names regardless of case.
+   - Transitions between any two statuses, including Investigating to Resolved.
+   - A **Priority** field with **Highest**, **High** and **Medium** for SEV1, SEV2 and SEV3.
+   - **Incident** and **Task** issue types with **Summary**, **Description** and **Labels** available on creation, and **Priority** on Incident.
+   - Issue linking enabled with the **Relates** link type for follow-up tasks.
 
    Jira's menus change often, so these steps don't name them: `npm run setup:channels` (section 5) and `npm run check:channels` read the project and say what is missing.
 
-   The demo's own project is **team-managed**, which makes this short: its board's columns are its statuses, so renaming the columns to the four names is enough, and a team-managed workflow lets any status move to any other unless you add rules. The Priority field and Jira's default priorities were already there. It also has an **Incident** issue type, which the Guide's tickets will use (#16). (Checked through Jira's REST API on 2026-12-03: every issue type has exactly the four statuses, and an issue in Identified can move to any of them.)
+   The demo's own project is **team-managed**. Its board columns are its statuses, and a team-managed workflow allows transitions between any two statuses unless you add rules. The demo project already had Jira's default priorities and an **Incident** issue type.
 3. **Integration user.** Make a second Atlassian account just for the Guide (for example a plus-address of your own email), give it access to Jira on the site, and add it to the `INC` project. The Guide ignores changes this account makes, so they don't come back as news, while changes you make in Jira under your own account do. It takes one of the Free plan's user seats.
+
+   Give the integration account project permissions to browse, create, edit and transition issues, add comments and attachments, and link issues.
 
    You can use your own account instead, and the demo does (decided 2026-12-03): no extra account or seat to look after. The cost is that the Guide then ignores your own changes in Jira too, so only other people's changes there reach it.
 4. **API token.** Signed in as the integration user, create an API token at https://id.atlassian.com/manage-profile/security/api-tokens. Use a token without scopes: the Guide calls the site's own address with the account's email and token (basic auth), and scoped tokens need a different address. The token is `JIRA_API_TOKEN`, and the account's email is `JIRA_EMAIL`. Atlassian shows a token only once, so make it just before step 5; if it's lost, make another and revoke the old one.
@@ -86,10 +90,12 @@ npm run dev:channels
 
 It starts the tunnel and asks for the local app's workspace id, the dev Slack app's signing secret and bot token, and optional responder emails. The prompts are hidden. Use the workspace id from `http://localhost:5173` and keep opening incidents there. Press Enter to skip any Slack setting. The dev Jira secret stays the same for the same workspace id. The script starts the dev server, then prints the new tunnel URL and the webhook settings.
 
-- **Dev Slack app > Event Subscriptions:** set the Request URL to `<tunnel>/webhooks/slack` and save once it says Verified.
-- **Jira > Settings > System > WebHooks** is where you create or edit the dev webhook ("Incident Guide (dev)", JQL `project = INC`, events "Issue updated" and "Comment created"). Update the URL to `<tunnel>/webhooks/jira` each run. To set the secret once, press `c` in the `dev:channels` terminal, then choose **Change secret** in Jira and paste it. If the clipboard copy fails, the terminal shows the secret. Set it again only if the log shows `webhook jira: HTTP 401`.
+To enable real Jira ticket creation in that session, run `npm run dev:channels -- --jira`. Use a development project or site so test issues stay separate from the demo. The script asks for the site, project key, integration account email and API token in hidden prompts, and looks up `JIRA_ACCOUNT_ID` with those credentials. It passes them to the dev server in memory. Without `--jira`, outbound Jira posts are simulated and the signed Jira webhook is still available.
 
-The dev server's output shows one line per webhook. If Slack says the Request URL "responded with an HTTP error" and that line says `HTTP 401`, the signing secret typed in isn't the dev app's Signing Secret (its Client Secret, just above it, and the deployed app's have the same shape): stop it and run it again with the dev app's. Ctrl+C stops the dev server and the tunnel. The values go to the dev server through its environment (`CLOUDFLARE_INCLUDE_PROCESS_ENV`), so nothing is written to disk, and `.dev.vars` isn't needed. Only basic system and dev tool settings go along with these values. A `.dev.vars` file would win over them (the dev server then reads only that file), so `dev:channels` stops if it finds one: move it aside while you use `dev:channels`, and never put the deployed app's values in it. The dev setup leaves `JIRA_ACCOUNT_ID` unset, so your own changes in Jira come through to the local Guide even though the demo signs in to Jira as you. (`vite.config.ts` allows `*.trycloudflare.com` hosts for the tunnel.)
+- **Dev Slack app > Event Subscriptions:** set the Request URL to `<tunnel>/webhooks/slack` and save once it says Verified.
+- **Jira > Settings > System > WebHooks** is where you create or edit the dev webhook. Use the JQL printed by the script and select **Issue updated** and **Comment created**. Update the URL to `<tunnel>/webhooks/jira` each run. To set the secret once, press `c` in the `dev:channels` terminal, then choose **Change secret** in Jira and paste it. If the clipboard copy fails, the terminal shows the secret. Set it again only if the log shows `webhook jira: HTTP 401`.
+
+The dev server's output shows one line per webhook. If Slack says the Request URL "responded with an HTTP error" and that line says `HTTP 401`, stop the server and run it again with the dev app's Signing Secret from Basic Information. Ctrl+C stops the dev server and the tunnel. Secrets reach the dev server through its environment (`CLOUDFLARE_INCLUDE_PROCESS_ENV`). A `.dev.vars` file takes precedence, so move it aside while you use `dev:channels`. When testing two-way Jira sync, make the Jira edits while signed in as a different account from the integration user.
 
 ## 5. Giving the deployed app its secrets
 
@@ -117,3 +123,5 @@ The script signs in to Slack and Jira with the settings it is given, and prints 
 Watch the dev server's output or run `npx wrangler tail` against the deployment to see one line per webhook. Slack events reach the incident once the opening Workflow saves its channel route. An event from an unrelated channel shows `0 routed to an incident` in the log.
 
 To try the Slack integration after setting up the Request URL, open a new incident from the connected web workspace. Follow the channel link and check the pinned kickoff and the configured responders' membership. Send a message with a record update, such as "The rollback finished and we're monitoring now." The message should appear in the web feed immediately. After 15 seconds of quiet or 10 messages, the Guide processes the batch. Change the incident status from the web app and check for the Slack update. To finish, mention the Guide with `@Incident Guide resolve` and watch the postmortem progress on the web.
+
+To try Jira, open a new incident and state a severity, such as SEV2. Open the linked Jira issue and check the High priority and links. Move it to Monitoring or change the assignee from a separate Jira account, then check the web record and Slack. Add a Jira comment and look for it in the web feed and Slack. Resolve the incident from the web or Slack, then check the Jira issue for its Resolved status, markdown attachment and linked Tasks.

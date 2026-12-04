@@ -54,6 +54,8 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
           const record = await this.agent.recordForWorkflow();
           const links = Object.assign({}, record.links, ...provisioned.map((made) => made.links)) as Incident["links"];
           const made = await provision.run({ ...record, links }, { description, ...(webUrl ? { webUrl } : {}), registerRoutes });
+          // A working destination can receive its queued updates while the next one provisions.
+          if (made.links && Object.keys(made.links).length > 0) await this.agent.channelsLinked(made.links);
           return {
             value: { links: made.links ?? {}, routes: made.routes ?? [] },
             detail: made.detail,

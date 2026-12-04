@@ -6,6 +6,7 @@
 import type {
   ActionItem,
   Incident,
+  JiraAssignee,
   Role,
   Severity,
   Source,
@@ -24,6 +25,8 @@ export type IncidentEvent =
   | { type: "status_changed"; from: Status; to: Exclude<Status, "resolved"> }
   | { type: "resolved"; at: string }
   | { type: "role_confirmed"; role: Role; person: string }
+  | { type: "jira_assignee_changed"; assignee: string | null }
+  | { type: "jira_comment"; entry: TimelineEntry }
   | { type: "timeline_entry"; entry: TimelineEntry }
   | { type: "action_item_added"; item: ActionItem }
   | { type: "suspect_found"; change: SuspectedChange }
@@ -64,6 +67,8 @@ export interface ChannelAdapter {
   simulated: boolean;
   /** The events this channel wants delivered, e.g. Jira skips routine timeline entries. */
   subscribes: readonly IncidentEventType[];
+  /** Provisioned adapters can keep deliveries queued until their destination is linked. */
+  canDeliver?(incident: Incident): boolean;
   /**
    * Called by IncidentOpenWorkflow, as its own step. Idempotent: finds an existing channel or
    * ticket before creating one.
@@ -106,6 +111,7 @@ export type InboundEvent = {
   | { kind: "message"; text: string; slack?: { text: string; mentioned: boolean; threadTs: string; userId?: string } }
   | { kind: "field"; field: "status"; value: Status }
   | { kind: "field"; field: "severity"; value: Severity }
+  | { kind: "field"; field: "assignee"; value: JiraAssignee | null }
 );
 
 /** A channel's webhook receiver, at /webhooks/<id>. */

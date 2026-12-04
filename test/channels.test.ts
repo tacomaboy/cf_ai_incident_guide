@@ -371,11 +371,13 @@ describe("webhooks", () => {
   it("takes a signed Jira comment once, routed by its issue key, and refuses a bad signature", async () => {
     const key = `INC-${Math.floor(Math.random() * 1e6)}`;
     const id = await routedIncident(`jira:${key}`);
+    const timestamp = Date.now();
+    const commentText = "Customer reports are dropping off";
     const body = JSON.stringify({
       webhookEvent: "comment_created",
-      timestamp: Date.now(),
+      timestamp,
       issue: { key },
-      comment: { id: "10001", body: "Customer reports are dropping off", author: { displayName: "Priya", accountId: "priya-1" } },
+      comment: { id: "10001", body: commentText, author: { displayName: "Priya", accountId: "priya-1" } },
     });
     const signed = { "x-hub-signature": `sha256=${await hmacSha256Hex(SECRETS.JIRA_WEBHOOK_SECRET, body)}`, "x-atlassian-webhook-identifier": "wh-1" };
 
@@ -384,7 +386,57 @@ describe("webhooks", () => {
     // Jira retrying the same delivery.
     expect((await webhook("jira", body, signed)).status).toBe(200);
 
-    expect((await feed(id)).filter((line) => line.startsWith("jira"))).toEqual(["jira Priya: Customer reports are dropping off"]);
+    expect((await feed(id)).filter((line) => line.startsWith("jira"))).toEqual([`jira Priya: ${commentText}`]);
+    expect((await record(id)).timeline.filter((entry) => entry.source === "jira")).toEqual([
+      { at: new Date(timestamp).toISOString(), kind: "comment", source: "jira", author: "Priya", text: commentText },
+    ]);
+    await vi.waitFor(async () => {
+      const posts = (await simulatedPosts(id)).filter((post) => post.includes(commentText));
+      expect(posts).toEqual([expect.stringMatching(/^slack:/)]);
+    });
+  });
+
+  it("syncs signed Jira assignee changes once, preserves the confirmed commander, and drops older changes", async () => {
+    const key = `INC-${Math.floor(Math.random() * 1e6)}`;
+    const id = await routedIncident(`jira:${key}`);
+    await change(id, (incident) => ({ ...incident, roles: { ...incident.roles, commander: "Sam" } }));
+    const now = Date.now();
+    const sendAssigneeChange = async (delivery: string, timestamp: number, to: string | null, toString: string | null) => {
+      const body = JSON.stringify({
+        webhookEvent: "jira:issue_updated",
+        timestamp,
+        issue: { key },
+        user: { displayName: "Priya", accountId: "priya-1" },
+        changelog: { items: [{ field: "assignee", to, toString }] },
+      });
+      const signature = await hmacSha256Hex(SECRETS.JIRA_WEBHOOK_SECRET, body);
+      expect((await webhook("jira", body, { "x-hub-signature": `sha256=${signature}`, "x-atlassian-webhook-identifier": delivery })).status).toBe(200);
+    };
+
+    await sendAssigneeChange("assignee-set", now - 2_000, "taylor-1", "Taylor");
+    await sendAssigneeChange("assignee-set", now - 2_000, "taylor-1", "Taylor");
+    await sendAssigneeChange("assignee-older", now - 3_000, "alex-1", "Alex");
+    const assigned = await record(id);
+    expect(assigned.jiraAssignee).toEqual({ accountId: "taylor-1", name: "Taylor" });
+    expect(assigned.roles.commander).toBe("Sam");
+    expect(assigned.timeline.filter((entry) => entry.source === "jira")).toEqual([
+      expect.objectContaining({ at: new Date(now - 2_000).toISOString(), author: "Priya", text: expect.stringContaining("Taylor") }),
+    ]);
+
+    await sendAssigneeChange("assignee-clear", now - 1_000, null, null);
+    // The latest webhook reports the same value, so it updates ordering without a new entry.
+    await sendAssigneeChange("assignee-stays-clear", now, null, null);
+    await sendAssigneeChange("assignee-delayed", now - 500, "alex-1", "Alex");
+    const cleared = await record(id);
+    expect(cleared.jiraAssignee).toBeNull();
+    expect(cleared.roles.commander).toBe("Sam");
+    expect(cleared.timeline.filter((entry) => entry.source === "jira").slice(1)).toEqual([
+      expect.objectContaining({ at: new Date(now - 1_000).toISOString(), author: "Priya", text: expect.stringContaining("cleared") }),
+    ]);
+    await vi.waitFor(async () => {
+      const posts = (await simulatedPosts(id)).filter((post) => /assignee/i.test(post));
+      expect(posts).toEqual([expect.stringMatching(/^slack: .*Taylor/), expect.stringMatching(/^slack: .*cleared/i)]);
+    });
   });
 
   it("drops the Guide's own Jira changes", async () => {
@@ -400,7 +452,21 @@ describe("webhooks", () => {
     const signed = { "x-hub-signature": `sha256=${await hmacSha256Hex(SECRETS.JIRA_WEBHOOK_SECRET, body)}`, "x-atlassian-webhook-identifier": "wh-2" };
 
     expect((await webhook("jira", body, signed)).status).toBe(200);
-    expect((await record(id)).status).toBe("investigating");
+    const comment = JSON.stringify({
+      webhookEvent: "comment_created",
+      timestamp: Date.now(),
+      issue: { key },
+      comment: { id: "10002", body: "Posted by the Guide", author: { displayName: "Incident Guide", accountId: SECRETS.JIRA_ACCOUNT_ID } },
+    });
+    expect((await webhook("jira", comment, {
+      "x-hub-signature": `sha256=${await hmacSha256Hex(SECRETS.JIRA_WEBHOOK_SECRET, comment)}`,
+      "x-atlassian-webhook-identifier": "wh-3",
+    })).status).toBe(200);
+    const state = await record(id);
+    expect(state.status).toBe("investigating");
+    expect(state.timeline.filter((entry) => entry.source === "jira")).toEqual([]);
+    expect((await feed(id)).filter((line) => line.startsWith("jira"))).toEqual([]);
+    expect((await simulatedPosts(id)).filter((post) => post.includes("Posted by the Guide"))).toEqual([]);
   });
 
   it("answers Slack's URL check, takes a message once, and drops the bot's own", async () => {
