@@ -45,7 +45,7 @@ import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
-import { recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
+import { parseTime, recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
 
 /** One chat request: the new message and a few settings. */
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
@@ -626,13 +626,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
         break;
       case "status": {
         // A later web, Jira or Slack change wins over a delayed extraction.
-        const at = Date.parse(operation.at ?? message.at);
-        if (at < (lastChangeAt(this.state, "status") ?? -Infinity)) break;
+        const time = parseTime(operation.at, new Date(message.at));
+        if (!time.ok || this.state.status === "resolved" || time.value < this.state.startedAt) break;
+        const at = Date.parse(operation.at?.trim() || message.at);
+        if (!this.noteCurrentFieldChange("status", at)) break;
         await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS);
         break;
       }
       case "severity":
-        if (Date.parse(message.at) >= (lastChangeAt(this.state, "severity") ?? -Infinity)) {
+        if (severitiesStated(message.text, "").includes(operation.severity) && this.noteCurrentFieldChange("severity", Date.parse(message.at))) {
           await tools.set_severity.execute(operation, SLACK_TOOL_OPTIONS);
         }
         break;
@@ -674,12 +676,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const current = this.state;
     // The record wins: a resolved incident stays resolved, and an older change doesn't undo a newer one.
     if (current.status === "resolved") return false;
-    // The newest change to this field so far: on the timeline, or reported by a channel even when it
-    // matched the record, so a change undone in Jira can't win by arriving after its undo.
-    const at = Date.parse(event.at);
-    const reported = this.fieldTimes.note(event.field, at);
-    const last = Math.max(lastChangeAt(current, event.field) ?? -Infinity, reported ?? -Infinity);
-    if (at < last) return false;
+    if (!this.noteCurrentFieldChange(event.field, Date.parse(event.at))) return false;
     const label = this.channels().find((channel) => channel.id === event.channel)?.label ?? event.channel;
     const author = displayName(event.author);
     const where = `in ${label}${author ? ` by ${author}` : ""}`;
@@ -718,6 +715,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
     await this.commit(next, event.channel);
     return true;
+  }
+
+  /** Both channels report when a field was observed, even when its value already matched. */
+  private noteCurrentFieldChange(field: "status" | "severity", at: number): boolean {
+    if (!Number.isFinite(at)) return false;
+    const reported = this.fieldTimes.note(field, at);
+    return at >= Math.max(lastChangeAt(this.state, field) ?? -Infinity, reported ?? -Infinity);
   }
 
   /** The link step: what provisioning made goes into the record, and each channel hears about the others. */

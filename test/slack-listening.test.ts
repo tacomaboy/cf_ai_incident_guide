@@ -1,5 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Severity } from "../src/shared/incident";
+import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import type { InboundEvent } from "../src/worker/channels/types";
 import { agent, feed, newId, record, request, settled } from "./app";
 import { fakeWorkersAI } from "./fake-ai";
@@ -7,7 +9,7 @@ import { TEST_CHANNEL_SECRETS } from "./secrets";
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup() {
+async function setup(severity: Severity | null = null) {
   const id = newId();
   const stub = await agent(id);
   await runInDurableObject(stub, (instance) => {
@@ -15,10 +17,18 @@ async function setup() {
       ...instance.state,
       workspace: TEST_CHANNEL_SECRETS.CHANNELS_WORKSPACE,
       startedAt: new Date(Date.now() - 60_000).toISOString(),
+      severity,
       links: { slackChannelId: "CINCIDENT" },
     });
   });
   return { id, stub };
+}
+
+async function finishSlackBatch(stub: DurableObjectStub<IncidentAgent>) {
+  await runInDurableObject(stub, async (instance) => {
+    instance.sql`UPDATE slack_inbox SET received_at = ${Date.now() - 15_001}`;
+    await instance.processSlackBatch();
+  });
 }
 
 function slack(index: number, text: string, mentioned = false): Extract<InboundEvent, { kind: "message" }> {
@@ -86,6 +96,54 @@ describe("Slack listening", () => {
     expect(ai.chats).toHaveLength(1);
     expect((await record(id)).status).toBe("monitoring");
     expect(await feed(id)).toContain("guide: Checkout is in monitoring.");
+  });
+
+  it("keeps newer Jira status and severity reports that matched the record over older Slack messages", async () => {
+    const ai = fakeWorkersAI([{ text: JSON.stringify({
+      changes: [
+        { message: 0, operation: { type: "status", status: "monitoring", at: null } },
+        { message: 0, operation: { type: "severity", severity: "SEV1" } },
+      ],
+      replies: [],
+    }) }]);
+    const { id, stub } = await setup("SEV2");
+    const now = Date.now();
+    const older = new Date(now - 30_000).toISOString();
+    const newer = new Date(now - 5_000).toISOString();
+    const jira = { kind: "field", channel: "jira", source: "jira", at: newer } as const;
+    await stub.receiveInbound([{ ...slack(1, "We're monitoring checkout. This is SEV1."), at: older }]);
+    expect(await stub.receiveInbound([
+      { ...jira, id: "newer:status", field: "status", value: "investigating" },
+      { ...jira, id: "newer:severity", field: "severity", value: "SEV2" },
+    ])).toEqual({ applied: 0 });
+
+    await finishSlackBatch(stub);
+    expect(ai.chats).toHaveLength(1);
+    expect(await record(id)).toMatchObject({ status: "investigating", severity: "SEV2", timeline: [] });
+  });
+
+  it("keeps newer Slack status and severity reports that matched the record over delayed Jira events", async () => {
+    const ai = fakeWorkersAI([{ text: JSON.stringify({
+      changes: [
+        { message: 0, operation: { type: "status", status: "investigating", at: null } },
+        { message: 0, operation: { type: "severity", severity: "SEV2" } },
+      ],
+      replies: [],
+    }) }]);
+    const { id, stub } = await setup("SEV2");
+    const now = Date.now();
+    const older = new Date(now - 30_000).toISOString();
+    const newer = new Date(now - 5_000).toISOString();
+    const jira = { kind: "field", channel: "jira", source: "jira", at: older } as const;
+    await stub.receiveInbound([{ ...slack(1, "We're back to investigating checkout. This is SEV2."), at: newer }]);
+    await finishSlackBatch(stub);
+    expect(ai.chats).toHaveLength(1);
+
+    expect(await stub.receiveInbound([
+      { ...jira, id: "older:status", field: "status", value: "monitoring" },
+      { ...jira, id: "older:severity", field: "severity", value: "SEV1" },
+    ])).toEqual({ applied: 0 });
+    expect(await record(id)).toMatchObject({ status: "investigating", severity: "SEV2", timeline: [] });
   });
 
   it("resolves a tagged command even when an unrecognized duplicate arrived first", async () => {
