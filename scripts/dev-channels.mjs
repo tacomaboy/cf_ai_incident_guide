@@ -11,6 +11,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { UUID_PATTERN, createPrompter, heading, out } from "./check-channels.mjs";
@@ -65,6 +66,19 @@ function findCloudflared() {
     }
   }
   return candidates.find((command) => spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0) ?? "";
+}
+
+// Whether something already answers on the dev server's port. `npm run dev` listens on localhost,
+// which can be IPv4 or IPv6, so both are tried.
+function portInUse(host) {
+  return new Promise((resolve) => {
+    const socket = connect({ port: PORT, host });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
 }
 
 // Asks until the value has the right shape, or Enter skips it.
@@ -128,6 +142,13 @@ async function main() {
   const devVarsFile = devVarsFiles.find((name) => existsSync(join(PROJECT_ROOT, name)));
   if (devVarsFile) {
     out("FIX", `The dev server reads only ${devVarsFile}, so the values typed here wouldn't reach it. Move the file aside while you use dev:channels, or put the dev values in it and run npm run dev.`);
+    process.exitCode = 1;
+    return;
+  }
+  // Checked before a tunnel is made: Cloudflare limits how often quick tunnels can be made.
+  if ((await portInUse("127.0.0.1")) || (await portInUse("::1"))) {
+    out("FIX", `Something is already running on port ${PORT}, such as npm run dev. Stop it first (Ctrl+C in its terminal): dev:channels starts its own.`);
+    hint("An open tab of the local app can still give you the workspace id from its console.");
     process.exitCode = 1;
     return;
   }
