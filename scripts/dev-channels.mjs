@@ -237,16 +237,33 @@ async function main() {
     hint("Jira > Settings > System > WebHooks: create the dev webhook, or edit it (Change secret for the secret):");
     hint("  Name:         Incident Guide (dev)");
     hint(`  URL:          ${tunnelUrl}/webhooks/jira`);
-    hint(
-      copied
-        ? "  Secret:       paste it into Jira's field from your clipboard, where a new one was just copied"
-        : `  Secret:       ${webhookSecret}  (it couldn't be copied to your clipboard, so it is shown once here)`,
-    );
     hint("  Issues (JQL): project = INC");
     hint("  Events:       Issue updated, and Comment created");
+    hint(
+      copied
+        ? "  Secret:       after filling in the fields above, press c in this terminal, then paste into Secret"
+        : `  Secret:       ${webhookSecret}  (it couldn't be copied to your clipboard, so it is shown once here)`,
+    );
+    hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event.");
+    hint("Press c to copy the Jira webhook secret again, Ctrl+C to stop.");
+  } else {
+    hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event. Ctrl+C stops it all.");
   }
-  hint("The dev server logs one line per webhook below, e.g. webhook jira: HTTP 200, 1 event. Ctrl+C stops it all.");
   console.log("");
+
+  // Single key presses, so pasted text is never echoed; Ctrl+C then arrives as input, not a signal.
+  if (webhookSecret && process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (key) => {
+      // Raw mode delivers Ctrl+C as input. Ignore chunks containing more than one character.
+      if (key === "\u0003") stopAll(130);
+      if (key !== "c" && key !== "C") return;
+      if (copyToClipboard(webhookSecret)) out("ok", "Copied the Jira webhook secret to your clipboard");
+      else out("FIX", "Couldn't copy the Jira webhook secret to your clipboard");
+    });
+  }
 }
 
 process.on("SIGINT", () => stopAll(130));
