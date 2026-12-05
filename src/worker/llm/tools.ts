@@ -26,6 +26,11 @@ export interface RecordAccess {
   read(): Incident;
   /** Applies the change and whatever it triggers (reminders, the postmortem). */
   write(next: Incident): Promise<void>;
+  /**
+   * Asks for a look at recent changes (#17). Never scans inside the turn: it answers from a scan
+   * of the same inputs made in the last two minutes, or books one and says so at once.
+   */
+  requestChangeScan(): ToolResult;
 }
 
 /**
@@ -44,7 +49,7 @@ export type ToolContext = {
   mayAssignRole: (role: Role, person: string) => boolean;
 };
 
-type ToolResult = { ok: true; message: string } | { ok: false; error: string };
+export type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
 const MAX_TEXT = 500;
 const MAX_NAME = 80;

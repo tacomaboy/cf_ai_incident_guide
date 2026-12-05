@@ -21,6 +21,7 @@ import {
   pendingSteps,
   type ActionItem,
   type ActivityItem,
+  type ChangeScan,
   type ChannelHealth,
   type ChatMessage,
   type Incident,
@@ -31,10 +32,25 @@ import {
   type SimilarIncident,
   type Source,
   type StepProgress,
+  type SuspectedChange,
   type TimelineEntry,
 } from "../../shared/incident";
 import { decideRole, displayName } from "../../shared/roles";
+import {
+  changeTiming,
+  decideSuspect,
+  escapeMarkdown,
+  mergeSuspects,
+  orderForDisplay,
+  STATUS_LABELS,
+  SUSPECT_DECISIONS,
+  type SuspectDecision,
+} from "../../shared/suspects";
 import { ActivityLog, type NewActivity } from "../activity";
+import { changePlan, scanInputs } from "../changes/config";
+import { findChanges, joinAnd, type ScanResult } from "../changes/scan";
+import { scanAnchor } from "../changes/score";
+import { GitHubError } from "../changes/types";
 import { channelSettings } from "../channels/config";
 import { eventsBetween } from "../channels/events";
 import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
@@ -46,7 +62,7 @@ import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
-import { parseTime, recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
+import { parseTime, recordTools, userAskedToResolve, type RecordAccess, type ToolResult } from "../llm/tools";
 import { acknowledgeResponder, addResponderMentions, requestedResponders } from "../responder-requests";
 
 /** One chat request: the new message and a few settings. */
@@ -79,6 +95,20 @@ const SLACK_ATTEMPTS = 3;
 const SLACK_TOOL_OPTIONS = { toolCallId: "slack-extraction", messages: [], context: {} };
 const DASHBOARD_REQUESTS_PENDING = "dashboard-requests-pending";
 
+/** Recent changes (#17): a change to the service or the start books a scan this many seconds later. */
+const CHANGE_SCAN_DELAY_S = 3;
+/** How long a booked scan waits for a chat turn or Slack batch to finish, so it sees their changes. */
+const CHANGE_SCAN_MAX_WAIT_MS = 60_000;
+/** How long the opening Workflow's `changes` step waits for the first turn (it may set the service). */
+const OPENING_SCAN_WAIT_MS = 30_000;
+const OPENING_SCAN_POLL_MS = 500;
+/** A scan this recent, of the same inputs, answers "what changed?" without looking again. */
+const CHANGE_SCAN_FRESH_MS = 2 * 60_000;
+/** What find_recent_changes reads back from such a scan. */
+const MAX_CHANGES_ANSWER = 400;
+/** A change's url in POST /suspects. */
+const MAX_SUSPECT_URL = 500;
+
 type SlackInboxRow = { seq: number; message: string; received_at: number; attempts: number; retry_at: number };
 
 /**
@@ -91,6 +121,7 @@ type SlackInboxRow = { seq: number; message: string; received_at: number; attemp
  * - POST /chat        a chat turn: the new message in, a UI message stream (SSE) out
  * - POST /postmortem  start the postmortem again after a failure
  * - POST /roles       the person a role names confirms or rejects it (#37)
+ * - POST /suspects    a person confirms a change worth a look as a cause, rules it out, or puts it back (#17)
  * - POST /channels    Retry on a channel that is out of sync (#14)
  * - POST /opening     start the opening Workflow again after a failure
  * - POST /join        add the requesting participant to connected incident channels
@@ -118,10 +149,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private readonly delivering = new Set<string>();
   /** The channel health the browsers were last sent. */
   private healthShown = "";
+  /** The look for recent changes that is running, if any: one at a time per incident (#17). */
+  private changeScanRun: Promise<ChangeScan> | null = null;
+  /** The service or the start changed while a scan ran, so it looks once more. */
+  private scanAgain = false;
 
   private readonly record: RecordAccess = {
     read: () => this.state,
     write: (next) => this.commit(next),
+    requestChangeScan: () => this.requestChangeScan(),
   };
 
   async onStart() {
@@ -136,6 +172,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
       attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS portal_memberships (delivery_key TEXT PRIMARY KEY, status TEXT NOT NULL)`;
+    // A look for recent changes that a restart cut off: say so, and look again.
+    const scan = this.state.changeScan;
+    if (scan?.status === "running" && !this.changeScanRun) {
+      const at = new Date().toISOString();
+      super.setState({ ...this.state, changeScan: { ...scan, status: "failed", at, detail: "The check was interrupted by a restart" } });
+      if (this.state.status !== "resolved") {
+        await this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
+      }
+    }
     await this.scheduleSlackBatch();
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
@@ -158,6 +203,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * written to the outbox in the same transaction as the record, so a change and its deliveries
    * are saved together or not at all (#14). `origin` is the channel a change came from: it isn't
    * told about its own change again.
+   *
+   * A new service or start time books a look for recent changes (#17). It is checked here rather
+   * than in commit() because Workflow callbacks write the record directly.
    */
   override setState(next: Incident, origin?: string): void {
     const previous = this.state;
@@ -175,16 +223,21 @@ export class IncidentAgent extends Agent<Env, Incident> {
             );
     if (deliveries.length === 0 && !dashboardChanged) {
       super.setState(next);
-      return;
+    } else {
+      this.ctx.storage.transactionSync(() => {
+        super.setState(next);
+        const now = Date.now();
+        for (const { channel, event } of deliveries) this.outbox.add(channel, event, now);
+        if (dashboardChanged) this.ctx.storage.kv.put(DASHBOARD_REQUESTS_PENDING, pending);
+      });
+      if (deliveries.length > 0) void this.keepAliveWhile(() => this.deliverOutbox());
+      if (dashboardChanged) this.startDashboardSync();
     }
-    this.ctx.storage.transactionSync(() => {
-      super.setState(next);
-      const now = Date.now();
-      for (const { channel, event } of deliveries) this.outbox.add(channel, event, now);
-      if (dashboardChanged) this.ctx.storage.kv.put(DASHBOARD_REQUESTS_PENDING, pending);
-    });
-    if (deliveries.length > 0) void this.keepAliveWhile(() => this.deliverOutbox());
-    if (dashboardChanged) this.startDashboardSync();
+    // A scan's own writes never change the service or the start, so this can't loop.
+    const changeInputsMoved = previous.service !== next.service || previous.startedAt !== next.startedAt;
+    if (previous.id && changeInputsMoved && next.opening.status !== "none" && next.status !== "resolved") {
+      void this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
+    }
   }
 
   async onRequest(request: Request): Promise<Response> {
@@ -212,6 +265,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "roles") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.settleRole(request);
+    }
+    if (path === "suspects") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.settleSuspect(request);
     }
     if (path === "channels") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -403,6 +460,201 @@ export class IncidentAgent extends Agent<Env, Incident> {
     await this.commit(change.incident);
     this.notice(change.message);
     return Response.json(this.snapshot(this.state));
+  }
+
+  // ---- Recent changes (#17) ----
+
+  /**
+   * Confirm, Rule out or Undo on a change worth a look. Anyone may decide: the design asks only
+   * that a person does, not a particular one. `author` is the page's "Posting as" name.
+   */
+  private async settleSuspect(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { url, decision, author } = (body.value ?? {}) as { url?: unknown; decision?: unknown; author?: unknown };
+    if (
+      typeof url !== "string" ||
+      url.length === 0 ||
+      url.length > MAX_SUSPECT_URL ||
+      !SUSPECT_DECISIONS.includes(decision as SuspectDecision)
+    ) {
+      return plainText("Send a change's url and a decision (confirm, rule_out or reopen).", 400);
+    }
+    const result = decideSuspect(this.state, url, decision as SuspectDecision, displayName(author), new Date().toISOString());
+    if (!result.ok) return plainText(result.error, result.status);
+    if (result.changed) {
+      // No origin: every channel hears about it, through the outbox.
+      await this.commit(result.incident);
+      this.notice(result.message);
+    }
+    return Response.json(this.snapshot(this.state));
+  }
+
+  /**
+   * Books a look for recent changes a few seconds from now, so the several writes of one chat turn
+   * make one scan, unless one is already booked. Not `idempotent: true`: that would match the
+   * booking that is running now, and a change it can no longer see would be missed. A forced scan
+   * (asked for in chat) is due at once and isn't covered by an unforced booking.
+   */
+  private async wantChangeScan(force = false): Promise<void> {
+    await this.bookChangeScan(force ? 0 : CHANGE_SCAN_DELAY_S, { force, since: Date.now() });
+  }
+
+  private async bookChangeScan(delay: number, payload: ChangeScanPayload): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    const booked = this.getSchedules<ChangeScanPayload>().some(
+      ({ callback, time, payload: other }) => callback === "changeScanDue" && time > now && (!payload.force || other?.force === true),
+    );
+    // Deduplicated above; saying so also keeps the SDK from warning when onStart() books one.
+    if (!booked) await this.schedule(delay, "changeScanDue", payload, { idempotent: false });
+  }
+
+  /**
+   * A booked look for recent changes. It waits, up to a minute, while a chat turn or Slack batch
+   * is running, so one scan sees both the service and a corrected start. The scan itself runs
+   * detached: a scheduled callback holds up this agent's other jobs (outbox retries, Slack batches)
+   * until it returns, and a scan can take most of a minute.
+   */
+  async changeScanDue(payload: Partial<ChangeScanPayload> = {}): Promise<void> {
+    if (this.state.status === "resolved") return;
+    const force = payload.force === true;
+    const since = typeof payload.since === "number" ? payload.since : Date.now();
+    if ((this.replying || this.processingSlack) && Date.now() - since < CHANGE_SCAN_MAX_WAIT_MS) {
+      await this.bookChangeScan(CHANGE_SCAN_DELAY_S, { force, since });
+      return;
+    }
+    void this.keepAliveWhile(() => this.runChangeScan(force)).catch((error) => console.warn("checking recent changes failed", error));
+  }
+
+  /**
+   * Looks for recent changes worth a look and merges them into the record. Every trigger comes
+   * here: the opening Workflow, a new service or start, and a request in chat. One scan runs at a
+   * time; a call while one runs gets that run, and it looks once more if the service or the start
+   * changed meanwhile. A scan of the same inputs as the last finished one returns that one, unless
+   * forced (then only within two minutes of it). Never throws: GitHub trouble becomes the scan's
+   * detail, and the opening never fails over it.
+   */
+  private async runChangeScan(force = false): Promise<ChangeScan> {
+    if (this.changeScanRun) {
+      this.scanAgain = true;
+      return this.changeScanRun;
+    }
+    const run = (async () => {
+      let scan = await this.changeScanOnce(force);
+      if (this.scanAgain) {
+        this.scanAgain = false;
+        scan = await this.changeScanOnce(false);
+      }
+      return scan;
+    })();
+    this.changeScanRun = run;
+    try {
+      return await run;
+    } finally {
+      this.changeScanRun = null;
+      // Still changing: leave it to a booked scan rather than looking again and again.
+      if (this.scanAgain) {
+        this.scanAgain = false;
+        if (this.state.status !== "resolved") void this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
+      }
+    }
+  }
+
+  private async changeScanOnce(force: boolean): Promise<ChangeScan> {
+    const current = this.state;
+    if (current.status === "resolved") {
+      return current.changeScan ?? { status: "skipped", at: new Date().toISOString(), detail: "The incident is resolved" };
+    }
+    const plan = changePlan(this.env, current);
+    if ("skip" in plan) return this.noteChangeScan({ status: "skipped", detail: plan.skip });
+    const inputs = scanInputs(plan, current);
+    const last = current.changeScan;
+    if (last?.status === "done" && last.inputs === inputs && (!force || Date.now() - Date.parse(last.at) < CHANGE_SCAN_FRESH_MS)) {
+      return last;
+    }
+
+    const repositories = plan.scopes.map((scope) => scope.repo);
+    const about = { inputs, repositories, ...(plan.simulated ? { simulated: true as const } : {}) };
+    const checking = `Checking ${joinAnd(repositories)}${plan.simulated ? " (simulated)" : ""}`;
+    this.setState({ ...current, changeScan: { status: "running", at: new Date().toISOString(), detail: checking, ...about } });
+    let result: ScanResult | null = null;
+    let failure = "";
+    try {
+      result = await findChanges(this.env, this.state, plan, { known: new Set(this.state.suspectedChanges.map((change) => change.url)) });
+    } catch (error) {
+      failure = describeScanError(error);
+      console.warn("checking recent changes failed", failure, error instanceof GitHubError ? error.kind : errorText(error));
+    }
+
+    // From here to the write there is no await, so nothing changes the record in between.
+    const latest = this.state;
+    if (latest.status === "resolved") {
+      return this.noteChangeScan({ status: "skipped", detail: "The incident was resolved before the check finished", ...about });
+    }
+    const planNow = changePlan(this.env, latest);
+    if ("skip" in planNow || scanInputs(planNow, latest) !== inputs) {
+      // What it found was for an earlier service or start: look again with the new ones.
+      this.scanAgain = true;
+      return latest.changeScan ?? { status: "running", at: new Date().toISOString(), detail: checking, ...about };
+    }
+    if (!result) return this.noteChangeScan({ status: "failed", detail: failure, ...about });
+
+    const { list, added } = mergeSuspects(latest.suspectedChanges, result.found, { complete: result.complete });
+    const changeScan: ChangeScan = { status: "done", at: new Date().toISOString(), detail: result.detail, ...about };
+    // No origin: suspect_found goes to every channel through the outbox.
+    this.setState({ ...latest, suspectedChanges: list, changeScan });
+    if (added.length > 0) this.notice(changesNotice(added, latest.startedAt, plan.simulated));
+    this.settleOpeningChanges(result.detail);
+    return changeScan;
+  }
+
+  /** Records a scan that didn't run or didn't finish; unchanged, it isn't written again. */
+  private noteChangeScan(scan: Omit<ChangeScan, "at">): ChangeScan {
+    const last = this.state.changeScan;
+    if (last && last.status === scan.status && last.detail === scan.detail && last.inputs === scan.inputs) return last;
+    const next: ChangeScan = { ...scan, at: new Date().toISOString() };
+    this.setState({ ...this.state, changeScan: next });
+    return next;
+  }
+
+  /**
+   * The opening's `changes` step was skipped (no service yet, say) and a later scan has now
+   * looked: the step shows that it did.
+   */
+  private settleOpeningChanges(detail: string): void {
+    const { opening } = this.state;
+    if (!opening.steps.some((step) => step.name === "changes" && step.status === "skipped")) return;
+    this.setJob("opening", {
+      ...opening,
+      steps: opening.steps.map((step) =>
+        step.name === "changes" && step.status === "skipped" ? { name: step.name, label: step.label, status: "done", detail } : step,
+      ),
+    });
+  }
+
+  /** find_recent_changes, through RecordAccess: answers at once, and never scans inside the turn. */
+  private requestChangeScan(): ToolResult {
+    const current = this.state;
+    if (current.status === "resolved") {
+      return { ok: false, error: "The incident is resolved, so recent changes aren't checked any more." };
+    }
+    if (!current.service) {
+      return {
+        ok: false,
+        error: "No service is recorded yet. Ask which service is affected and record it with set_service; its recent changes are checked then.",
+      };
+    }
+    const plan = changePlan(this.env, current);
+    if ("skip" in plan) return { ok: false, error: `Recent changes can't be checked: ${plan.skip}.` };
+    const last = current.changeScan;
+    if (last?.status === "done" && last.inputs === scanInputs(plan, current) && Date.now() - Date.parse(last.at) < CHANGE_SCAN_FRESH_MS) {
+      return { ok: true, message: changesAnswer(current.suspectedChanges, last.detail) };
+    }
+    void this.wantChangeScan(true).catch((error) => console.warn("booking a change scan failed", error));
+    const since = scanAnchor(current) - plan.windowHours * 3_600_000;
+    const from = Number.isFinite(since) ? new Date(since).toISOString() : "the window's start";
+    const where = `${joinAnd(plan.scopes.map((scope) => scope.repo))}${plan.simulated ? " (simulated GitHub history)" : ""}`;
+    return { ok: true, message: `Checking ${where} for changes since ${from}; they will show under Changes worth a look.` };
   }
 
   // ---- Dashboard join requests ----
@@ -1039,6 +1291,23 @@ export class IncidentAgent extends Agent<Env, Incident> {
     this.notice(`This looks like incidents the team has had before:\n${lines.join("\n")}`);
   }
 
+  /**
+   * The opening's `changes` step (#17). The Workflow starts before the first chat turn has
+   * recorded the service or a corrected start, so this waits for that turn (and any Slack batch),
+   * up to 30 seconds, then looks once. The scan runs here, not in the Workflow: a Workflow step on
+   * Workers Free gets 10 ms of CPU, and the agent's single-flight scan keeps this from racing the
+   * scan the service change books.
+   */
+  async changesForOpening(): Promise<{ found: number; detail: string; skipped: boolean }> {
+    const until = Date.now() + OPENING_SCAN_WAIT_MS;
+    while ((this.replying || this.processingSlack) && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, OPENING_SCAN_POLL_MS));
+    }
+    const scan = await this.runChangeScan();
+    if (scan.status !== "done") return { found: 0, detail: scan.detail, skipped: true };
+    return { found: this.state.suspectedChanges.filter((change) => !change.outdated).length, detail: scan.detail, skipped: false };
+  }
+
   postmortemReady(input: { markdown: string; actionItems: ActionItem[] }): void {
     // Keep action items and their Jira keys recorded while the Workflow drafted from its snapshot.
     const actionItems = new Map([...input.actionItems, ...this.state.actionItems].map((item) => [item.id, item]));
@@ -1153,9 +1422,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     return new Date(Date.now() + seconds * 1000).toISOString();
   }
 
+  /** Cancels the reminders and any booked look for recent changes: on resolve, and before deletion. */
   private async cancelReminders(): Promise<void> {
     for (const schedule of this.getSchedules()) {
-      if (schedule.callback === "statusUpdateDue" || schedule.callback === "commanderCheck") {
+      if (schedule.callback === "statusUpdateDue" || schedule.callback === "commanderCheck" || schedule.callback === "changeScanDue") {
         await this.cancelSchedule(schedule.id);
       }
     }
@@ -1199,6 +1469,72 @@ function describeWorkflowError(error: string): string {
   }
   if (/Failed after \d+ attempts/i.test(error)) return "Workers AI kept failing, even after retries.";
   return error.length > 200 ? `${error.slice(0, 199)}…` : error;
+}
+
+/** A booked look for recent changes: whether it was asked for, and since when it has waited (ms). */
+type ChangeScanPayload = { force: boolean; since: number };
+
+/** A failed look for recent changes, for the record. GitHubError messages never hold the token. */
+function describeScanError(error: unknown): string {
+  if (error instanceof GitHubError) return error.message.replace(/\.$/, "");
+  return "The check for recent changes failed; ask the Guide to check again";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const CHANGE_KIND_WORDS: Record<SuspectedChange["kind"], string> = {
+  deploy: "deploy",
+  pr: "pull request",
+  commit: "commit",
+  release: "release",
+  config: "config change",
+};
+
+/** A link target that can't break out of a Markdown link. */
+const SAFE_LINK = /^https:\/\/[^\s()<>\\]+$/;
+
+/**
+ * The feed notice for changes a scan added: leads, never causes. Titles and reasons come from
+ * GitHub and the model, so they are escaped; the timing is computed here, from the start.
+ */
+function changesNotice(added: readonly SuspectedChange[], startedAt: string, simulated: boolean): string {
+  const lines = added.map((change) => {
+    const title = escapeMarkdown(change.title);
+    const link = SAFE_LINK.test(change.url) ? `[${title}](${change.url})` : title;
+    const timing = changeTiming(change.at, startedAt);
+    const reason = change.reason ? `\n  ${escapeMarkdown(change.reason)}` : "";
+    return `- **${escapeMarkdown(change.ref)}** ${link} · ${CHANGE_KIND_WORDS[change.kind]} in ${escapeMarkdown(change.where)}${timing ? `, ${timing}` : ""}${reason}`;
+  });
+  return [
+    `Changes worth a look (leads to check, not confirmed causes)${simulated ? " from simulated GitHub history" : ""}:`,
+    ...lines,
+    "Confirm or rule them out under Changes worth a look.",
+  ].join("\n");
+}
+
+/** find_recent_changes' answer from a recent scan: the listed changes by ref, within MAX_CHANGES_ANSWER. */
+function changesAnswer(list: readonly SuspectedChange[], detail: string): string {
+  const shown = orderForDisplay(list).filter((change) => !change.outdated);
+  if (shown.length === 0) return `Checked in the last 2 minutes: ${detail}.`.slice(0, MAX_CHANGES_ANSWER);
+  const head = "Checked in the last 2 minutes. Changes worth a look (leads to check, not causes): ";
+  const tail = ". They're listed under Changes worth a look.";
+  const items = shown.map((change) => {
+    const title = change.title.length > 80 ? `${change.title.slice(0, 79)}…` : change.title;
+    return `${change.ref} "${title}" (${STATUS_LABELS[change.status].toLowerCase()})`;
+  });
+  let body = "";
+  let count = 0;
+  for (const item of items) {
+    const next = body ? `${body}; ${item}` : item;
+    // Room for "; and 10 more".
+    if (head.length + next.length + tail.length + 14 > MAX_CHANGES_ANSWER) break;
+    body = next;
+    count += 1;
+  }
+  const more = items.length - count;
+  return `${head}${body || "see the record"}${more > 0 ? `; and ${more} more` : ""}${tail}`.slice(0, MAX_CHANGES_ANSWER);
 }
 
 /** A channel's feed badge: its own name when the feed knows it. */
