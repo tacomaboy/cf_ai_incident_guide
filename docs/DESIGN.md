@@ -287,6 +287,19 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
   - #19 moves `startedAt` to the metric onset, and the `setState` hook rescans whichever path writes it. Its Cloudflare deployments and configuration changes go through the same `rankChanges`, adding the Worker-version factor, and `scanAnchor()` is where the anchor switches to the onset.
   - #20 re-records `fixture.ts` from the real demo repository. It either deploys the demo repository through GitHub Actions with `environment: production`, so GitHub records deployments, or relies on #19's Cloudflare deployments. Without either, the bad change shows as a PR at its merge time.
 
+**What testing showed (2026-12-05).** These checks ran on `npm run dev`, with Llama 3.3 on Workers AI and the simulated history:
+- **Ranking.** Five checkout incidents, each opened from a differently worded report, all ranked PR #48 first at 0.98 and commit 3f9a2c1 second at 0.48, and kept nothing else.
+- **Reasons.** Every reason for PR #48 named the timeout and hedged, for example "Lowered timeout may contribute to 5xx errors." None claimed a cause or gave a time. For the health-endpoint commit, Llama wrote "Nothing links it beyond timing."
+- **Web decisions.** Confirm and Rule out in the web app reached the feed, the simulated Slack and the simulated Jira. Each post named the ref and who decided.
+- **Chat.** "Did anything change recently in checkout?" called `find_recent_changes`, and the feed then said "Checked recent changes: nothing new". The model also called `mark_suspect` on a turn that only said PR #48 "lines up with when it started", and the gate refused it. PR #48 was confirmed only when Sam wrote "Confirm PR #48 as the cause".
+- **Real GitHub.** The client ran against public repositories' live API, without a token:
+  - It read and grouped 40 changes from `cloudflare/workers-sdk` over 72 hours.
+  - It marked that scan partial, because the PR page was full.
+  - It read a PR's files.
+  - It made 5 GET requests per repository.
+- **Not checked yet:** the gate's real-GitHub branch and `npm run check:github`, which need a fine-grained token, and posts to the real Slack and Jira.
+- **A problem outside #17.** The model moved the status to identified on "lines up". On the confirm turn, it moved the status to monitoring, which records a mitigation time nobody gave, and it added a "Roll back PR #48" action item nobody asked for. `set_status` and `add_action_item` have no stated-decision gate yet, in chat or in Slack.
+
 ## Data model (incident record)
 
 ```ts
