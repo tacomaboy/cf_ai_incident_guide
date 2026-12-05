@@ -1,10 +1,10 @@
-# Demo environment: Slack and Jira (#18)
+# Demo environment: Slack, Jira and GitHub (#18, #17)
 
-How to set up the Slack workspace and Jira site the demo runs against, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
+How to set up the Slack workspace and Jira site the demo runs against, and the read-only GitHub token it looks for recent changes with, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
 
-**What works once this is done.** Opening a new incident creates a Jira issue and a Slack channel in the connected workspace, with links between the web view, Jira and Slack. The Guide pins the Slack kickoff, mirrors Slack messages and Jira comments to the web feed, and posts important updates. The Jira issue tracks status and priority. When the incident resolves, Jira receives the markdown postmortem and linked follow-up tasks.
+**What works once this is done.** Opening a new incident creates a Jira issue and a Slack channel in the connected workspace, with links between the web view, Jira and Slack. The Guide pins the Slack kickoff, mirrors Slack messages and Jira comments to the web feed, and posts important updates. The Jira issue tracks status and priority. With GitHub connected, the Guide lists the affected service's recent changes worth a look, read from its repositories. When the incident resolves, Jira receives the markdown postmortem and linked follow-up tasks.
 
-**Only one workspace is connected.** The real adapters serve the workspace named by `CHANNELS_WORKSPACE`. Visitors to other workspaces see simulated posts in the web feed (decided in #14).
+**Only one workspace is connected.** The real adapters serve the workspace named by `CHANNELS_WORKSPACE`, and only its incidents read GitHub. Visitors to other workspaces see simulated posts in the web feed and a simulated change history (decided in #14).
 
 ## 1. Your workspace id
 
@@ -103,7 +103,7 @@ The dev server's output shows one line per webhook. If Slack says the Request UR
 npm run setup:channels -- --url https://cf-ai-incident-guide.jmdiaz.workers.dev
 ```
 
-It asks for each value in turn, says where to find it, and checks it straight away: the workspace id's shape, the signing secret's shape, the bot token and its scopes with Slack, and the Jira values by signing in and reading the project. A wrong value is asked for again. Secrets don't show as you paste them, only their length afterwards. Enter alone skips a value and leaves the deployed one as it is, so you can run it once for Slack and again for Jira.
+It asks for each value in turn, says where to find it, and checks it straight away: the workspace id's shape, the signing secret's shape, the bot token and its scopes with Slack, the Jira values by signing in and reading the project, and the GitHub token and repositories by reading them (section 8). A wrong value is asked for again. Secrets don't show as you paste them, only their length afterwards. Enter alone skips a value and leaves the deployed one as it is, so you can run it once for Slack and again for Jira.
 
 At the end it lists the settings it has and asks before uploading them, in one go with `wrangler secret bulk`. The values are piped to Wrangler and never written to disk: don't keep the deployed values in a file either. Then it checks that the webhook routes are live. Wrangler can't show a secret once it is put, so to change one, run the setup again (or `npx wrangler secret put NAME`).
 
@@ -120,6 +120,8 @@ The script signs in to Slack and Jira with the settings it is given, and prints 
 
 **Checking local development's values.** Without `--ask`, the script reads `.dev.vars` (or `--vars <file>`), and its first line names the file and the settings it found (names only, never values).
 
+`npm run check:github` checks the GitHub token and repositories the same way (section 8).
+
 Watch the dev server's output or run `npx wrangler tail` against the deployment to see one line per webhook. Slack events reach the incident once the opening Workflow saves its channel route. An event from an unrelated channel shows `0 routed to an incident` in the log.
 
 To try the Slack integration after setting up the Request URL, open a new incident from the connected web workspace. Follow the channel link and check the pinned kickoff and the configured responders' membership. Send a message with a record update, such as "The rollback finished and we're monitoring now." The message should appear in the web feed immediately. After 15 seconds of quiet or 10 messages, the Guide processes the batch. Change the incident status from the web app and check for the Slack update. To finish, mention the Guide with `@Incident Guide resolve` and watch the postmortem progress on the web.
@@ -134,3 +136,30 @@ Set the work email used by your existing Slack and Jira accounts on the main pag
 - **Jira.** Use an active Jira account with access to the issue. Enable **Allow users to watch issues** and give the integration account **Browse users and groups**, **Browse Projects**, and **Manage watcher list**. If the project uses issue-level security, the integration account also needs permission to view the issue. Jira may hide email addresses in search results. The Guide can use a single active match with a hidden address, and reports when the search can't identify an account. [Jira user search](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-user-search/) · [Jira watchers](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-watchers/)
 
 To try portal membership, save a work email on the main page in a different browser profile, then open the same incident link there. Check the portal's result and confirm that the account is in the Slack channel and on the Jira watch list. Open another incident from the connected workspace in that profile to check that it joins with the saved email.
+
+## 8. GitHub (#17)
+
+The Guide looks for recent changes to the affected service: pull requests merged into the default branch, commits, releases and production deployments in the 24 hours before the incident started. It only reads. Its GitHub client sends GET requests and nothing else, and it takes only a fine-grained token, which can be limited to reading a few repositories.
+
+Until this is set up, and always for workspaces other than `CHANNELS_WORKSPACE`, the Guide uses a recorded change history for the `checkout` service, labelled simulated wherever it shows. #20 replaces it with one recorded from the demo repository.
+
+1. **Token.** In GitHub, choose your profile picture > **Settings** > **Developer settings** > **Personal access tokens** > **Fine-grained tokens** > **Generate new token**, and set:
+   - **Expiration:** a date, such as 90 days ahead. Make a new token before it expires.
+   - **Resource owner:** the account or organization that owns the services' repositories.
+   - **Repository access:** **Only select repositories**, and pick the services' repositories.
+   - **Repository permissions:** **Metadata**, **Contents**, **Pull requests** and **Deployments**, each **Read-only**. Nothing else, and no account permissions.
+
+   GitHub shows the token (`github_pat_…`) once: that is `GITHUB_TOKEN`. A classic token (`ghp_…`) is refused, because it can't be limited this way.
+2. **Check the permissions in GitHub.** Open the token from **Fine-grained tokens** and check that it lists those four permissions as Read-only and nothing else. GitHub has no API that lists a token's permissions, so this page is the only place to see them.
+3. **Map the services.** `GITHUB_REPOSITORIES` says which repositories each service lives in, for example `checkout=acme/checkout; payments=acme/payments,acme/platform:services/payments`. Service names are the record's, so `Checkout API` is `checkout-api`. A service has at most two repositories, and `:path` limits a shared repository to the service's folder. `CHANGE_WINDOW_HOURS` (1 to 168, default 24) sets how far back from the start the Guide looks.
+4. **Set them.** For the deployed app, `npm run setup:channels` (section 5) asks for `GITHUB_TOKEN` and `GITHUB_REPOSITORIES` after Jira, in hidden prompts. It refuses a classic token and reads every repository with the token before anything is uploaded. You can also set each with `npx wrangler secret put NAME`. For local development, put them in `.dev.vars`, or set them in the terminal's environment before `npm run dev:channels`, which passes them to the dev server.
+5. **Check them.**
+
+   ```sh
+   npm run check:github
+   npm run check:github -- --ask
+   ```
+
+   For each mapped repository, the script reads every endpoint the Guide uses: the repository, one page each of commits, closed pull requests, releases and deployments, then a commit's files, a pull request's files and a deployment's statuses. It prints `ok` or `FIX` for each, with the permission GitHub says that endpoint needs (its `X-Accepted-GitHub-Permissions` header): Metadata, Contents, Pull requests or Deployments, each Read-only. It only sends GET requests, never a write, not even one meant to fail, and it never prints the token. Like `check:channels`, it reads `.dev.vars` (or `--vars <file>`), and with `--ask` it asks for the values instead.
+
+**Deployments.** A change that reached production is timed by its GitHub deployment. If the repository deploys without recording GitHub deployments, its changes are timed by when they merged. #20 deploys the demo repository from GitHub Actions with `environment: production`, so that GitHub records them.

@@ -48,7 +48,7 @@ flowchart LR
 | Worker | Workers + static assets | Serves the web app and routes its HTTP and SSE requests to agents. Verifies inbound webhooks (Slack signing secret, Jira webhook secret), acknowledges them at once, and routes each to its incident's agent. |
 | `IncidentAgent` | Agents SDK (Durable Object) | One per incident, and the single source of truth for it. Owns the record, the activity feed (web chat, Slack and Jira in one stream), reminders and the outbox that keeps every channel in step. Streams changes to every open browser over SSE. |
 | `TeamAgent` | Agents SDK (Durable Object) | One per workspace. Routing table (Slack channel id or Jira key to incident), index of past incidents and their learnings, and the workspace's channel configuration. |
-| `IncidentOpenWorkflow` | Workflows | Provisions a new incident across systems: Jira ticket, Slack channel, kickoff message, cross-links, first GitHub scan. |
+| `IncidentOpenWorkflow` | Workflows | Provisions a new incident across systems: Jira ticket, Slack channel, kickoff message, cross-links, and asks the agent for a first look at recent changes. |
 | `PostmortemWorkflow` | Workflows | Turns a resolved incident into a postmortem and publishes it to every channel. |
 | LLM | Workers AI, `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Chat replies, turning conversation into record updates, explaining suspected changes, writing the postmortem. |
 
@@ -65,7 +65,7 @@ A **channel** is any system people use during an incident: where they talk (web 
 | Web app | Incident page with a shareable link | Chat messages, buttons (resolve, confirm a suspect) | Live record and activity feed, streamed over SSE |
 | Slack | Creates `#inc-<n>-<slug>`, invites configured responders, and posts and pins a kickoff with the web link and the Jira link when available | Channel messages arrive through the Events API. `@Incident Guide` mentions get a reply. | Status and severity changes, suspected changes, reminders, the postmortem summary |
 | Jira | Creates a ticket in the INC project with summary, severity as priority, and the Slack and web links | Status, assignee and priority changes and comments (webhooks) | Status transitions, milestone comments, suspected changes, the postmortem, action items as linked issues |
-| GitHub | First scan of the affected service's repositories | Reads recent merged PRs, commits, releases and deployments | Nothing by default. Optional: a comment on a confirmed-cause PR linking the incident |
+| GitHub | First look at the affected service's repositories, once the service is known | Reads recent merged PRs, commits, releases and deployments | Nothing: read-only. Its changes worth a look are posted to the other channels. (A comment on a confirmed-cause PR is out of scope: it needs write access, see "Read-only by design") |
 | Cloudflare | First look at the service's metrics and the account's recent changes | Reads analytics (requests, errors and latency by status, path, location and Worker version), Workers logs, deployments and the audit log | Nothing: read-only. Its findings, with deep links to the matching dashboard views, are posted to the other channels |
 | Email (later) | Notifies a stakeholder list | Replies to incident updates | Periodic stakeholder summaries |
 
@@ -159,7 +159,7 @@ On connect the agent sends the record, then the activity the browser hasn't seen
 
 - **Start sample incident** needs simulated Slack and Jira events to inject (#14).
 - **Channel health** ("Jira out of sync") needs the outbox (#14).
-- **Confirm or rule out** buttons on suspected changes need the change checks (#17).
+- ~~**Confirm or rule out** buttons on suspected changes need the change checks (#17).~~ Built in #17: each change under **Changes worth a look** has **Confirm as a cause**, **Rule out** and **Undo** for anyone on the incident (`POST /agents/incident-agent/:id/suspects`), and a line above the list says which repositories were last checked and when, or why they couldn't be.
 
 **Browser profile.** The main page asks for a display name and optional work email before showing the workspace. A new visitor following an incident link sets their profile there and returns to the same incident. **Edit profile** updates both fields in the browser. The display name appears as "Posting as" in each incident. Every open incident page gets the same stream. The model sees each message prefixed with the name in brackets, so "I'm IC" proposes the role for whoever wrote it, and only that person can confirm it (see "Roles are confirmed by the person named" under "How the LLM updates the record"). Incident ids are random UUIDs, so links can't be guessed. Names are taken as given everywhere: whoever posts as "Sam" is Sam, and matching names across spellings is best effort (decided 2026-12-03, #37). A production system would tie names to signed-in user ids. The review rules in CLAUDE.md and AGENTS.md tell Claude's and Codex's reviews not to flag name spoofing or name variants.
 
@@ -193,7 +193,7 @@ Each step is idempotent and retried on its own. If a step runs out of attempts, 
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 
-**Built so far (#4, #14, #15, #16).** The `record` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so the Slack kickoff and topic can use the new Jira URL. Real adapters register webhook routes during provisioning, and their links appear in the record as soon as each step finishes. The `link` step records the complete set, and the outbox adds the Slack link to the Jira ticket. Simulated channels show why provisioning was skipped. `signals` shows its pending issue (#19). `changes` (#17) asks the `IncidentAgent` to look for recent changes: it waits up to 30 seconds for the first chat turn, which usually records the service, then scans or shows why it couldn't ("Waiting for the affected service"). It never fails the opening, so `similar` always runs, and a later scan turns a skipped `changes` step to done.
+**Built so far (#4, #14, #15, #16, #17).** The `record`, `changes` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so the Slack kickoff and topic can use the new Jira URL. Real adapters register webhook routes during provisioning, and their links appear in the record as soon as each step finishes. The `link` step records the complete set, and the outbox adds the Slack link to the Jira ticket. Simulated channels show why provisioning was skipped. `signals` shows its pending issue (#19). `changes` (#17) asks the `IncidentAgent` to look for recent changes: it waits up to 30 seconds for the first chat turn, which usually records the service, then scans or shows why it couldn't ("Waiting for the affected service"). It never fails the opening, so `similar` always runs, and a later scan turns a skipped `changes` step to done.
 
 Slack provisioning tags the channel with the incident id so a workflow retry can recover the same channel. If the requested name is already in use by a different incident, the adapter adds an incident-specific suffix.
 
@@ -242,6 +242,49 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 - **Output:** suspected changes on the record, each with a score, a reason, a link and a status (`suspected`, `confirmed`, `ruled_out`). They are posted to Slack and Jira as "changes worth a look," never as "the cause." A human confirms or rules each one out, from the web app or by saying so in Slack, and confirmed causes feed the postmortem.
 
 **Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. Its GitHub client has one request function, a GET with no method parameter, that never follows a redirect. It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
+
+**As built (#17): GitHub.** The code is in `src/worker/changes`. GitHub is a change source behind a `ChangeSource` interface, not a channel: it provisions and delivers nothing, so it has no place in the registry or the outbox.
+
+- **Source and gate** (`changePlan` in `config.ts`). Real GitHub (`github.ts`) needs `GITHUB_TOKEN` to be a fine-grained token (`github_pat_…`), the incident to be in `CHANNELS_WORKSPACE`, and its service to be mapped in `GITHUB_REPOSITORIES`, such as `checkout=acme/checkout; payments=acme/payments,acme/platform:services/payments`. Service names are normalized the way `set_service` stores them. A service maps to at most two repositories, and `:path` limits a shared repository to the service's folder. Otherwise, when `SIMULATED_CHANNELS` lists `github`, the Guide uses a recorded history for `checkout` (`fixture.ts`, shown as `acme/checkout`). Its entries are offsets from the start: PR #48 lowers the payment provider's timeout to 2 s and is merged 6 minutes and deployed 2 minutes before the start. The decoys are a README-only PR, commit 3f9a2c1 to the health endpoint, a release, an older refactor and a commit made after the start. Its links point at each entry in that file, and every channel labels it simulated. It stands in until #20. Otherwise the scan is skipped with "GitHub isn't connected". A skipped scan says why on the record: "Waiting for the affected service", "No repository is mapped to payments", or a classic token refused. The settings are Wrangler secrets, or `.dev.vars` locally. There is no settings UI (see "Scope").
+- **Window.** From `CHANGE_WINDOW_HOURS` (1 to 168, default 24) before the start up to now. The start comes from `scanAnchor()`, which is `startedAt` until #19.
+- **What a change is.** Grouping (`groupCandidates` in `score.ts`) folds a PR's merge or squash commit into the PR. A production deployment of a PR's or commit's SHA makes it a `deploy`, timed by its first successful deploy, keeping its link and ref. Any other deployment is a change of its own (`deploy 3f9a2c1`). Every change has a stored `ref` ("PR #48", "commit 3f9a2c1", "v1.8.0"), which people and the model use to name it. Its url is its key.
+- **Score** (`score.ts`), from 0 to 1, is proximity × kind × scope × content:
+  - Proximity: 0.5^(m/90) for a change that landed m minutes before the start, 0.4 for up to 15 minutes after it (reported starts are approximate), and 0 after that.
+  - Kind: deploy 1, release 0.9, PR 0.8, commit 0.7.
+  - Scope: 1 for a repository mapped whole. A `:path` scope gives 1 when the files are under the path, 0.25 when they aren't, and 0.6 when they're unknown; a shared repository without a path gives 0.6.
+  - Content: 0.3 when every file is docs or tests.
+
+  The first pass ranks without files, keeping the top 5 at 0.1 or more. Their files are read and they are ranked again, and the top 3 at 0.25 or more are kept. Ties go to the change nearer the start, then by url. On the simulated history, PR #48 scores 0.98 and commit 3f9a2c1 scores 0.48. The README PR (0.20), the release and the changes outside the window are dropped. The score is never shown in the UI, the chat prompt or the channels, because it would read as a probability.
+- **Reasons** (`src/worker/llm/change-reasons.ts`). One Llama 3.3 call per scan, only for changes new to the record, answering with numbered lines. It is told to say "could" or "may", never that a change is the cause, and not to mention times, links or people. Code drops a line that claims a cause ("caused", "root cause", "the culprit") or a timing ("2 minutes before", "14:05"). It strips links, Slack `<…>` tokens, @mentions and Markdown, and caps the line at 200 characters. A dropped line, a missing line or a failed call gets a reason code writes from the files ("Changes src/checkout/payment-client.ts and wrangler.jsonc in acme/checkout."). With no times in reasons, a moved start can't make a reason wrong. Timing is computed where it is shown: relative ("2 min before the start") in the web app and the prompt, absolute in Slack and Jira.
+- **Merging** (`mergeSuspects` in `src/shared/suspects.ts`). A change found again keeps its status, its decider and its reason, and takes the new score, time and title. After a complete scan, an undecided change that wasn't found again is marked `outdated`. The web app mutes it, and the prompt and the postmortem's table leave it out. A scan adds at most 3 new changes. Past 10, the lowest-scored outdated, undecided changes are dropped, and nothing else is ever removed. So a change is never announced twice, and a scan never overwrites a person's decision. Each new change is one `suspect_found` event: Slack and Jira get the ref, the title, the reason and a "(simulated)" label, and the feed gets one "Changes worth a look (leads to check, not confirmed causes)" notice per scan. A decision is a `suspect_updated` event ("confirmed as a cause by Sam").
+- **Triggers** (see "Who runs it" above for the scheduling):
+  - The opening's `changes` step calls `changesForOpening()` on the agent. It waits up to 30 s for the first turn or Slack batch.
+  - The agent's `setState` books a scan when `service` or `startedAt` changes after the opening has started and before resolution. The hook is in `setState`, not `commit()`, so it also sees writes from a Workflow's RPC, which skip `commit()` (#19's onset will).
+  - `find_recent_changes` books a scan that runs even when the inputs haven't changed.
+
+  `changeScan.inputs` on the record is the key that keeps a scan of unchanged inputs from running twice. A GitHub failure becomes the scan's `failed` detail: a rate limit with its reset time, a refused token, an unreadable or moved repository. It never fails the opening, and a later successful scan turns a skipped `changes` step to done.
+- **Decisions.** Anyone on the incident may confirm a change as a cause, rule it out or put it back (`reopen`). The design asks only that a person decides, so there is no name check, unlike roles. Every path changes the record through `commit()` with no origin, so the outbox tells every channel, and the SSE stream tells every browser:
+  - The web app's buttons send `POST /agents/incident-agent/:id/suspects` with `{ url, decision: "confirm" | "rule_out" | "reopen", author }`. A repeat changes nothing, an unknown url is a 404, and a resolved incident answers 409.
+  - In chat, `mark_suspect` is gated by `suspectDecisionStated` (see "How the LLM updates the record").
+  - In Slack, the command or the gated extraction (see "Listening to Slack").
+
+  A decision records `decidedBy` and `decidedAt`, and reopening clears them. The feed gets a notice ("Sam confirmed PR #48 as a cause."). No timeline entry is added: the postmortem reads the decisions from the record.
+- **Budget** (`github.ts`). A scan makes at most 20 GitHub calls, each with an 8 s timeout, within 45 s:
+  - one page each of commits (100), closed PRs (30), releases (20) and deployments (30) per repository;
+  - statuses for at most 2 production deployments per repository;
+  - files for the top 5.
+
+  Workers Free allows 50 subrequests per invocation, and the same invocation carries outbox deliveries and the reasons call. A scan cut short by the budget or the deadline keeps what it read. Its detail ends "(partial: GitHub limit reached)", and it never marks a change outdated.
+- **Read-only, four ways:**
+  - The client's only request function is a GET with no method parameter, and `github.test.ts` asserts that every call is one.
+  - Only fine-grained `github_pat_` tokens are accepted: the gate and `npm run check:github` refuse classic tokens.
+  - [demo-setup.md](demo-setup.md#8-github-17) gives the exact permissions: Metadata, Contents, Pull requests and Deployments, each Read-only.
+  - `npm run check:github` reads every endpoint the Guide uses and prints GitHub's `X-Accepted-GitHub-Permissions` header for each.
+
+  Nothing ever sends a write request, not even a probe meant to fail. GitHub has no API that lists a fine-grained token's permissions, so the token's page in GitHub is where that is checked.
+- **Handoffs.**
+  - #19 moves `startedAt` to the metric onset, and the `setState` hook rescans whichever path writes it. Its Cloudflare deployments and configuration changes go through the same `rankChanges`, adding the Worker-version factor, and `scanAnchor()` is where the anchor switches to the onset.
+  - #20 re-records `fixture.ts` from the real demo repository. It either deploys the demo repository through GitHub Actions with `environment: production`, so GitHub records deployments, or relies on #19's Cloudflare deployments. Without either, the bad change shows as a PR at its merge time.
 
 ## Data model (incident record)
 
@@ -350,9 +393,9 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 |---|---|---|
 | `snapshot` | code | Record, activity feed (web, Slack and Jira), confirmed suspects and the Cloudflare metrics for the incident window, frozen at resolve time |
 | `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery (until #19, from the start, detection, first move to monitoring and resolve times), never by the model. A figure the record can't support says "not recorded" instead of a number: time to detect needs a start given at least a minute before the report, and nothing is measured to a time recorded before the onset. |
-| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers |
+| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers. The prompt holds only the changes a person confirmed as causes (`confirmedCauses`) and ruled out (`ruledOutChanges`), never the unconfirmed leads, so a lead can't be named as the cause |
 | `actions` | LLM | Action items merged with those raised during the incident, deduplicated, with owners where named |
-| `assemble` | code | Markdown postmortem from a fixed template |
+| `assemble` | code | Markdown postmortem from a fixed template. Code adds a "Changes looked at" table (each change's link, repository, landing time and verdict, with who decided: "Confirmed cause (Sam)") and a timeline row for when each confirmed cause landed |
 | `publish` | code | Saved to the agent (web view updates); attached to the Jira ticket with action items as linked issues; summary posted to Slack; learnings sent to the `TeamAgent` |
 
 Each step reports progress to the agent, so every channel can show which step is running.
@@ -363,7 +406,7 @@ Each step reports progress to the agent, so every channel can show which step is
 
 **What testing showed (2026-12-01).** The first drafts gave action items to people who appear nowhere in the record, padded "What went well" with things the record doesn't say, and used the resolve time as the mitigation time because the model went straight to resolving. Now an owner is kept only if the record names that person, the analysis prompt requires every point to be supported by the record ("Not recorded." otherwise), at most three action items are suggested, and the chat prompt has the model mark the fix time with `set_status` monitoring before resolving.
 
-**Built so far (#4, #15, #16).** `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. Through the outbox, it posts a summary in the incident's Slack channel, attaches the markdown draft to the Jira ticket, and publishes follow-ups as linked Jira tasks.
+**Built so far (#4, #15, #16, #17).** Confirmed causes feed the analysis. The "Changes looked at" table lists each change worth a look with its verdict ("Not checked" when nobody decided), leaving out undecided ones a later scan no longer found. `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. Through the outbox, it posts a summary in the incident's Slack channel, attaches the markdown draft to the Jira ticket, and publishes follow-ups as linked Jira tasks.
 
 ## Reminders
 
@@ -432,7 +475,7 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 
 `npm test` runs two Vitest projects (`vitest.config.ts`), and CI runs both on every pull request.
 
-- **Unit tests, in Node** (`src/**/*.test.ts`): the pure logic, where most of the rules live: what a message states (severity, roles, asking to resolve), role matching and confirmation, recovering tool calls written as text, and the chat middleware run against a mock model.
+- **Unit tests, in Node** (`src/**/*.test.ts`): the pure logic, where most of the rules live: what a message states (severity, roles, asking to resolve), role matching and confirmation, recovering tool calls written as text, the chat middleware run against a mock model, and, for recent changes (#17), grouping and scoring, merging and decisions, the reasons' checks and what a message decides about a change.
 - **Workers tests, in `workerd`** (`test/*.test.ts`, through `@cloudflare/vitest-plugin`): the real Worker, both agents and both Workflows, on the production runtime with local Durable Object storage and the local Workflows engine. They send the web app's own requests (chat turns, role decisions, deletion, the event stream) and check the record, the activity feed, the reminders the agent books and each Workflow step.
 
 **Workers AI is faked.** The AI binding only runs on Cloudflare, and a real model would make the tests slow, spend the daily allowance and answer differently each run. `test/fake-ai.ts` spies on `env.AI.run`, which the tests, the agents and the Workflows share: each test lists what the model replies, step by step and tool calls included, in the OpenAI chat-completion shape the Agents SDK's provider reads, and the Workflows' prompts get fixed answers. So the tests check what the code does with an answer, including a wrong one (a severity nobody gave, a role nobody stated, resolving unasked), not what Llama 3.3 would say; the real model is checked by hand on the deployed app, as written up above. Embeddings are word-count vectors, so texts that share words come out similar.
@@ -444,6 +487,18 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 - **A channel added for a test.** `test/channels.test.ts` adds a stub channel with the registry's `registerChannel`; the tests, the agents and the Workflows share one module instance, so the agent and the opening Workflow pick it up. The test secrets for the webhook routes are bound in `vitest.config.ts` from `test/secrets.ts` (made-up values).
 - **A booked retry** isn't waited for. Most tests make the waiting rows due and call the agent's delivery callback; one makes the booking itself due and fires the agent's alarm, so the run sees its own booking still listed, as it does in production, and must book the next retry anyway.
 - **A failing step** is mocked with the Workflows test API (`introspectWorkflow`, `mockStepError`). The local engine also prints that error as an uncaught exception; that is expected.
+- **A booked look for recent changes** (#17) isn't waited for either. `scanned()` in `test/app.ts` makes the booking due and fires the agent's alarm, then waits on the record, because the scan runs detached from the alarm's callback.
+
+**Recent changes in the tests (#17).** GitHub is the simulated history that `wrangler.jsonc` turns on (`SIMULATED_CHANNELS` lists `github`), so no test needs the network or a token. The fake answers the reasons prompt with fixed lines (`WORKFLOW_REPLIES.reasons`, one for PR #48 and one for commit 3f9a2c1) without using up a test's chat turns, and a test can make it fail to check the reasons written from the files. `test/changes.test.ts` runs the whole flow:
+- The opening finds PR #48 first, with its reason.
+- Each channel gets one post per change.
+- A scan of the same inputs announces nothing.
+- Decisions from the web app reach every channel and an open page.
+- Moving the start keeps the decisions and marks an undecided change that disappeared as outdated.
+- `find_recent_changes` answers from a recent scan or books a new one.
+- The postmortem names only confirmed causes.
+
+The real GitHub client is unit-tested against a stubbed `fetch` (`src/worker/changes/github.test.ts`).
 
 ## Requirements coverage
 
@@ -476,9 +531,15 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - **Webhooks in local development** come through a Cloudflare quick tunnel to Vite's dev server (port 5173), which allows `*.trycloudflare.com` hosts. A second Slack app and a second Jira webhook point at the tunnel, so the deployed app's keep working. `npm run dev:channels` starts the tunnel and the dev server together, and gives the dev server its secrets through a filtered environment (`CLOUDFLARE_INCLUDE_PROCESS_ENV`), so no channel secret is written to disk. It stops if a `.dev.vars` file would take precedence. A quick tunnel's address changes each time it starts, so the dev Slack app's Request URL and the dev Jira webhook's URL need updating each session. The dev Jira secret comes from the workspace id and stays the same between runs. A different workspace id, such as after clearing the local app's storage, gives a different secret.
 - **Seeing them arrive.** The Worker logs one line per webhook (channel, status and how many events reached an incident, never their content), visible with `wrangler tail`.
 
+**GitHub, as set up (#17).** [demo-setup.md](demo-setup.md#8-github-17) has the steps. The choices behind them:
+
+- **A fine-grained token, read-only.** It is limited to the services' repositories, with Metadata, Contents, Pull requests and Deployments set to Read-only and nothing else, and it has an expiry. Classic tokens can't be limited that way, so the Guide refuses them.
+- **Checked by reading.** `npm run check:github` reads every endpoint the Guide uses and prints the permission GitHub says each needs. `npm run setup:channels` runs the same reads before it uploads `GITHUB_TOKEN` and `GITHUB_REPOSITORIES`. `npm run dev:channels` passes them to the dev server from the terminal's environment.
+- **One connected workspace.** As with Slack and Jira, only `CHANNELS_WORKSPACE`'s incidents read the repositories. Every other workspace gets the simulated history, so a public visitor can't make the Guide read a private repository.
+
 ## Scope
 
-**Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), and a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets).
+**Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets, the service-to-repository map included), and commenting on a confirmed-cause PR in GitHub (it would need write access, and the Guide's GitHub token is read-only).
 
 **Guardrails for a public demo:** rate limits on model use, a size cap on messages, read-only GitHub and Cloudflare tokens, and a "delete workspace" button that clears both agents' data.
 
