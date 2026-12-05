@@ -20,10 +20,12 @@
   "vars": { "DEMO_MODE": "true", "SIMULATED_CHANNELS": "slack,jira,github" },
 
   // Abuse limits for the public demo, per client IP (see "Rate limits" in the README).
-  // AI_LIMITER guards every route that spends Workers AI; OPEN_LIMITER guards opening incidents.
+  // AI_LIMITER guards every route that spends Workers AI; OPEN_LIMITER guards opening incidents;
+  // DECISION_LIMITER guards decisions every channel hears about (roles, changes worth a look).
   "ratelimits": [
     { "name": "AI_LIMITER", "namespace_id": "1001", "simple": { "limit": 6, "period": 60 } },
-    { "name": "OPEN_LIMITER", "namespace_id": "1002", "simple": { "limit": 3, "period": 60 } }
+    { "name": "OPEN_LIMITER", "namespace_id": "1002", "simple": { "limit": 3, "period": 60 } },
+    { "name": "DECISION_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } }
   ],
 
   // Llama 3.3 for chat, record updates and the postmortem. Workers AI always runs on

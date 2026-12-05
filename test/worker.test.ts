@@ -49,6 +49,21 @@ describe("the Worker", () => {
     expect(refused.status).toBe(429);
     expect(refused.headers.get("retry-after")).toBe("60");
   });
+
+  it("limits decisions per client, roles and changes worth a look together (#17)", async () => {
+    const client = `10.0.1.${Math.floor(Math.random() * 200) + 1}`;
+    const id = newId();
+    // Ten a minute (DECISION_LIMITER in wrangler.jsonc); an empty body costs a decision without changing anything.
+    for (let n = 0; n < 10; n += 1) {
+      const response = await request(`/agents/incident-agent/${id}/${n % 2 ? "roles" : "suspects"}`, { method: "POST", body: "{}", client });
+      expect(response.status).toBe(400);
+    }
+    const refused = await request(`/agents/incident-agent/${id}/suspects`, { method: "POST", body: "{}", client });
+    expect(refused.status).toBe(429);
+    expect(await refused.text()).toContain("a few decisions a minute");
+    // Reading the record isn't a decision.
+    expect((await request(`/agents/incident-agent/${id}`, { client })).status).toBe(200);
+  });
 });
 
 describe("live events", () => {

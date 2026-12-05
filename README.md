@@ -103,15 +103,16 @@ CI (`.github/workflows/ci.yml`) type-checks, tests and builds every pull request
 
 ### Rate limits
 
-The deployed app is public and every chat turn spends the account's Workers AI allowance, so it is guarded in three layers:
+The deployed app is public and every chat turn spends the account's Workers AI allowance, so it is guarded in layers:
 
 | Limit | What it stops |
 |---|---|
 | 6 model requests a minute per client IP (`AI_LIMITER`): chat turns, postmortem reruns and similarity searches | One visitor using up the day's allowance. Cloudflare's rate limiting counts per location and syncs eventually, so a fast burst can get a few extra requests through before the limit holds. |
 | 3 new incidents a minute per client IP (`OPEN_LIMITER`) | Flooding the workspace index and starting Workflows in bulk |
+| 10 decisions a minute per client IP (`DECISION_LIMITER`): confirming a role, and confirming, ruling out or undoing a change worth a look | Flooding the team's Slack channel and Jira ticket, since every decision is posted to both |
 | One chat turn at a time per incident | Bursts on one incident; exact, because an incident's agent handles its requests one at a time |
 
-On top of these, messages are capped at 4,000 characters, a turn makes at most ten model calls, and when the free daily allowance (10,000 neurons) runs out the Guide says so plainly instead of failing. Requests over a limit get a 429 whose message shows in the chat.
+On top of these, messages are capped at 4,000 characters, a turn makes at most ten model calls, and when the free daily allowance (10,000 neurons) runs out the Guide says so plainly instead of failing. Requests over a limit get a 429 whose message shows in the chat, or beside the button that was pressed.
 
 ### Project layout
 
@@ -133,7 +134,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/client/` | The React app: the workspace page, the incident page (feed, composer, record panel), and the hook that keeps the live record and feed |
 | `src/worker/activity.ts` | An incident's activity feed in SQLite: chat messages, the Guide's replies and notices |
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
-| `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI and for opening incidents |
+| `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI, for opening incidents, and for decisions every channel hears about |
 | `.github/workflows/ci.yml` | CI: typecheck, tests and build on every PR, deploy on every push to `main` |
 | `docs/demo-setup.md`, `docs/slack-app-manifest.yaml` | Setting up the demo Slack workspace and Jira site, and the Slack app's manifest |
 | `scripts/check-channels.mjs` | `npm run check:channels`: checks the Slack and Jira setup |
