@@ -106,7 +106,7 @@ type ChannelDefinition = {
 
 The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
 
-**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. Only the workspace named by `CHANNELS_WORKSPACE` can use real Slack (#15) or Jira (#16). Each adapter uses its own connection settings.
+**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. Only the workspace named by `CHANNELS_WORKSPACE` can use real Slack (#15), Jira (#16) or GitHub (#17). Each adapter uses its own connection settings. GitHub's stand-in is a recorded change history for the `checkout` service, timed from the incident's start and labelled simulated wherever it shows.
 
 ### External APIs and webhooks
 
@@ -266,7 +266,8 @@ type Incident = {
   links: { slackChannelId?: string; slackUrl?: string; jiraKey?: string; jiraUrl?: string };
   timeline: { at: string; kind: "detection" | "finding" | "action" | "comms" | "status"; text: string; source: Source; author?: string }[];
   signals: { at: string; metric: string; value: number; baseline: number; summary: string; dashboardUrl: string }[];
-  suspectedChanges: { source: "github" | "cloudflare"; where: string; kind: "pr" | "commit" | "release" | "deploy" | "config"; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out" }[];
+  suspectedChanges: { source: "github" | "cloudflare"; where: string; kind: "pr" | "commit" | "release" | "deploy" | "config"; ref: string; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out"; decidedBy?: string; decidedAt?: string; simulated?: true; outdated?: true }[]; // keyed by url, named by ref ("PR #48")
+  changeScan?: { status: "running" | "done" | "skipped" | "failed"; at: string; detail: string; inputs?: string; repositories?: string[]; simulated?: true }; // the last look for changes
   actionItems: { id: string; text: string; owner?: string; done: boolean; jiraKey?: string }[];
   similarIncidents: { id: string; number: number; title: string; resolvedAt?: string; summary?: string; openActionItems: string[] }[];
   nextUpdateDue?: string;

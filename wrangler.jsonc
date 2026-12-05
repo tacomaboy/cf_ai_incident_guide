@@ -15,8 +15,9 @@
 
   // Demo mode shortens reminders to one minute so they show up during a demo.
   // SIMULATED_CHANNELS: channels whose stand-ins post into the activity feed instead (#14). A
-  // channel listed here is simulated for every workspace until its real adapter lands (#15, #16).
-  "vars": { "DEMO_MODE": "true", "SIMULATED_CHANNELS": "slack,jira" },
+  // listed channel is simulated for every workspace except CHANNELS_WORKSPACE when it's set up.
+  // GitHub's stand-in is a recorded change history for the checkout service (#17).
+  "vars": { "DEMO_MODE": "true", "SIMULATED_CHANNELS": "slack,jira,github" },
 
   // Abuse limits for the public demo, per client IP (see "Rate limits" in the README).
   // AI_LIMITER guards every route that spends Workers AI; OPEN_LIMITER guards opening incidents.
