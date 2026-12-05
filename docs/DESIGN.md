@@ -82,6 +82,8 @@ interface ChannelAdapter {
   subscribes: readonly IncidentEvent["type"][];
   /** Run by IncidentOpenWorkflow as its own step. Idempotent: finds an existing ticket or channel before creating one. */
   provision?: { label: string; run(incident: Incident): Promise<Provisioned> };
+  /** Adds a portal participant after the incident destination is linked. */
+  addParticipant?(incident: Incident, email: string): Promise<"joined" | "account_not_found">;
   /** Delivers one outbox event in this channel's own format. delivery.id stays the same across retries. */
   deliver(incident: Incident, event: IncidentEvent, delivery: { id: number; attempt: number }): Promise<void>;
 }
@@ -100,7 +102,7 @@ type ChannelDefinition = {
 };
 ```
 
-The agent core only knows `Incident`, `IncidentEvent` and `InboundEvent`. `IncidentEvent` is worked out by comparing the record before and after each change (`eventsBetween` in `events.ts`). It covers opening, severity or status changes, resolution, role confirmations, Jira assignee changes, timeline entries, action items, suspects, reminders, links and the postmortem. `InboundEvent` is a message or a field change such as status, severity or Jira assignee. It carries the author, source, routing key (`slack:<channel id>` or `jira:<issue key>`) and whether the Guide wrote it itself.
+`IncidentEvent` is worked out by comparing the record before and after each change (`eventsBetween` in `events.ts`). It covers opening, severity or status changes, resolution, role confirmations, Jira assignee changes, timeline entries, action items, suspects, reminders, links and the postmortem. `InboundEvent` is a message or a field change such as status, severity or Jira assignee. It carries the author, source, routing key (`slack:<channel id>` or `jira:<issue key>`) and whether the Guide wrote it itself.
 
 The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
 
@@ -160,6 +162,8 @@ On connect the agent sends the record, then the activity the browser hasn't seen
 - **Confirm or rule out** buttons on suspected changes need the change checks (#17).
 
 **Several people, no sign-in.** Anyone with an incident's link can open it; every open page gets the same stream. A person can set a display name ("Posting as"), kept in the browser, sent with each message and shown in the feed. The model sees each message prefixed with the name in brackets, so "I'm IC" proposes the role for whoever wrote it, and only that person can confirm it (see "Roles are confirmed by the person named" under "How the LLM updates the record"). Incident ids are random UUIDs, so links can't be guessed. Names are taken as given everywhere: whoever posts as "Sam" is Sam, and matching names across spellings is best effort (decided 2026-12-03, #37). A production system would tie names to signed-in user ids. The review rules in CLAUDE.md and AGENTS.md tell Claude's and Codex's reviews not to flag name spoofing or name variants.
+
+**Joining from the portal.** A browser can save a work email to join the Slack channel and Jira watch list for incidents it opens in the connected workspace. The display name still governs chat and role confirmation. `POST /agents/incident-agent/:id/join` queues one request per email and service. Each request waits for its Slack channel or Jira issue to be linked, and its retries run independently of incident updates and other participants. The agent keeps email and results in delivery storage and returns membership status to the requesting browser. Slack looks up an existing workspace member by email. Jira looks for one active matching account and uses its account ID to add a watcher. The portal reports each service's result and lets the participant retry failed or missing matches. [Portal membership setup](demo-setup.md#7-joining-an-incident-from-the-portal)
 
 **Why SSE:** it is plain HTTP, so it passes through corporate proxies, can be inspected with `curl`, and reconnects without client code.
 

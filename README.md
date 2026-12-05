@@ -62,6 +62,8 @@ Then open http://localhost:5173 and choose **New incident**. Tell the Guide what
 
 The integrations are optional. To connect Slack, install the Slack app and set `CHANNELS_WORKSPACE`, `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`. Jira uses the same workspace ID and its own site, project, API credentials, integration account ID and webhook secret. The named workspace gets real tickets and channels for new incidents once the integrations are configured. Other workspaces use simulated posts in the web feed. For local development, use `npm run dev:channels` to connect webhooks through a Cloudflare quick tunnel, add `-- --jira` to enable outbound Jira, or copy the example settings to `.dev.vars`. Use `npm run setup:channels` or `npx wrangler secret put NAME` for deployed settings. [Example settings](.dev.vars.example) · [Demo setup](docs/demo-setup.md)
 
+On a shared incident with connected Slack or Jira, enter your work email once. The browser saves it, and the Guide adds you to the Slack channel and Jira watch list for each connected incident you open. The portal shows each service's result and lets you retry. Use the email for your existing Slack and Jira accounts. [Portal membership setup](docs/demo-setup.md#7-joining-an-incident-from-the-portal)
+
 | Script | Does |
 |---|---|
 | `npm run dev` | Vite dev server with the Worker running in `workerd` |
@@ -146,6 +148,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `POST /agents/incident-agent/:id/chat` | A chat turn: the new message only; the reply streams back as Server-Sent Events |
 | `POST /agents/incident-agent/:id/postmortem` | Runs the postmortem again after a failure |
 | `POST /agents/incident-agent/:id/opening` | Retries failed setup from the original report on the same incident |
+| `POST /agents/incident-agent/:id/join` | Queues Slack channel membership and Jira watching for the supplied work email and returns each service's status |
 | `POST /agents/incident-agent/:id/channels` | Retry on a channel that is out of sync: sends what was waiting, in order |
 | `GET /agents/incident-agent/:id/jobs` | How the Workflows engine sees this incident's runs; also settles any run whose callback was missed |
 | `GET /agents/team-agent/:id` | That workspace's `TeamAgent`: its incidents |

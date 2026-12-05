@@ -263,5 +263,12 @@ export type ChannelHealth = {
   lastError?: string;
 };
 
+/** The requesting browser's membership result for one incident channel. */
+export type PortalMembership = {
+  id: string;
+  label: string;
+  status: "pending" | "joined" | "account_not_found" | "failed";
+};
+
 /** What GET /agents/incident-agent/:id returns. */
 export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident; channels: ChannelHealth[] };

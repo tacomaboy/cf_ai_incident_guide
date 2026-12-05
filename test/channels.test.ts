@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ActivityItem, ChannelHealth, Incident, IncidentSnapshot } from "../src/shared/incident";
+import type { ActivityItem, ChannelHealth, Incident, IncidentSnapshot, PortalMembership } from "../src/shared/incident";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import { registerChannel } from "../src/worker/channels/registry";
 import { hmacSha256Hex } from "../src/worker/channels/signatures";
@@ -119,6 +119,87 @@ async function simulatedPosts(id: string): Promise<string[]> {
   );
   return items.flatMap((item) => (item.type === "notice" && item.simulated ? [`${item.source}: ${item.text}`] : []));
 }
+
+describe("portal membership", () => {
+  it("queues both destinations until linking, deduplicates reloads, and retries only the missing account", async () => {
+    const id = newId();
+    const email = "responder@example.invalid";
+    const slack = vi.fn(async () => "joined" as const);
+    const jira = vi.fn<() => Promise<"joined" | "account_not_found">>()
+      .mockResolvedValueOnce("account_not_found").mockResolvedValue("joined");
+    const unregister = [
+      { id: "portal-slack", label: "Slack", ready: (incident: Incident) => Boolean(incident.links.slackChannelId), addParticipant: slack },
+      { id: "portal-jira", label: "Jira", ready: (incident: Incident) => Boolean(incident.links.jiraKey), addParticipant: jira },
+    ].map(({ id: channel, label, ready, addParticipant }) => registerChannel({
+      id: channel,
+      outbound: (_env, incident) => incident.id === id
+        ? { id: channel, label, simulated: false, subscribes: [], canDeliver: ready, addParticipant, deliver: async () => {} }
+        : null,
+    }));
+    const join = async (address = email, retry = false) => {
+      const response = await request(`/agents/incident-agent/${id}/join`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: address, retry }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as { channels: PortalMembership[] }).channels.map(({ status }) => status);
+    };
+
+    try {
+      expect(await join()).toEqual(["pending", "pending"]);
+      expect(await join(` ${email.toUpperCase()} `)).toEqual(["pending", "pending"]);
+      expect(slack).not.toHaveBeenCalled();
+      expect(jira).not.toHaveBeenCalled();
+
+      await (await agent(id)).channelsLinked({ slackChannelId: "C1", jiraKey: "INC-1" });
+      await vi.waitFor(async () => expect(await join()).toEqual(["joined", "account_not_found"]));
+      expect(slack).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }), email);
+      expect(jira).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }), email);
+      await join(email, true);
+      await vi.waitFor(async () => expect(await join()).toEqual(["joined", "joined"]));
+      expect(slack).toHaveBeenCalledTimes(1);
+      expect(jira).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(await record(id))).not.toContain(email);
+      expect((await feed(id)).join("\n")).not.toContain(email);
+    } finally {
+      unregister.forEach((remove) => remove());
+    }
+  });
+
+  it("keeps membership errors from blocking incident updates or another participant", async () => {
+    const id = newId();
+    const waiting = "pending@example.invalid";
+    const subscriber = vi.fn(async () => {});
+    const unregister = registerChannel({
+      id: "portal-slack",
+      outbound: (_env, incident) => incident.id === id ? {
+        id: "portal-slack", label: "Slack", simulated: false, subscribes: ["severity_changed"],
+        async addParticipant(_incident, email) {
+          if (email === waiting) throw new Error("Slack request failed");
+          return "joined";
+        },
+        deliver: subscriber,
+      } : null,
+    });
+    const join = async (email: string) => {
+      const response = await request(`/agents/incident-agent/${id}/join`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as { channels: PortalMembership[] }).channels[0]?.status;
+    };
+    try {
+      expect(await join(waiting)).toBe("pending");
+      await change(id, (incident) => ({ ...incident, severity: "SEV2" }));
+      await vi.waitFor(async () => expect(await join("other@example.invalid")).toBe("joined"));
+      expect(subscriber).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id }), { type: "severity_changed", from: null, to: "SEV2" }, expect.any(Object),
+      );
+      expect(await join(waiting)).toBe("pending");
+    } finally {
+      unregister();
+    }
+  });
+});
 
 describe("delivery", () => {
   it("sends each change to every subscribed channel once and in order, through a failure and retry", async () => {

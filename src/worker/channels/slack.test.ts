@@ -121,6 +121,32 @@ describe("real Slack channel", () => {
     expect(calls.filter(({ args }) => args.channel === channel.id)).toHaveLength(0);
   });
 
+  it("finds a portal participant by email and accepts an existing channel membership", async () => {
+    const calls = fakeSlack((method) => {
+      if (method === "users.lookupByEmail") return { user: { id: "U123" } };
+      if (method === "conversations.invite") return { ok: false, error: "already_in_channel" };
+      throw new Error(`Unexpected Slack method ${method}`);
+    });
+    const linked = { ...incident, links: { ...incident.links, slackChannelId: channel.id } };
+    await expect(slackOutbound(TOKEN).addParticipant!(linked, "sam@example.com")).resolves.toBe("joined");
+    expect(calls).toEqual([
+      { method: "users.lookupByEmail", args: { email: "sam@example.com" } },
+      { method: "conversations.invite", args: { channel: "C12", users: "U123" } },
+    ]);
+  });
+
+  it("reports a missing Slack account and lets other lookup failures retry", async () => {
+    const calls = fakeSlack((method, { email }) => {
+      if (method !== "users.lookupByEmail") throw new Error(`Unexpected Slack method ${method}`);
+      return { ok: false, error: email === "sam@example.com" ? "users_not_found" : "ratelimited" };
+    });
+    const adapter = slackOutbound(TOKEN);
+    const linked = { ...incident, links: { ...incident.links, slackChannelId: channel.id } };
+    await expect(adapter.addParticipant!(linked, "sam@example.com")).resolves.toBe("account_not_found");
+    await expect(adapter.addParticipant!(linked, "lee@example.com")).rejects.toThrow("Slack users.lookupByEmail: ratelimited");
+    expect(calls).toHaveLength(2);
+  });
+
   it("posts updates and puts replies in their original thread without duplicating an accepted post", async () => {
     let blocks: unknown;
     const calls = fakeSlack((method, args) => {

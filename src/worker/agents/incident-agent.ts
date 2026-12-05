@@ -26,6 +26,7 @@ import {
   type Incident,
   type IncidentSnapshot,
   type Job,
+  type PortalMembership,
   type Role,
   type SimilarIncident,
   type Source,
@@ -90,6 +91,7 @@ type SlackInboxRow = { seq: number; message: string; received_at: number; attemp
  * - POST /roles       the person a role names confirms or rejects it (#37)
  * - POST /channels    Retry on a channel that is out of sync (#14)
  * - POST /opening     start the opening Workflow again after a failure
+ * - POST /join        add the requesting participant to connected incident channels
  * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
@@ -129,6 +131,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       seq INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE, message TEXT NOT NULL, received_at INTEGER NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
     )`;
+    this.sql`CREATE TABLE IF NOT EXISTS portal_memberships (delivery_key TEXT PRIMARY KEY, status TEXT NOT NULL)`;
     await this.scheduleSlackBatch();
     // After a restart or redeploy, catch up on any run whose callback this agent missed.
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
@@ -207,6 +210,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "opening") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.retryOpening(request);
+    }
+    if (path === "join") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.joinPortal(request);
     }
     if (path === "postmortem") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -396,6 +403,50 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }));
   }
 
+  /** A saved work email links a participant without adding it to the shared record or feed. */
+  private async joinPortal(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { email: raw, retry } = (body.value ?? {}) as { email?: unknown; retry?: unknown };
+    const email = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return plainText("Enter a valid work email address.", 400);
+    }
+
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email));
+    const member = Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const adapters = this.channels().filter((adapter) => !adapter.simulated && adapter.addParticipant);
+    const now = Date.now();
+    let queued = false;
+    const channels = this.ctx.storage.transactionSync(() => adapters.map(({ id, label }): PortalMembership => {
+      // Each participant and destination has an independent outbox lane. A failed invite can't
+      // block another participant or the incident's status messages.
+      const lane = `portal:${id}:${member}`;
+      const [previous] = this.sql<{ status: PortalMembership["status"] }>`SELECT status FROM portal_memberships WHERE delivery_key = ${lane}`;
+      let status = previous?.status;
+      if (!status || (retry === true && (status === "account_not_found" || status === "failed"))) {
+        this.sql`INSERT OR REPLACE INTO portal_memberships (delivery_key, status) VALUES (${lane}, 'pending')`;
+        this.outbox.add(lane, { type: "portal_join", email }, now);
+        status = "pending";
+        queued = true;
+      }
+      if (status === "pending" && this.outbox.head(lane)?.parked) {
+        if (retry === true) queued = this.outbox.retry(lane, now) || queued;
+        else status = "failed";
+      }
+      return { id, label, status };
+    }));
+    if (queued) void this.keepAliveWhile(() => this.deliverOutbox());
+    return Response.json({ channels });
+  }
+
+  private finishPortalMembership(lane: string, rowId: number, status: Exclude<PortalMembership["status"], "pending">): void {
+    this.ctx.storage.transactionSync(() => {
+      this.sql`UPDATE portal_memberships SET status = ${status} WHERE delivery_key = ${lane}`;
+      this.outbox.delivered(rowId);
+    });
+  }
+
   /**
    * Sends each channel its waiting events, oldest first and one at a time. A failure is retried
    * with backoff through the scheduler; after five failures the channel is parked, and the page
@@ -409,7 +460,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         if (this.delivering.has(channel)) return;
         this.delivering.add(channel);
         try {
-          await this.deliverChannel(channel, adapters.get(channel));
+          const id = channel.startsWith("portal:") ? channel.split(":")[1] : channel;
+          await this.deliverChannel(channel, id ? adapters.get(id) : undefined);
         } finally {
           this.delivering.delete(channel);
         }
@@ -425,17 +477,24 @@ export class IncidentAgent extends Agent<Env, Incident> {
       if (row.nextAt > Date.now()) return this.retryAt(row.nextAt);
       if (!adapter) {
         // The channel was turned off since: its waiting events have nowhere to go.
-        this.outbox.delivered(row.id);
+        if (row.event.type === "portal_join") this.finishPortalMembership(channel, row.id, "failed");
+        else this.outbox.delivered(row.id);
         continue;
       }
       // The opening Workflow will wake delivery as soon as it records the real channel's id.
       if (adapter.canDeliver?.(this.state) === false) return;
       try {
-        await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
-        this.outbox.delivered(row.id);
+        if (row.event.type === "portal_join") {
+          const status = adapter.addParticipant ? await adapter.addParticipant(this.state, row.event.email) : "failed";
+          this.finishPortalMembership(channel, row.id, status);
+        } else {
+          await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
+          this.outbox.delivered(row.id);
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        console.warn(`delivering to ${channel} failed`, message);
+        if (row.event.type === "portal_join") console.warn(`adding a participant to ${adapter.id} failed`, message);
+        else console.warn(`delivering to ${channel} failed`, message);
         const retryAt = this.outbox.failed(row.id, message, Date.now());
         if (retryAt !== null) await this.retryAt(retryAt);
         return;

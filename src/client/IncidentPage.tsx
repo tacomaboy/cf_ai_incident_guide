@@ -6,6 +6,7 @@ import type { ChatMessage } from "../shared/incident";
 import { AlertBar } from "./AlertBar";
 import { agentPath, authorName, deleteIncident, retryOpening, setAuthorName, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
+import { PortalMembership } from "./PortalMembership";
 import { RecordPanel } from "./RecordPanel";
 import { useRoleDecider } from "./RoleConfirm";
 import { useIncidentStream, type StreamState } from "./useIncidentStream";
@@ -20,6 +21,7 @@ const STREAM_LABELS: Record<StreamState, string> = {
 
 export function IncidentPage({ id }: { id: string }) {
   const { incident, channels, feed, state } = useIncidentStream(id);
+  const membershipChannels = channels.filter(({ id, simulated }) => !simulated && (id === "slack" || id === "jira"));
   const [tab, setTab] = useState<"chat" | "record">("chat");
   // "Posting as": shown on this page's messages, and who it may confirm a role for (#37).
   const [name, setName] = useState(authorName);
@@ -92,6 +94,14 @@ export function IncidentPage({ id }: { id: string }) {
           proposedRoles={incident.proposedRoles ?? {}}
           channels={channels}
           decider={decider}
+        />
+      )}
+
+      {incident && state !== "deleted" && membershipChannels.length > 0 && (
+        <PortalMembership
+          key={membershipChannels.map(({ id }) => id).join(",")}
+          incidentId={id}
+          destinations={membershipChannels.map(({ label }) => label)}
         />
       )}
 

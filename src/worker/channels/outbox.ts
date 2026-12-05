@@ -1,4 +1,4 @@
-import type { IncidentEvent } from "./types";
+import type { OutboxEvent } from "./types";
 
 type SqlValue = string | number | boolean | null;
 type Sql = (strings: TemplateStringsArray, ...values: SqlValue[]) => Record<string, SqlValue>[];
@@ -11,7 +11,7 @@ const MAX_ERROR_CHARS = 300;
 export type OutboxRow = {
   id: number;
   channel: string;
-  event: IncidentEvent;
+  event: OutboxEvent;
   /** Failed attempts so far. */
   attempts: number;
   /** When it may be tried next, in ms since the epoch. */
@@ -42,7 +42,7 @@ export class Outbox {
 
   constructor(private readonly sql: Sql) {}
 
-  add(channel: string, event: IncidentEvent, now: number): void {
+  add(channel: string, event: OutboxEvent, now: number): void {
     this.ensure();
     this.sql`INSERT INTO outbox (channel, event, next_at) VALUES (${channel}, ${JSON.stringify(event)}, ${now})`;
   }
@@ -119,7 +119,7 @@ function toRow(row: Row): OutboxRow {
   return {
     id: row.id,
     channel: row.channel,
-    event: JSON.parse(row.event) as IncidentEvent,
+    event: JSON.parse(row.event) as OutboxEvent,
     attempts: row.attempts,
     nextAt: row.next_at,
     parked: row.parked === 1,
