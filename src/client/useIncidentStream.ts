@@ -14,6 +14,7 @@ export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "d
 export function useIncidentStream(id: string) {
   const [incident, setIncident] = useState<Incident | null>(null);
   const [channels, setChannels] = useState<ChannelHealth[]>([]);
+  const [requestedResponders, setRequestedResponders] = useState<string[]>([]);
   const [feed, setFeed] = useState<ActivityItem[]>([]);
   const [state, setState] = useState<StreamState>("connecting");
 
@@ -28,6 +29,7 @@ export function useIncidentStream(id: string) {
 
     setIncident(null);
     setChannels([]);
+    setRequestedResponders([]);
     setFeed([]);
     setState("connecting");
 
@@ -48,6 +50,7 @@ export function useIncidentStream(id: string) {
         const body = JSON.parse((event as MessageEvent<string>).data) as RecordEvent;
         setIncident(body.state);
         setChannels(body.channels ?? []);
+        setRequestedResponders(body.requestedResponders ?? []);
       });
       next.addEventListener("activity", (event) => {
         const item = JSON.parse((event as MessageEvent<string>).data) as ActivityEvent;
@@ -93,5 +96,5 @@ export function useIncidentStream(id: string) {
     };
   }, [id]);
 
-  return { incident, channels, feed, state };
+  return { incident, channels, requestedResponders, feed, state };
 }

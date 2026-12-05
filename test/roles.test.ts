@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import type { IncidentSnapshot } from "../src/shared/incident";
-import { chat, feed, newId, record, request, settleRole } from "./app";
+import type { IncidentSummary } from "../src/worker/agents/team-agent";
+import { chat, feed, newId, record, request, settled, settleRole } from "./app";
 import { fakeWorkersAI, type ModelReply } from "./fake-ai";
 
 /**
@@ -95,6 +98,38 @@ describe("roles", () => {
     expect(handover.proposedRoles.commander?.person).toBe("Sam");
     await settleRole(id, "commander", "confirm", "Sam");
     expect((await record(id)).roles.commander).toBe("Sam");
+  });
+
+  it("restores existing role callouts on the dashboard and clears them when the person joins", async () => {
+    fakeWorkersAI([assign("commander", "Priya"), { text: "Asked Priya to confirm." }]);
+    const id = newId();
+    const workspace = newId();
+    await chat(id, "Priya is taking point", { author: "Sam", workspace });
+    await settled(id);
+
+    const summary = async () => {
+      const response = await request(`/agents/team-agent/${workspace}`);
+      const { incidents } = (await response.json()) as { incidents: IncidentSummary[] };
+      return incidents.find((incident) => incident.id === id);
+    };
+    await vi.waitFor(async () => expect(await summary()).toHaveProperty("requestedResponders", ["Priya"]));
+
+    // An active incident registered before dashboard paging has an unpopulated projection.
+    const team = env.TeamAgent.get(env.TeamAgent.idFromName(workspace));
+    await runInDurableObject(team, (_agent, state) => {
+      state.storage.sql.exec("UPDATE incidents SET requested_responders = NULL WHERE id = ?", id);
+    });
+    expect(await summary()).toHaveProperty("requestedResponders", ["Priya"]);
+
+    const respond = (name: string) => request(`/agents/incident-agent/${id}/respond`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    expect((await respond("Sam")).status).toBe(204);
+    expect(await summary()).toHaveProperty("requestedResponders", ["Priya"]);
+    expect((await respond("Priya Shah")).status).toBe(204);
+    await vi.waitFor(async () => expect(await summary()).not.toHaveProperty("requestedResponders"));
+    expect((await settleRole(id, "commander", "confirm", "Priya Shah")).status).toBe(200);
   });
 
   it("checks the request", async () => {

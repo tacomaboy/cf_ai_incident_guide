@@ -255,6 +255,31 @@ button.secondary {
   background: var(--bg);
 }
 
+.workspace-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--red);
+  border-radius: var(--radius);
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.workspace-callout p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-callout a {
+  color: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .incident-list ul {
   list-style: none;
   margin: 0;
@@ -302,6 +327,22 @@ button.secondary {
 .workspace-footer {
   margin-top: 2rem;
   font-size: 0.88rem;
+}
+
+.workspace-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.workspace-share input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 @media (max-width: 600px) {

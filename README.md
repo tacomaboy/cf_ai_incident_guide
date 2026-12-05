@@ -64,6 +64,8 @@ The integrations are optional. To connect Slack, install the Slack app and set `
 
 On a shared incident with connected Slack or Jira, enter your work email once. The browser saves it, and the Guide adds you to the Slack channel and Jira watch list for each connected incident you open. The portal shows each service's result and lets you retry. Use the email for your existing Slack and Jira accounts. [Portal membership setup](docs/demo-setup.md#7-joining-an-incident-from-the-portal)
 
+Use **Copy workspace link** on the main page to give teammates a dashboard that checks for new incidents every five seconds. In an incident, mention `@Sam` or `@{Sam Lee}` in chat to show that responder a red **Join incident** alert on their dashboard until they open the incident or it resolves.
+
 | Script | Does |
 |---|---|
 | `npm run dev` | Vite dev server with the Worker running in `workerd` |
@@ -152,6 +154,9 @@ The React app is served by the same Worker as [static assets](https://developers
 | `POST /agents/incident-agent/:id/channels` | Retry on a channel that is out of sync: sends what was waiting, in order |
 | `GET /agents/incident-agent/:id/jobs` | How the Workflows engine sees this incident's runs; also settles any run whose callback was missed |
 | `GET /agents/team-agent/:id` | That workspace's `TeamAgent`: its incidents |
+| `POST /api/workspaces/dashboard-link` | Returns a shareable dashboard token for the owner workspace in `X-Workspace` |
+| `GET /api/workspace-dashboards/:token` | Lists incidents and pending callouts for the shared dashboard |
+| `POST /agents/incident-agent/:id/respond` | Acknowledges pending calls to join for the supplied display name |
 | `GET /agents/team-agent/:id/similar?text=…` | How each resolved incident in the workspace scores against a description: a window into its memory |
 | `DELETE /api/incidents/:id` | Deletes an incident; only from the workspace that opened it (`X-Workspace` header) |
 | `DELETE /api/workspaces/:id` | Deletes a workspace and every incident in it (`X-Workspace` must match) |

@@ -47,6 +47,7 @@ import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
 import { parseTime, recordTools, userAskedToResolve, type RecordAccess } from "../llm/tools";
+import { acknowledgeResponder, addResponderMentions, requestedResponders } from "../responder-requests";
 
 /** One chat request: the new message and a few settings. */
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
@@ -76,6 +77,7 @@ const SLACK_QUIET_MS = 15_000;
 const SLACK_RETRY_MS = 30_000;
 const SLACK_ATTEMPTS = 3;
 const SLACK_TOOL_OPTIONS = { toolCallId: "slack-extraction", messages: [], context: {} };
+const DASHBOARD_REQUESTS_PENDING = "dashboard-requests-pending";
 
 type SlackInboxRow = { seq: number; message: string; received_at: number; attempts: number; retry_at: number };
 
@@ -92,6 +94,7 @@ type SlackInboxRow = { seq: number; message: string; received_at: number; attemp
  * - POST /channels    Retry on a channel that is out of sync (#14)
  * - POST /opening     start the opening Workflow again after a failure
  * - POST /join        add the requesting participant to connected incident channels
+ * - POST /respond     acknowledge a request to join the incident
  * - GET  /jobs        how the Workflows engine sees this incident's runs
  */
 export class IncidentAgent extends Agent<Env, Incident> {
@@ -104,6 +107,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   private replying = false;
   private processingSlack = false;
+  private syncingDashboard = false;
   private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
   /** Record changes waiting to reach Slack, Jira and the other channels (#14). */
   private readonly outbox = new Outbox((strings, ...values) => this.sql(strings, ...values));
@@ -137,6 +141,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     await this.reconcileJobs().catch((error) => console.warn("reconciling jobs failed", error));
     // And send the channels anything still waiting from before.
     void this.keepAliveWhile(() => this.deliverOutbox());
+    this.startDashboardSync();
   }
 
   /** Only the agent's own code changes the record: never a client (see the WebSocket note in index.ts). */
@@ -156,6 +161,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   override setState(next: Incident, origin?: string): void {
     const previous = this.state;
+    const pending = next.number > 0 ? JSON.stringify(requestedResponders(next)) : "[]";
+    const prior = previous.number > 0 ? JSON.stringify(requestedResponders(previous)) : "[]";
+    const dashboardChanged = Boolean(next.workspace) && pending !== prior;
     const events = previous.id ? eventsBetween(previous, next) : [];
     const deliveries =
       events.length === 0
@@ -165,7 +173,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
             .flatMap((channel) =>
               events.filter((event) => channel.subscribes.includes(event.type)).map((event) => ({ channel: channel.id, event })),
             );
-    if (deliveries.length === 0) {
+    if (deliveries.length === 0 && !dashboardChanged) {
       super.setState(next);
       return;
     }
@@ -173,8 +181,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
       super.setState(next);
       const now = Date.now();
       for (const { channel, event } of deliveries) this.outbox.add(channel, event, now);
+      if (dashboardChanged) this.ctx.storage.kv.put(DASHBOARD_REQUESTS_PENDING, pending);
     });
-    void this.keepAliveWhile(() => this.deliverOutbox());
+    if (deliveries.length > 0) void this.keepAliveWhile(() => this.deliverOutbox());
+    if (dashboardChanged) this.startDashboardSync();
   }
 
   async onRequest(request: Request): Promise<Response> {
@@ -214,6 +224,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (path === "join") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.joinPortal(request);
+    }
+    if (path === "respond") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.respond(request);
     }
     if (path === "postmortem") {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -288,6 +302,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
     const history = this.activity.messages(MAX_HISTORY - 1);
     this.addActivity({ at: new Date().toISOString(), type: "message", source: "web", ...(name ? { author: name } : {}), message });
+    const withMentions = addResponderMentions(this.state, typed);
+    if (withMentions !== this.state) this.setState(withMentions);
     const conversation = [...history, message];
     const lastReply = [...history].reverse().find((past) => past.role === "assistant");
     const lastReplyText = lastReply?.parts.filter(isTextUIPart).map((part) => part.text).join(" ") ?? "";
@@ -387,6 +403,59 @@ export class IncidentAgent extends Agent<Env, Incident> {
     await this.commit(change.incident);
     this.notice(change.message);
     return Response.json(this.snapshot(this.state));
+  }
+
+  // ---- Dashboard join requests ----
+
+  private async respond(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { name: raw } = (body.value ?? {}) as { name?: unknown };
+    const name = displayName(raw);
+    if (!name) return plainText("Enter a display name.", 400);
+    if (this.state.number === 0) return plainText("This incident hasn't opened yet.", 409);
+    const next = acknowledgeResponder(this.state, name);
+    if (next !== this.state) this.setState(next);
+    return new Response(null, { status: 204 });
+  }
+
+  /** Backfills requests from incidents saved before the dashboard began indexing them. */
+  dashboardRequestsFor(workspace: string): string[] {
+    return this.state.workspace === workspace ? requestedResponders(this.state) : [];
+  }
+
+  private startDashboardSync(): void {
+    if (!this.ctx.storage.kv.get(DASHBOARD_REQUESTS_PENDING)) return;
+    this.ctx.waitUntil(this.syncDashboardRequests().catch((error) => console.warn("syncing dashboard requests failed", error)));
+  }
+
+  /** A durable pending value survives a restart. One sender drains it in incident update order. */
+  async syncDashboardRequests(): Promise<void> {
+    if (this.syncingDashboard || !this.state.workspace) return;
+    const storage = this.ctx.storage.kv;
+    let pending = storage.get<string>(DASHBOARD_REQUESTS_PENDING);
+    if (!pending) return;
+    this.syncingDashboard = true;
+    try {
+      const team = await getAgentByName(this.env.TeamAgent, this.state.workspace);
+      while (pending) {
+        await team.setDashboardRequests(this.name, pending);
+        const latest = storage.get<string>(DASHBOARD_REQUESTS_PENDING);
+        if (latest === pending) {
+          storage.delete(DASHBOARD_REQUESTS_PENDING);
+          return;
+        }
+        pending = latest;
+      }
+    } catch (error) {
+      console.warn("syncing dashboard requests failed, retrying", error);
+      const now = Date.now() / 1000;
+      if (!this.getSchedules().some((schedule) => schedule.callback === "syncDashboardRequests" && schedule.time > now)) {
+        await this.schedule(5, "syncDashboardRequests");
+      }
+    } finally {
+      this.syncingDashboard = false;
+    }
   }
 
   // ---- Channels (#14) ----
@@ -1097,7 +1166,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   private snapshot(state: Incident): IncidentSnapshot {
-    return { agent: "IncidentAgent", id: this.name, state, channels: this.channelHealth(state) };
+    const { workspace: _workspace, responderRequests: _mentions, acknowledgedRoleRequests: _acknowledged, ...record } = state;
+    const responders = requestedResponders(state);
+    return {
+      agent: "IncidentAgent",
+      id: this.name,
+      state: record,
+      channels: this.channelHealth(state),
+      ...(responders.length > 0 ? { requestedResponders: responders } : {}),
+    };
   }
 
   // ---- Activity feed ----

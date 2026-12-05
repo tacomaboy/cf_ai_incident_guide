@@ -3,6 +3,7 @@ import { DefaultChatTransport, isTextUIPart, isToolUIPart } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
+import { isNamed } from "../shared/roles";
 import { AlertBar } from "./AlertBar";
 import { agentPath, deleteIncident, retryOpening, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
@@ -20,10 +21,36 @@ const STREAM_LABELS: Record<StreamState, string> = {
 };
 
 export function IncidentPage({ id, name }: { id: string; name: string }) {
-  const { incident, channels, feed, state } = useIncidentStream(id);
+  const { incident, channels, requestedResponders, feed, state } = useIncidentStream(id);
   const membershipChannels = channels.filter(({ id, simulated }) => !simulated && (id === "slack" || id === "jira"));
   const [tab, setTab] = useState<"chat" | "record">("chat");
   const decider = useRoleDecider(id, name);
+  const responding = state === "live" && requestedResponders.some((person) => isNamed(person, name));
+
+  useEffect(() => {
+    if (!responding) return;
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout>;
+    const respond = async () => {
+      try {
+        await fetch(`${agentPath(id)}/respond`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name }),
+          signal: controller.signal,
+          keepalive: true,
+        });
+      } catch {
+        // Retry while the stream still shows a request for this responder.
+      }
+      if (!controller.signal.aborted) retry = setTimeout(respond, 5000);
+    };
+    void respond();
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+    };
+  }, [id, name, responding]);
 
   const transport = useMemo(
     () =>
@@ -130,6 +157,7 @@ export function IncidentPage({ id, name }: { id: string; name: string }) {
               }}
               empty={entries.length === 0}
               name={name}
+              calloutsEnabled={incident?.status !== "resolved"}
             />
           )}
         </section>
@@ -199,6 +227,7 @@ function Composer({
   onSend,
   empty,
   name,
+  calloutsEnabled,
 }: {
   disabled: boolean;
   error: string | undefined;
@@ -206,6 +235,7 @@ function Composer({
   onSend: (text: string) => void;
   empty: boolean;
   name: string;
+  calloutsEnabled: boolean;
 }) {
   const [text, setText] = useState("");
   const canSend = !disabled && text.trim() !== "";
@@ -241,12 +271,16 @@ function Composer({
         rows={2}
         maxLength={4000}
         aria-label="Message to the Guide"
+        aria-describedby={calloutsEnabled ? "composer-callout-hint" : undefined}
         placeholder={
           empty ? "e.g. Checkout API is throwing 5xx errors since 14:05. I'm IC." : "Tell the Guide what changed, or ask it something"
         }
       />
       <div className="composer-row">
-        <span className="name-field">Posting as {name}</span>
+        <div className="name-field">
+          <span>Posting as {name}</span>
+          {calloutsEnabled && <div id="composer-callout-hint">Call someone in with @Sam or {"@{Sam Lee}"}.</div>}
+        </div>
         <button type="submit" className="primary" disabled={!canSend}>
           Send
         </button>

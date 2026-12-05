@@ -3,8 +3,10 @@ import type { PortalMembership, Role } from "../shared/incident";
 import { displayName } from "../shared/roles";
 
 const WORKSPACE_KEY = "incident-guide.workspace";
+const DASHBOARD_KEY = "incident-guide.dashboard";
 const NAME_KEY = "incident-guide.name";
 const EMAIL_KEY = "incident-guide.work-email";
+const DASHBOARD_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** The workspace this browser belongs to: an unguessable id kept in localStorage. */
 export function workspaceId(): string {
@@ -13,6 +15,30 @@ export function workspaceId(): string {
   const id = crypto.randomUUID();
   localStorage.setItem(WORKSPACE_KEY, id);
   return id;
+}
+
+export function dashboardToken(): string | null {
+  const link = window.location.pathname === "/" ? new URLSearchParams(window.location.search).get("workspace") : null;
+  if (link && DASHBOARD_TOKEN.test(link)) return link;
+  const saved = localStorage.getItem(DASHBOARD_KEY);
+  return saved && DASHBOARD_TOKEN.test(saved) ? saved : null;
+}
+
+export function setDashboardToken(token: string | null): void {
+  if (token) localStorage.setItem(DASHBOARD_KEY, token);
+  else localStorage.removeItem(DASHBOARD_KEY);
+}
+
+export async function workspaceShareUrl(): Promise<string> {
+  const res = await fetch("/api/workspaces/dashboard-link", {
+    method: "POST",
+    headers: { "x-workspace": workspaceId() },
+  });
+  if (!res.ok) throw new Error("Couldn't create a workspace link.");
+  const { token } = (await res.json()) as { token: string };
+  const url = new URL("/", window.location.origin);
+  url.searchParams.set("workspace", token);
+  return url.href;
 }
 
 /** The name this person chose to show on their messages, if any. */
@@ -42,6 +68,7 @@ export function newIncidentId(): string {
 export const incidentPath = (id: string) => `/incidents/${encodeURIComponent(id)}`;
 export const agentPath = (id: string) => `/agents/incident-agent/${encodeURIComponent(id)}`;
 export const teamPath = (workspace: string) => `/agents/team-agent/${encodeURIComponent(workspace)}`;
+export const dashboardPath = (token: string) => `/api/workspace-dashboards/${encodeURIComponent(token)}`;
 
 /** What GET /agents/team-agent/:workspace returns. */
 export type IncidentSummary = {
@@ -52,8 +79,9 @@ export type IncidentSummary = {
   severity: "SEV1" | "SEV2" | "SEV3" | null;
   openedAt: string;
   resolvedAt?: string;
+  requestedResponders?: string[];
 };
-export type TeamSnapshot = { agent: "TeamAgent"; id: string; incidents: IncidentSummary[] };
+export type TeamSnapshot = { incidents: IncidentSummary[] };
 
 /** Deletes an incident; only the workspace that opened it may. Returns an error message, or null. */
 export async function deleteIncident(id: string): Promise<string | null> {
