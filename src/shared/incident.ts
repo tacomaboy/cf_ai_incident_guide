@@ -125,6 +125,10 @@ export type Incident = {
   proposedRoles: Partial<Record<Role, ProposedRole>>;
   /** People who rejected a role, so the Guide doesn't propose them for it again. */
   declinedRoles: Partial<Record<Role, string[]>>;
+  /** People mentioned in web chat who have yet to open the incident. */
+  responderRequests?: string[];
+  /** Role proposals whose recipients opened the incident, but have yet to accept or decline. */
+  acknowledgedRoleRequests?: Partial<Record<Role, ProposedRole>>;
   /** In words. */
   impact?: string;
   /** Computed from Cloudflare data. */
@@ -271,4 +275,10 @@ export type PortalMembership = {
 };
 
 /** What GET /agents/incident-agent/:id returns. */
-export type IncidentSnapshot = { agent: "IncidentAgent"; id: string; state: Incident; channels: ChannelHealth[] };
+export type IncidentSnapshot = {
+  agent: "IncidentAgent";
+  id: string;
+  state: Omit<Incident, "workspace" | "responderRequests" | "acknowledgedRoleRequests">;
+  channels: ChannelHealth[];
+  requestedResponders?: string[];
+};

@@ -1,4 +1,4 @@
-import { Agent, type Connection } from "agents";
+import { Agent, getAgentByName, type Connection } from "agents";
 import type { Severity, SimilarIncident } from "../../shared/incident";
 import { cosine, embed } from "../llm/embeddings";
 
@@ -29,6 +29,10 @@ type IncidentRow = {
   embedding: string | null;
 };
 
+type DashboardRow = Pick<IncidentRow, "id" | "number" | "title" | "service" | "severity" | "opened_at" | "resolved_at"> & {
+  requested_responders: string | null;
+};
+
 export type IncidentSummary = {
   id: string;
   number: number;
@@ -37,6 +41,7 @@ export type IncidentSummary = {
   severity: Severity | null;
   openedAt: string;
   resolvedAt?: string;
+  requestedResponders?: string[];
 };
 
 export type SimilarityScore = {
@@ -56,6 +61,8 @@ const MAX_WORDS_COUNTED = 5;
 const SERVICE_WEIGHT = 0.06;
 /** Past incidents without a vector get one on the next search, this many at a time. */
 const BACKFILL_BATCH = 20;
+const DASHBOARD_BACKFILL_BATCH = 8;
+const DASHBOARD_TOKEN_KEY = "dashboard-token";
 const STOPWORDS = new Set(
   "the and for are was were with from that this have has had not but our its into about since after before when what which there their they them been being api error errors issue incident"
     .split(" "),
@@ -65,10 +72,47 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
   initialState: TeamAgentState = { lastIncidentNumber: 0 };
 
   private schemaReady = false;
+  private dashboardBackfill?: Promise<void>;
 
   /** Only the agent's own code changes its state: never a client (see the WebSocket note in index.ts). */
   validateStateChange(_next: TeamAgentState, source: Connection | "server"): void {
     if (source !== "server") throw new Error("The workspace can't be changed by a client.");
+  }
+
+  /** Keep the same link across repeated or concurrent requests to share the workspace. */
+  dashboardToken(): string {
+    const storage = this.ctx.storage.kv;
+    const existing = storage.get<string>(DASHBOARD_TOKEN_KEY);
+    if (existing) return existing;
+    const token = crypto.randomUUID();
+    storage.put(DASHBOARD_TOKEN_KEY, token);
+    return token;
+  }
+
+  revokeDashboardToken(): string | undefined {
+    const storage = this.ctx.storage.kv;
+    const token = storage.get<string>(DASHBOARD_TOKEN_KEY);
+    storage.delete(DASHBOARD_TOKEN_KEY);
+    return token;
+  }
+
+  async sharedDashboardIncidents(token: string): Promise<IncidentSummary[] | null> {
+    if (this.ctx.storage.kv.get(DASHBOARD_TOKEN_KEY) !== token) return null;
+    const incidents = await this.listIncidents();
+    return this.ctx.storage.kv.get(DASHBOARD_TOKEN_KEY) === token ? incidents : null;
+  }
+
+  /** The reserved dashboard-links TeamAgent uses these RPCs as a reverse lookup. */
+  setDashboardWorkspace(token: string, workspace: string): void {
+    this.ctx.storage.kv.put(`dashboard:${token}`, workspace);
+  }
+
+  getDashboardWorkspace(token: string): string | undefined {
+    return this.ctx.storage.kv.get<string>(`dashboard:${token}`);
+  }
+
+  removeDashboardWorkspace(token: string): void {
+    this.ctx.storage.kv.delete(`dashboard:${token}`);
   }
 
   async onRequest(request: Request): Promise<Response> {
@@ -77,7 +121,12 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     }
     const url = new URL(request.url);
     const path = url.pathname.split("/").slice(4).filter(Boolean).join("/");
-    if (path === "") return Response.json({ agent: "TeamAgent", id: this.name, incidents: this.listIncidents() });
+    if (path === "") {
+      return Response.json(
+        { agent: "TeamAgent", id: this.name, incidents: await this.listIncidents() },
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
     if (path === "similar") {
       const text = (url.searchParams.get("text") ?? "").slice(0, 2000);
       if (!text.trim()) return new Response("Pass ?text=", { status: 400 });
@@ -97,8 +146,8 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     }
     const number = this.state.lastIncidentNumber + 1;
     this.setState({ lastIncidentNumber: number });
-    this.sql`INSERT INTO incidents (id, number, title, opened_at, open_action_items)
-             VALUES (${input.id}, ${number}, ${input.title}, ${input.openedAt}, '[]')`;
+    this.sql`INSERT INTO incidents (id, number, title, opened_at, open_action_items, requested_responders)
+             VALUES (${input.id}, ${number}, ${input.title}, ${input.openedAt}, '[]', '[]')`;
     return { number };
   }
 
@@ -158,16 +207,55 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
       });
   }
 
-  listIncidents(): IncidentSummary[] {
+  /** The incident owns the requests. Only update its existing index row, so deletion wins. */
+  setDashboardRequests(incidentId: string, responders: string): void {
     this.ensureSchema();
-    return this.sql<IncidentRow>`SELECT * FROM incidents ORDER BY number DESC LIMIT 100`.map((row) => ({
-      id: row.id,
-      number: row.number,
-      title: row.title,
-      ...(row.service ? { service: row.service } : {}),
-      severity: (row.severity as Severity | null) ?? null,
-      openedAt: row.opened_at,
-      ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {}),
+    this.sql`UPDATE incidents SET requested_responders = ${responders}
+             WHERE id = ${incidentId} AND resolved_at IS NULL`;
+  }
+
+  async listIncidents(): Promise<IncidentSummary[]> {
+    this.ensureSchema();
+    let rows = this.dashboardRows();
+    const missing = rows.filter((row) => !row.resolved_at && row.requested_responders === null).slice(0, DASHBOARD_BACKFILL_BATCH);
+    if (missing.length > 0) {
+      this.dashboardBackfill ??= this.backfillDashboardRequests(missing).finally(() => {
+        this.dashboardBackfill = undefined;
+      });
+      await this.dashboardBackfill;
+      rows = this.dashboardRows();
+    }
+    return rows.map((row) => {
+      const responders = row.resolved_at ? [] : parseList(row.requested_responders ?? "[]");
+      return {
+        id: row.id,
+        number: row.number,
+        title: row.title,
+        ...(row.service ? { service: row.service } : {}),
+        severity: (row.severity as Severity | null) ?? null,
+        openedAt: row.opened_at,
+        ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {}),
+        ...(responders.length > 0 ? { requestedResponders: responders } : {}),
+      };
+    });
+  }
+
+  private dashboardRows(): DashboardRow[] {
+    return this.sql<DashboardRow>`SELECT id, number, title, service, severity, opened_at, resolved_at, requested_responders
+                                 FROM incidents ORDER BY number DESC LIMIT 100`;
+  }
+
+  /** Older active incidents may already have pending role proposals. Read each once. */
+  private async backfillDashboardRequests(rows: DashboardRow[]): Promise<void> {
+    await Promise.all(rows.map(async (row) => {
+      try {
+        const incident = await getAgentByName(this.env.IncidentAgent, row.id);
+        const responders = await incident.dashboardRequestsFor(this.name);
+        this.sql`UPDATE incidents SET requested_responders = ${JSON.stringify(responders)}
+                 WHERE id = ${row.id} AND requested_responders IS NULL AND resolved_at IS NULL`;
+      } catch (error) {
+        console.warn("backfilling dashboard requests failed", row.id, error);
+      }
     }));
   }
 
@@ -270,7 +358,8 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
       resolved_at TEXT,
       summary TEXT,
       open_action_items TEXT NOT NULL DEFAULT '[]',
-      embedding TEXT
+      embedding TEXT,
+      requested_responders TEXT
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS channel_routes (
       key TEXT PRIMARY KEY,
@@ -280,6 +369,9 @@ export class TeamAgent extends Agent<Env, TeamAgentState> {
     const columns = this.sql<{ name: string }>`SELECT name FROM pragma_table_info('incidents')`;
     if (!columns.some((column) => column.name === "embedding")) {
       this.sql`ALTER TABLE incidents ADD COLUMN embedding TEXT`;
+    }
+    if (!columns.some((column) => column.name === "requested_responders")) {
+      this.sql`ALTER TABLE incidents ADD COLUMN requested_responders TEXT`;
     }
     this.schemaReady = true;
   }

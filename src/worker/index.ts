@@ -1,4 +1,5 @@
 import { routeAgentRequest } from "agents";
+import { handleDashboardShare } from "./dashboard-share";
 import { handleDeletion } from "./deletion";
 import { checkAiLimit } from "./limits";
 import { handleWebhook } from "./webhooks";
@@ -18,6 +19,9 @@ export default {
     // POST /webhooks/slack, /webhooks/jira: verified, answered at once, then routed to the incident.
     const webhook = await handleWebhook(request, env, ctx, pathname);
     if (webhook) return webhook;
+
+    const dashboard = await handleDashboardShare(request, env, pathname);
+    if (dashboard) return dashboard;
 
     // DELETE /api/incidents/:id and /api/workspaces/:id
     const deletion = await handleDeletion(request, env, pathname);

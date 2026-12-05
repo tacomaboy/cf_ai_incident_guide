@@ -1,4 +1,5 @@
 import { getAgentByName } from "agents";
+import { revokeDashboardShare } from "./dashboard-share";
 
 /**
  * Deleting data, on request from the browser that owns it (see "Memory" in docs/DESIGN.md).
@@ -38,6 +39,7 @@ export async function handleDeletion(request: Request, env: Env, pathname: strin
   const team = await getAgentByName(env.TeamAgent, id);
   const ids = await team.incidentIds();
   for (const incidentId of ids) await deleteIncident(env, incidentId, id);
+  await revokeDashboardShare(env, team);
   await destroy(team);
   return Response.json({ deletedIncidents: ids.length });
 }

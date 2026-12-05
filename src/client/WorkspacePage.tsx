@@ -1,6 +1,49 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { deleteWorkspace, formatDateTime, workspaceId, newIncidentId, incidentPath, teamPath } from "./api";
+import { isNamed } from "../shared/roles";
+import { dashboardPath, deleteWorkspace, formatDateTime, workspaceId, newIncidentId, incidentPath, teamPath, workspaceShareUrl } from "./api";
 import type { IncidentSummary, TeamSnapshot } from "./api";
+
+const DASHBOARD_POLL_MS = 5000;
+const DASHBOARD_TIMEOUT_MS = 10000;
+
+function ShareWorkspace() {
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [fallback, setFallback] = useState<string>();
+  const [error, setError] = useState(false);
+
+  const copy = async () => {
+    setBusy(true);
+    setError(false);
+    setCopied(false);
+    try {
+      const url = await workspaceShareUrl();
+      try {
+        await navigator.clipboard.writeText(url);
+        setCopied(true);
+        setFallback(undefined);
+      } catch {
+        setFallback(url);
+      }
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="workspace-share">
+      <button type="button" className="secondary" disabled={busy} onClick={() => void copy()}>
+        {busy ? "Creating link…" : copied ? "Workspace link copied" : "Copy workspace link"}
+      </button>
+      {fallback && (
+        <input aria-label="Workspace link" readOnly value={fallback} onFocus={(event) => event.currentTarget.select()} />
+      )}
+      {error && <p className="job-error" role="alert">Couldn't create a workspace link. Try again.</p>}
+    </div>
+  );
+}
 
 function DeleteWorkspace() {
   const [busy, setBusy] = useState(false);
@@ -33,6 +76,11 @@ function DeleteWorkspace() {
 type WorkspaceProfile = {
   name: string;
   onSaveName: (name: string) => string | undefined;
+};
+
+type WorkspaceSelection = {
+  sharedDashboard: string | null;
+  onLeaveDashboard: () => void;
 };
 
 function WorkspaceNameForm({
@@ -80,13 +128,19 @@ function WorkspaceNameForm({
   );
 }
 
-export function WorkspacePage({ name, onSaveName, returningToIncident }: WorkspaceProfile & { returningToIncident?: boolean }) {
+export function WorkspacePage({
+  name,
+  onSaveName,
+  sharedDashboard,
+  onLeaveDashboard,
+  returningToIncident,
+}: WorkspaceProfile & WorkspaceSelection & { returningToIncident?: boolean }) {
   return (
     <main className="workspace">
       <header className="workspace-header">
         <h1>Incident Guide</h1>
         <p className="tagline">An AI teammate for whoever is running the incident.</p>
-        {name && (
+        {name && !sharedDashboard && (
           <button type="button" className="primary" onClick={() => window.location.assign(incidentPath(newIncidentId()))}>
             New incident
           </button>
@@ -94,7 +148,13 @@ export function WorkspacePage({ name, onSaveName, returningToIncident }: Workspa
       </header>
 
       {name ? (
-        <WorkspaceDashboard name={name} onSaveName={onSaveName} />
+        <WorkspaceDashboard
+          key={sharedDashboard ?? "personal"}
+          name={name}
+          onSaveName={onSaveName}
+          sharedDashboard={sharedDashboard}
+          onLeaveDashboard={onLeaveDashboard}
+        />
       ) : (
         <section className="workspace-identity" aria-label="Set your display name">
           <WorkspaceNameForm name="" onSaveName={onSaveName} returningToIncident={returningToIncident} />
@@ -104,32 +164,57 @@ export function WorkspacePage({ name, onSaveName, returningToIncident }: Workspa
   );
 }
 
-function WorkspaceDashboard({ name, onSaveName }: WorkspaceProfile) {
+function WorkspaceDashboard({ name, onSaveName, sharedDashboard, onLeaveDashboard }: WorkspaceProfile & WorkspaceSelection) {
   const [incidents, setIncidents] = useState<IncidentSummary[] | null>(null);
-  const [error, setError] = useState<boolean>(false);
+  const [error, setError] = useState<string>();
   const [editingName, setEditingName] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
+    const path = sharedDashboard ? dashboardPath(sharedDashboard) : teamPath(workspaceId());
+    let loading = false;
 
-    (async () => {
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
       try {
-        const res = await fetch(teamPath(workspaceId()), { signal });
+        const res = await fetch(path, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(DASHBOARD_TIMEOUT_MS)]),
+          cache: "no-store",
+        });
+        if (signal.aborted) return;
+        if (res.status === 404 && sharedDashboard) {
+          setIncidents(null);
+          setError("This shared workspace link is unavailable.");
+          window.clearInterval(timer);
+          return;
+        }
         if (!res.ok) throw new Error("Failed to fetch incidents");
         const data = (await res.json()) as TeamSnapshot;
+        if (signal.aborted) return;
         setIncidents(data.incidents);
-      } catch (e) {
-        if (e instanceof Error && e.name === "AbortError") return;
-        setError(true);
+        setError(undefined);
+      } catch {
+        if (!signal.aborted) setError("Couldn't refresh this workspace's incidents. Retrying…");
+      } finally {
+        loading = false;
       }
-    })();
+    };
 
-    return () => controller.abort();
-  }, []);
+    const timer = window.setInterval(refresh, DASHBOARD_POLL_MS);
+    void refresh();
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [sharedDashboard]);
 
   const loading = incidents === null && !error;
   const empty = incidents !== null && incidents.length === 0;
+  const callouts = incidents?.filter((incident) =>
+    !incident.resolvedAt && incident.requestedResponders?.some((person) => isNamed(person, name)),
+  ) ?? [];
 
   return (
     <>
@@ -144,11 +229,20 @@ function WorkspaceDashboard({ name, onSaveName }: WorkspaceProfile) {
         )}
       </section>
 
+      <div className="workspace-callouts" aria-live="assertive">
+        {callouts.map((incident) => (
+          <div className="workspace-callout" key={incident.id}>
+            <p><strong>You've been called to join INC-{incident.number}.</strong> {incident.title}</p>
+            <a href={incidentPath(incident.id)}>Join incident</a>
+          </div>
+        ))}
+      </div>
+
       <section className="incident-list">
-        <h2 className="section-title">Incidents</h2>
+        <h2 className="section-title">{sharedDashboard ? "Shared workspace incidents" : "Incidents"}</h2>
         {loading && <p className="muted">Loading…</p>}
-        {error && <p className="empty">Couldn't load this workspace's incidents.</p>}
-        {empty && <p className="empty">No incidents yet. Start one, describe what's happening, and the Guide opens it.</p>}
+        {error && <p className="empty" role="status">{error}</p>}
+        {empty && <p className="empty">{sharedDashboard ? "No incidents yet." : "No incidents yet. Start one, describe what's happening, and the Guide opens it."}</p>}
         {incidents && incidents.length > 0 && (
           <ul>
             {incidents.map((i) => (
@@ -171,8 +265,14 @@ function WorkspaceDashboard({ name, onSaveName }: WorkspaceProfile) {
       </section>
 
       <footer className="workspace-footer muted">
-        <p>Incidents are kept for this browser's workspace. Share an incident's link to bring others in.</p>
-        <DeleteWorkspace />
+        {sharedDashboard ? (
+          <button type="button" className="secondary" onClick={onLeaveDashboard}>Back to my workspace</button>
+        ) : (
+          <>
+            <ShareWorkspace />
+            <DeleteWorkspace />
+          </>
+        )}
       </footer>
     </>
   );

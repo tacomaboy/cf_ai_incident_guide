@@ -31,12 +31,13 @@ describe("opening an incident", () => {
     const state = await settled(id);
     expect(state).toMatchObject({
       id,
-      workspace: WORKSPACE,
       timeZone: "UTC",
       title: "Checkout API returning errors",
       status: "investigating",
       severity: null,
     });
+    expect(state).not.toHaveProperty("workspace");
+    expect(await inside(id, (instance) => instance.recordForWorkflow())).toHaveProperty("workspace", WORKSPACE);
     expect(state.number).toBeGreaterThan(0);
     expect(Date.parse(state.detectedAt ?? "")).toBeGreaterThanOrEqual(before);
     expect(state.startedAt).toBe(state.detectedAt);
