@@ -33,7 +33,8 @@ export const MAX_REPOS_PER_SERVICE = 2;
 export const DEFAULT_WINDOW_HOURS = 24;
 export const MAX_WINDOW_HOURS = 168;
 
-const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+/** "owner/repo" as GitHub allows them; the GitHub client checks it again before any request. */
+export const REPO_NAME = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 /**
  * GITHUB_REPOSITORIES as a map from service to repositories. Entries are separated by ";" or new
@@ -84,7 +85,7 @@ export function parseRepositories(text: string | undefined): Map<string, RepoSco
 function parseScope(spec: string): RepoScope | null {
   const colon = spec.indexOf(":");
   const repo = colon < 0 ? spec : spec.slice(0, colon);
-  if (!REPO.test(repo)) return null;
+  if (!REPO_NAME.test(repo)) return null;
   if (colon < 0) return { repo, shared: false };
   const path = spec.slice(colon + 1).trim().replace(/\/+$/, "");
   const valid =
