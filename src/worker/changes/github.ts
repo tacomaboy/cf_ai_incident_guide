@@ -11,10 +11,14 @@
  *   GitHub's `since` means "last updated after", so the commit time is filtered here too.
  * - GET /repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=30
  * - GET /repos/{owner}/{repo}/releases?per_page=20
- * - GET /repos/{owner}/{repo}/deployments?per_page=30, then
- *   GET /repos/{owner}/{repo}/deployments/{id}/statuses?per_page=10 for at most two production ones.
+ * - GET /repos/{owner}/{repo}/deployments?per_page=100 (preview deployments share the list), then
+ *   GET /repos/{owner}/{repo}/deployments/{id}/statuses?per_page=10 for the two newest production
+ *   ones in the window.
  * - Files: GET /repos/{owner}/{repo}/pulls/{n}/files?per_page=30 and
  *   GET /repos/{owner}/{repo}/commits/{sha}?per_page=30.
+ * Each list is one page, newest first. A full page whose oldest item isn't older than the window
+ * may have left changes in the window unread, so the result is partial: a partial scan never marks
+ * a change outdated.
  * No author or user field is read. API version 2022-11-28 is pinned because 2026-03-10 drops
  * merge_commit_sha from pull requests, which ties a PR to its merge commit and its deployments;
  * GitHub supports 2022-11-28 until 2028-03-10.
@@ -46,6 +50,8 @@ const MAX_FILES = 30;
 const MAX_FILENAME = 200;
 /** Production deployments per repository whose statuses are read, newest first. */
 const MAX_DEPLOYMENTS = 2;
+/** Items each list reads, in its one page; 100 is GitHub's most. */
+const PER_PAGE = { commits: 100, pulls: 30, releases: 20, deployments: 100 } as const;
 /** How long to wait after a rate limit that names no time, as GitHub's docs advise. */
 const RATE_LIMIT_WAIT_MS = 60_000;
 
@@ -102,9 +108,13 @@ export function githubSource(token: string, { maxCalls, deadline, now = Date.now
     }
   }
 
-  /** The repository's production deployments that succeeded in the window. */
-  async function deployments(repo: string, within: (iso: string | undefined) => boolean) {
-    const production = items(await get(repo, ["deployments"], { per_page: 30 }), repo)
+  /**
+   * The repository's production deployments that succeeded in the window: the two newest created
+   * in it, so a deployment after the window's end never takes the place of one before.
+   */
+  async function deployments(repo: string, since: number, within: (iso: string | undefined) => boolean) {
+    const page = items(await get(repo, ["deployments"], { per_page: PER_PAGE.deployments }), repo);
+    const production = page
       .flatMap((item) => {
         const id = item.id;
         const sha = text(item.sha);
@@ -122,7 +132,7 @@ export function githubSource(token: string, { maxCalls, deadline, now = Date.now
       production.map((deployment) => get(repo, ["deployments", deployment.id, "statuses"], { per_page: 10 })),
     );
     const list: RawDeployment[] = [];
-    let partial = false;
+    let partial = fullPage(page, PER_PAGE.deployments, since, (item) => text(item.created_at));
     statuses.forEach((result, index) => {
       if (result.status === "rejected") {
         if (!cutShort(result.reason)) throw result.reason;
@@ -152,15 +162,27 @@ export function githubSource(token: string, { maxCalls, deadline, now = Date.now
         return Number.isFinite(at) && at >= since && at <= until;
       };
 
+      /** A list's changes in the window, and whether its full page may have left some unread. */
+      const read = <T>(
+        body: unknown,
+        perPage: number,
+        sortedOn: (item: Json) => string | undefined,
+        from: (list: Json[], within: (iso: string | undefined) => boolean) => T[],
+      ) => {
+        const page = items(body, repo);
+        return { list: from(page, within), partial: fullPage(page, perPage, since, sortedOn) };
+      };
       const [commits, pulls, releases, deployed] = await Promise.allSettled([
-        get(repo, ["commits"], { since: isoSeconds(since), until: isoSeconds(until), per_page: 100 }).then((body) =>
-          commitsFrom(items(body, repo), within),
+        get(repo, ["commits"], { since: isoSeconds(since), until: isoSeconds(until), per_page: PER_PAGE.commits }).then((body) =>
+          read(body, PER_PAGE.commits, (item) => text(record(record(item.commit).committer).date), commitsFrom),
         ),
-        get(repo, ["pulls"], { state: "closed", sort: "updated", direction: "desc", per_page: 30 }).then((body) =>
-          pullsFrom(items(body, repo), within),
+        get(repo, ["pulls"], { state: "closed", sort: "updated", direction: "desc", per_page: PER_PAGE.pulls }).then((body) =>
+          read(body, PER_PAGE.pulls, (item) => text(item.updated_at), pullsFrom),
         ),
-        get(repo, ["releases"], { per_page: 20 }).then((body) => releasesFrom(items(body, repo), within)),
-        deployments(repo, within),
+        get(repo, ["releases"], { per_page: PER_PAGE.releases }).then((body) =>
+          read(body, PER_PAGE.releases, (item) => text(item.created_at), releasesFrom),
+        ),
+        deployments(repo, since, within),
       ]);
 
       // Running out of calls or time leaves what was read: a partial list. Anything else is the
@@ -171,14 +193,16 @@ export function githubSource(token: string, { maxCalls, deadline, now = Date.now
       if (other !== undefined) throw other;
       if (failed.length === results.length) throw failed[0];
 
-      const value = <T>(result: PromiseSettledResult<T>, empty: T): T => (result.status === "fulfilled" ? result.value : empty);
+      const value = <T>(result: PromiseSettledResult<{ list: T[]; partial: boolean }>) =>
+        result.status === "fulfilled" ? result.value : { list: [] as T[], partial: false };
       const raw: RawChanges = {
-        commits: value(commits, []),
-        pulls: value(pulls, []),
-        releases: value(releases, []),
-        deployments: value(deployed, { list: [], partial: false }).list,
+        commits: value(commits).list,
+        pulls: value(pulls).list,
+        releases: value(releases).list,
+        deployments: value(deployed).list,
       };
-      const partial = failed.length > 0 || value(deployed, { list: [], partial: false }).partial;
+      const partial =
+        failed.length > 0 || value(commits).partial || value(pulls).partial || value(releases).partial || value(deployed).partial;
       return { candidates: groupCandidates(raw, repo), partial };
     },
 
@@ -250,6 +274,16 @@ async function failure(response: Response, repo: string, nowMs: number): Promise
 /** The scan ran out of GitHub calls or time: what was read before still counts, as a partial result. */
 export function cutShort(error: unknown): boolean {
   return error instanceof GitHubError && (error.kind === "budget" || error.kind === "timeout");
+}
+
+/**
+ * Whether a list's one page may have left items in the window unread: it is full, and its oldest
+ * item, by the time the list is sorted on, isn't older than the window's start (`since`, ms).
+ */
+function fullPage(page: Json[], perPage: number, since: number, sortedOn: (item: Json) => string | undefined): boolean {
+  if (page.length < perPage) return false;
+  const times = page.map((item) => Date.parse(sortedOn(item) ?? "")).filter((at) => Number.isFinite(at));
+  return times.length === 0 || Math.min(...times) >= since;
 }
 
 /** The default branch's single commits in the window; merge commits are kept for grouping to drop. */

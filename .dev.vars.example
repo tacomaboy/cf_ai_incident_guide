@@ -35,8 +35,9 @@ JIRA_WEBHOOK_SECRET=
 JIRA_ACCOUNT_ID=
 
 # GitHub (#17): a read-only fine-grained token (github_pat_...) for the services' repositories.
-# These apply only to CHANNELS_WORKSPACE's incidents; every other workspace gets the simulated
-# history for the checkout service (SIMULATED_CHANNELS in wrangler.jsonc lists "github").
+# The token and repositories apply only to CHANNELS_WORKSPACE's incidents; every other
+# workspace gets the simulated history for the checkout service (SIMULATED_CHANNELS in
+# wrangler.jsonc lists "github").
 # Make it under Settings > Developer settings > Fine-grained tokens, with an expiry, limited to
 # the mapped repositories, and with these repository permissions, all Read-only, and nothing else:
 #   Metadata, Contents, Pull requests, Deployments
@@ -48,7 +49,8 @@ GITHUB_TOKEN=
 # Service names match the record's, so "Checkout API" is checkout-api.
 # Example: GITHUB_REPOSITORIES=checkout=acme/checkout; payments=acme/payments,acme/platform:services/payments
 GITHUB_REPOSITORIES=
-# How many hours before the start to look for changes: 1 to 168 (default 24).
+# How many hours before the start to look for changes: 1 to 168 (default 24). Unlike the two
+# settings above, this one applies to every workspace, the simulated history included.
 CHANGE_WINDOW_HOURS=
 
 # Cloudflare (#19): a read-only API token for analytics, Workers observability and the audit log.

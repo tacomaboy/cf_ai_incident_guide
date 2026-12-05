@@ -9,13 +9,16 @@ import { writeChangeReasons } from "../llm/change-reasons";
 import type { ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
 import { cutShort, githubSource, MAX_CALLS, SCAN_DEADLINE_MS } from "./github";
-import { MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, scanAnchor, TOP } from "./score";
+import { AFTER_GRACE_MIN, MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, scanAnchor, TOP } from "./score";
 import type { ChangeCandidate, ChangeSource } from "./types";
 
 export type ScanResult = {
   /** The changes worth a look, best first, as the record stores them. */
   found: SuspectedChange[];
-  /** False when the scan ran out of GitHub calls or time, so a missing change may just be unread. */
+  /**
+   * False when the scan ran out of GitHub calls or time, or a list filled its page, so a missing
+   * change may just be unread.
+   */
   complete: boolean;
   /** How many changes were looked at. */
   checked: number;
@@ -60,8 +63,11 @@ export async function findChanges(
   }
   const source = sourceFor(plan, anchor, now);
   const since = anchor - plan.windowHours * 3_600_000;
+  // A change that landed later than the grace after the start scores nothing, so the window ends
+  // there: a rollback or a fix deployed since can't take the place of the deploy before the start.
+  const until = Math.min(now, anchor + AFTER_GRACE_MIN * 60_000);
 
-  const listed = await Promise.allSettled(repos.map((repo) => source.list(repo, since, now)));
+  const listed = await Promise.allSettled(repos.map((repo) => source.list(repo, since, until)));
   const failed = listed.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
   const other = failed.find((error) => !cutShort(error));
   if (other !== undefined) throw other;

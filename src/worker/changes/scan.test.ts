@@ -95,9 +95,10 @@ describe("findChanges", () => {
       },
     ]);
     expect(calls).toEqual([["PR #48", "commit 3f9a2c1"]]);
+    // The commit 20 minutes after the start is past the window's end, so it isn't checked.
     expect(result).toMatchObject({
       complete: true,
-      checked: 6,
+      checked: 5,
       detail: "2 changes worth a look in acme/checkout (simulated); top PR #48",
     });
   });
@@ -130,16 +131,21 @@ describe("findChanges", () => {
     expect(blind.found.map((found) => `${found.ref} ${found.score}`)).toEqual(["PR #48 0.98", "PR #47 0.66", "commit 3f9a2c1 0.48"]);
   });
 
-  it("lists every mapped repository over the window before the start", async () => {
+  it("lists every mapped repository over the window before the start, up to the grace after it", async () => {
     const list = vi.fn<ChangeSource["list"]>(async (repo) => ({
       candidates: repo === "acme/platform" ? [change({ repo, url: "https://github.com/acme/platform/commit/1234567" })] : [],
       partial: false,
     }));
     const result = await findChanges(env, incident, REAL, { now: NOW, sourceFor: () => stubSource(list), writeReasons: stubReasons().writeReasons });
+    // Later changes score nothing, so a rollback or a fix since can't crowd out the deploy before.
     expect(list.mock.calls).toEqual([
-      ["acme/checkout", T - 24 * 3_600_000, NOW],
-      ["acme/platform", T - 24 * 3_600_000, NOW],
+      ["acme/checkout", T - 24 * 3_600_000, T + 15 * 60_000],
+      ["acme/platform", T - 24 * 3_600_000, T + 15 * 60_000],
     ]);
+    // Within the grace, the window ends now.
+    const early = vi.fn<ChangeSource["list"]>(async () => ({ candidates: [], partial: false }));
+    await findChanges(env, incident, REAL, { now: T + 5 * 60_000, sourceFor: () => stubSource(early) });
+    expect(early.mock.calls[0]).toEqual(["acme/checkout", T - 24 * 3_600_000, T + 5 * 60_000]);
     expect(result.found.map((found) => [found.where, found.simulated])).toEqual([["acme/platform", undefined]]);
     expect(result.detail).toBe("1 change worth a look in acme/checkout and acme/platform: commit 1234567");
   });

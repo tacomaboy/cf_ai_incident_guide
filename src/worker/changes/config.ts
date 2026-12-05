@@ -11,16 +11,19 @@ import { SIMULATED_REPOSITORY, SIMULATED_SERVICE } from "./fixture";
 import type { RepoScope } from "./types";
 
 /**
- * Read by casting env, like the channel secrets (see .dev.vars.example); they apply only to
- * CHANNELS_WORKSPACE's incidents. Set locally in .dev.vars, and in production with
- * `npx wrangler secret put`.
+ * Read by casting env, like the channel secrets (see .dev.vars.example). The token and the
+ * repositories apply only to CHANNELS_WORKSPACE's incidents. Set locally in .dev.vars, and in
+ * production with `npx wrangler secret put`.
  */
 export type ChangeSettings = {
   /** A fine-grained, read-only token (github_pat_...) for the mapped repositories. */
   GITHUB_TOKEN?: string;
   /** Which repositories each service lives in: "checkout=acme/checkout; payments=acme/platform:services/payments". */
   GITHUB_REPOSITORIES?: string;
-  /** How far back from the start to look, in hours: 1 to 168, default 24. */
+  /**
+   * How far back from the start to look, in hours: 1 to 168, default 24. For every workspace, the
+   * simulated history included.
+   */
   CHANGE_WINDOW_HOURS?: string | number;
 };
 

@@ -109,7 +109,7 @@ describe("githubSource", () => {
         `https://api.github.com/repos/${REPO}/commits?since=2026-12-04T10%3A00%3A00Z&until=2026-12-05T10%3A00%3A00Z&per_page=100`,
         `https://api.github.com/repos/${REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=30`,
         `https://api.github.com/repos/${REPO}/releases?per_page=20`,
-        `https://api.github.com/repos/${REPO}/deployments?per_page=30`,
+        `https://api.github.com/repos/${REPO}/deployments?per_page=100`,
         `https://api.github.com/repos/${REPO}/deployments/11/statuses?per_page=10`,
         `https://api.github.com/repos/${REPO}/deployments/13/statuses?per_page=10`,
       ].sort(),
@@ -148,6 +148,41 @@ describe("githubSource", () => {
       title: "Add cart item count to /health",
       description: "The health check now reports\ncarts with items.",
     });
+  });
+
+  it("reads the statuses of the newest production deployments up to the window's end, not later ones", async () => {
+    const after = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+    const calls = fakeGitHub((path) =>
+      path === "deployments"
+        ? Response.json([
+            // A rollback and a fix deployed after the window: they score nothing, so they mustn't use up the reads.
+            { id: 21, sha: SHA_OLD, environment: "production", production_environment: true, created_at: after(10) },
+            { id: 22, sha: SHA_FAILED, environment: "production", production_environment: true, created_at: after(5) },
+            ...(GITHUB.deployments as unknown[]),
+          ])
+        : undefined,
+    );
+    const { candidates } = await source().list(REPO, SINCE, NOW);
+    expect(calls.map(({ url }) => url.pathname).filter((path) => path.endsWith("/statuses"))).toEqual([
+      `/repos/${REPO}/deployments/11/statuses`,
+      `/repos/${REPO}/deployments/13/statuses`,
+    ]);
+    expect(candidates[0]).toMatchObject({ kind: "deploy", ref: "PR #48", deployedAt: before(2) });
+  });
+
+  it("calls a full page that reaches into the window partial, and one that reaches past it complete", async () => {
+    const pulls = (updated: string) =>
+      Array.from({ length: 30 }, (_, i) => ({ number: 100 + i, title: `PR ${i}`, body: null, merged_at: before(26 * 60), updated_at: updated, base: main }));
+    fakeGitHub((path) => (path === "pulls" ? Response.json(pulls(before(60))) : undefined));
+    expect((await source().list(REPO, SINCE, NOW)).partial).toBe(true);
+
+    fakeGitHub((path) => (path === "pulls" ? Response.json(pulls(before(25 * 60))) : undefined));
+    expect((await source().list(REPO, SINCE, NOW)).partial).toBe(false);
+
+    // Preview deployments filling the page could hide a production one in the window.
+    const previews = Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, sha: SHA_HEALTH, environment: "preview", created_at: before(i + 1) }));
+    fakeGitHub((path) => (path === "deployments" ? Response.json(previews) : undefined));
+    expect((await source().list(REPO, SINCE, NOW)).partial).toBe(true);
   });
 
   it("caps titles and descriptions", async () => {
