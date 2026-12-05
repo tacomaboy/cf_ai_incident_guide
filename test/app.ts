@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { vi } from "vitest";
-import type { ActivityItem, Incident, IncidentSnapshot } from "../src/shared/incident";
+import type { ActivityItem, Incident, IncidentSnapshot, SuspectedChange } from "../src/shared/incident";
 
 /**
  * The web app's requests, made to the Worker the way the browser makes them. Each test uses its
@@ -102,6 +102,38 @@ export async function settled(id: string): Promise<Incident> {
     },
     { timeout: 10_000, interval: 50 },
   );
+}
+
+/**
+ * Two changes worth a look, as a scan of the simulated GitHub history records them (#17): PR #48
+ * deployed 2 minutes before the start, and commit 3f9a2c1 50 minutes before it.
+ */
+export function sampleSuspects(startedAt: string): SuspectedChange[] {
+  const at = (minutes: number) => new Date(Date.parse(startedAt) + minutes * 60_000).toISOString();
+  const fixture = "https://github.com/tacomaboy/cf_ai_incident_guide/blob/main/src/worker/changes/fixture.ts";
+  const common = { source: "github", where: "acme/checkout", status: "suspected", simulated: true } as const;
+  return [
+    {
+      ...common,
+      kind: "deploy",
+      ref: "PR #48",
+      title: "checkout: lower payment provider timeout to 2s",
+      url: `${fixture}#pr-48`,
+      at: at(-2),
+      score: 0.98,
+      reason: "Lowers the payment provider timeout below its usual latency.",
+    },
+    {
+      ...common,
+      kind: "commit",
+      ref: "commit 3f9a2c1",
+      title: "Add cart item count to /health",
+      url: `${fixture}#commit-3f9a2c1`,
+      at: at(-50),
+      score: 0.48,
+      reason: "Only touches the health endpoint.",
+    },
+  ];
 }
 
 /** The incident's agent, for reaching inside it with runInDurableObject. */

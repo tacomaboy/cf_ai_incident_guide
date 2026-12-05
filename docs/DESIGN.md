@@ -297,7 +297,7 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
 - **Rejections go back to the model.** A tool that fails validation returns `{ ok: false, error }` instead of throwing, so the model reads the reason and can correct its call.
 - **Times carry the user's offset.** The browser sends its IANA time zone with each chat request. The system prompt gives the current local time and UTC offset, and asks for tool times like `2026-12-01T14:05:00-08:00`. Code rejects a time without an offset, a time in the future, or one more than 30 days old. A detection event moves the incident's start back when it is earlier.
-- **The record is in the prompt.** Each step's system prompt holds the current record (the last 20 timeline entries) and similar past incidents, rebuilt before every step, so the model sees its own changes and doesn't ask for what is already known.
+- **The record is in the prompt.** Each step's system prompt holds the current record (the last 20 timeline entries), similar past incidents and the top five changes worth a look (`changesWorthALook`: ref, title, when it landed relative to the start, reason and status; never the score, which would read as a probability), rebuilt before every step, so the model sees its own changes and doesn't ask for what is already known.
 
 **Guardrails added after testing (#5, #6).** Llama 3.3 kept the rules in the prompt only some of the time, so the consequential ones moved into code:
 
@@ -336,7 +336,9 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
   - **What everyone sees.** Each decision is a notice in the feed ("Sam confirmed they're on comms."). The model sees `rolesAwaitingConfirmation` and `rolesDeclined` in the record and treats a waiting role as answered, and the record-a-role hint (#33) skips a role the writer has already been asked to confirm.
   - Slack messages can propose roles. The named person confirms or rejects the proposal in the web view. Buttons in Slack are future work.
 
-**Built so far:** the eight record tools. `query_metrics` (#19), `find_recent_changes` and `mark_suspect` (#17) arrive with their integrations.
+- **Changes are confirmed only as stated (#17).** `mark_suspect` changes a change worth a look only when the person's latest message states that decision about that change (`suspectDecisionStated` in `src/worker/llm/stated.ts`). The message must name the change, by its ref ("PR 48", "#48", "pr#48"), a SHA prefix of 7 or more characters, its tag, its link, or a title word no other listed change has followed by "change", "deploy" and the like ("the timeout deploy"), and say what it is: confirmed ("PR 48 was the cause", "confirm PR #48", "the culprit"), ruled out ("rule out commit 3f9a2c1", "isn't it", "unrelated") or back on the list ("reopen", "put it back", "not ruled out"). Each change takes the words around it, so "PR 48 isn't it, commit 3f9a2c1 was the cause" decides both. Questions, negations and hedges ("Could PR 48 be it?", "can't confirm", "maybe", "I think", "check") decide nothing, and neither does the service's name ("checkout was the cause"). A "yes" counts after the Guide named only that change and asked one thing about it ("Should I confirm PR #48 as a cause?"), not after "does it line up?" or a choice. A rejected call tells the model to ask, or to point people to the buttons under Changes worth a look. `find_recent_changes` never scans inside the turn (see "Changes, from GitHub and Cloudflare").
+
+**Built so far:** the ten record tools. `query_metrics` (#19) arrives with its integration.
 
 **Model access.** The model is reached through `createAI` from the Agents SDK (`agents/models/ai-sdk`), which wraps the `AI` binding as an AI SDK provider. The older `workers-ai-provider` package says it is deprecated in favor of this. The model id lives in one place, `src/worker/llm/model.ts`.
 

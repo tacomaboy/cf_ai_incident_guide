@@ -22,6 +22,13 @@ export const DECISION_STATUS: Record<SuspectDecision, SuspectStatus> = {
   reopen: "suspected",
 };
 
+/** The decision that sets each status: what mark_suspect's status means. */
+export const STATUS_DECISION: Record<SuspectStatus, SuspectDecision> = {
+  confirmed: "confirm",
+  ruled_out: "rule_out",
+  suspected: "reopen",
+};
+
 export const STATUS_LABELS: Record<SuspectStatus, string> = {
   suspected: "Worth a look",
   confirmed: "Confirmed cause",
@@ -207,13 +214,14 @@ function refKey(ref: string): string {
   return ref.toLowerCase().replace(/\s*#\s*/g, " #").replace(/\s+/g, " ").trim();
 }
 
-function prNumber(change: SuspectedChange): number | undefined {
+/** The pull request a change is, or was deployed from: 48 for "PR #48". */
+export function prNumber(change: SuspectedChange): number | undefined {
   const number = /^PR #(\d+)$/.exec(change.ref)?.[1] ?? /\/pull\/(\d+)(?:$|[/?#])/.exec(change.url)?.[1];
   return number === undefined ? undefined : Number(number);
 }
 
 /** The change's SHA: the full one from a commit link when it has one, else the short one in its ref. */
-function changeSha(change: SuspectedChange): string | undefined {
+export function changeSha(change: SuspectedChange): string | undefined {
   return (
     /\/commit\/([0-9a-f]{7,40})(?:$|[/?#])/i.exec(change.url)?.[1] ??
     /^(?:commit|deploy) ([0-9a-f]{7,40})$/i.exec(change.ref)?.[1]

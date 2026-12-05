@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
-import { agent, chat, feed, newClient, newId, postChat, record, request, settled, WORKSPACE } from "./app";
+import { agent, chat, feed, newClient, newId, postChat, record, request, sampleSuspects, settled, WORKSPACE } from "./app";
 import { fakeWorkersAI } from "./fake-ai";
 
 /**
@@ -188,6 +188,74 @@ describe("chat turns", () => {
     await chat(id, "Checkout is down");
 
     expect(await feed(id)).toContain("warning: Workers AI couldn't produce a reply just now. Send your message again.");
+  });
+});
+
+describe("changes worth a look (#17)", () => {
+  /** Opens an incident with no service yet, then gives it the two sample changes. */
+  async function withSuspects(id: string) {
+    await chat(id, "Checkout is failing for everyone", { author: "Sam" });
+    await settled(id);
+    await inside(id, (instance) => {
+      instance.setState({ ...instance.state, suspectedChanges: sampleSuspects(instance.state.startedAt) });
+    });
+  }
+
+  it("shows the model the changes as leads, by ref and without scores", async () => {
+    const ai = fakeWorkersAI();
+    const id = newId();
+    await withSuspects(id);
+
+    await chat(id, "Anything new?", { author: "Sam" });
+
+    const system = String(ai.chats.at(-1)?.messages[0]?.content);
+    expect(system).toContain('"changesWorthALook"');
+    expect(system).toContain('"ref": "PR #48"');
+    expect(system).toContain('"timing": "2 min before the start"');
+    expect(system).not.toContain('"score"');
+    expect(system).toContain("never the cause unless their status is confirmed");
+  });
+
+  it("marks a change only when the person said so", async () => {
+    fakeWorkersAI([
+      { text: "Which service is it?" },
+      { calls: [{ name: "mark_suspect", args: { change: "commit 3f9a2c1", status: "ruled_out" } }] },
+      { text: "Ruled out." },
+      { calls: [{ name: "mark_suspect", args: { change: "PR #48", status: "confirmed" } }] },
+      { text: "It landed 2 minutes before the start. Should I confirm PR #48 as a cause?" },
+      { calls: [{ name: "mark_suspect", args: { change: "PR #48", status: "confirmed" } }] },
+      { text: "Is the status identified now?" },
+    ]);
+    const id = newId();
+    await withSuspects(id);
+
+    const ruledOut = await chat(id, "Rule out commit 3f9a2c1, it's unrelated", { author: "Sam" });
+    expect(ruledOut.body).toContain("Sam ruled out commit 3f9a2c1.");
+    expect((await record(id)).suspectedChanges[1]).toMatchObject({ status: "ruled_out", decidedBy: "Sam" });
+
+    const asked = await chat(id, "Could PR 48 be it?", { author: "Sam" });
+    expect(asked.body).toContain("Nobody said PR #48 is a cause");
+    expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "suspected" });
+
+    // "yes" to the Guide's question about confirming it is the person saying so.
+    const agreed = await chat(id, "yes", { author: "Ana" });
+    expect(agreed.body).toContain("Ana confirmed PR #48 as a cause.");
+    expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Ana" });
+  });
+
+  it("asks for the service before checking recent changes", async () => {
+    fakeWorkersAI([
+      { text: "Which service is it?" },
+      { calls: [{ name: "find_recent_changes", args: {} }] },
+      { text: "Which service is affected?" },
+    ]);
+    const id = newId();
+    await chat(id, "Checkout is failing for everyone");
+    await settled(id);
+
+    const reply = await chat(id, "What changed recently?");
+
+    expect(reply.body).toContain("No service is recorded yet");
   });
 });
 

@@ -61,7 +61,7 @@ import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
-import { roleStated, severitiesStated, statedButUnrecorded } from "../llm/stated";
+import { roleStated, severitiesStated, statedButUnrecorded, suspectDecisionStated } from "../llm/stated";
 import { parseTime, recordTools, userAskedToResolve, type RecordAccess, type ToolResult } from "../llm/tools";
 import { acknowledgeResponder, addResponderMentions, requestedResponders } from "../responder-requests";
 
@@ -379,6 +379,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         mayResolve: userAskedToResolve(typed, lastReplyText),
         severitiesStated: severitiesStated(typed, lastReplyText),
         mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
+        suspectDecision: (change) => suspectDecisionStated(typed, lastReplyText, change, this.state.suspectedChanges),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -999,7 +1000,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
   }
 
-  private slackTools(message: SlackMessage, mayResolve = false) {
+  private slackTools(
+    message: SlackMessage,
+    mayResolve = false,
+    suspectDecision = (change: SuspectedChange) => suspectDecisionStated(message.text, "", change, this.state.suspectedChanges),
+  ) {
     const at = new Date(message.at);
     return recordTools(this.record, {
       source: "slack",
@@ -1008,6 +1013,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       mayResolve,
       severitiesStated: severitiesStated(message.text, ""),
       mayAssignRole: (role, person) => roleStated(role, person, message.text, "", message.author),
+      suspectDecision,
     });
   }
 

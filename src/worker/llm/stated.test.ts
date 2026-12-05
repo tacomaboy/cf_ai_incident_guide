@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { roleStated, severitiesStated, statedButUnrecorded } from "./stated";
+import type { SuspectedChange } from "../../shared/incident";
+import { roleStated, severitiesStated, statedButUnrecorded, suspectDecisionStated } from "./stated";
 
 const suggestion = "I'd call this SEV1: every customer is affected. Who is running the incident?";
 const askIc = "Who is running the incident?";
@@ -690,5 +691,145 @@ describe("statedButUnrecorded with a role-taking phrase", () => {
     expect(statedButUnrecorded({ severity: null, roles: {} }, "I'm taking over as IC", "", "Priya")).toEqual([
       "Priya as incident commander",
     ]);
+  });
+});
+
+describe("suspectDecisionStated", () => {
+  const base = { source: "github", where: "acme/checkout", at: "2026-12-05T10:00:00.000Z", score: 0.5, reason: "", status: "suspected" } as const;
+  const pr48: SuspectedChange = {
+    ...base,
+    kind: "deploy",
+    ref: "PR #48",
+    title: "checkout: lower payment provider timeout to 2s",
+    url: "https://github.com/acme/checkout/pull/48",
+  };
+  const health: SuspectedChange = {
+    ...base,
+    kind: "commit",
+    ref: "commit 3f9a2c1",
+    title: "Add cart item count to /health",
+    url: "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567",
+  };
+  const release: SuspectedChange = {
+    ...base,
+    kind: "release",
+    ref: "v1.8.0",
+    title: "Cart and pricing updates",
+    url: "https://github.com/acme/checkout/releases/tag/v1.8.0",
+  };
+  const listed = [pr48, health, release];
+  const stated = (message: string, change: SuspectedChange, previous = "") =>
+    suspectDecisionStated(message, previous, change, listed);
+
+  it.each([
+    ["rule out commit 3f9a2c1", health],
+    ["the health change is unrelated", health],
+    ["PR 48 isn't it", pr48],
+    ["PR #48 wasn't the cause.", pr48],
+    ["3f9a2c1 has nothing to do with it", health],
+    ["v1.8.0 is a red herring", release],
+    ["Rule out commit 3f9a2c1, it's unrelated", health],
+    ["pr#48 is not related", pr48],
+  ])("reads %j as ruling out", (message, change) => {
+    expect(stated(message, change)).toBe("ruled_out");
+  });
+
+  it.each([
+    ["PR 48 was the cause", pr48],
+    ["the timeout deploy was the culprit", pr48],
+    ["confirm PR #48", pr48],
+    ["Confirmed: #48 caused it.", pr48],
+    ["No, PR 48 was the cause", pr48],
+    ["That's not it, PR 48 was the cause", pr48],
+    ["Root cause is PR 48 (the timeout change)", pr48],
+    ["https://github.com/acme/checkout/pull/48 is the cause", pr48],
+  ])("reads %j as confirming", (message, change) => {
+    expect(stated(message, change)).toBe("confirmed");
+  });
+
+  it.each([
+    ["put PR 48 back on the list", pr48],
+    ["reopen commit 3f9a2c1", health],
+    ["PR 48 isn't ruled out yet", pr48],
+    ["3f9a2c1 is still a suspect", health],
+  ])("reads %j as putting it back", (message, change) => {
+    expect(stated(message, change)).toBe("suspected");
+  });
+
+  it.each([
+    "Could PR 48 be it?",
+    "Was it the timeout deploy",
+    "maybe the timeout deploy",
+    "maybe the timeout deploy was the cause",
+    "not sure about PR 48",
+    "I think PR 48 was the cause",
+    "PR 48 might be the cause",
+    "PR 48 isn't confirmed",
+    "We can't confirm PR 48 yet",
+    "can you check whether PR 48 was the cause",
+    "if PR 48 was the cause we should roll back",
+    "PR 48 landed 2 minutes before the start",
+    "Don't reopen PR 48",
+    "We can't rule out PR 48",
+  ])("reads no decision about PR 48 in %j", (message) => {
+    expect(stated(message, pr48)).toBeNull();
+  });
+
+  it("needs the change named", () => {
+    expect(stated("That was the cause", pr48)).toBeNull();
+    expect(stated("It's unrelated", health)).toBeNull();
+    // Only the service's name, or a title word with no "change" after it, names nothing.
+    expect(stated("checkout was the cause", pr48)).toBeNull();
+    expect(stated("the payment provider is down, that's the cause", pr48)).toBeNull();
+    // Another change, not this one.
+    expect(stated("PR 99 was the cause", pr48)).toBeNull();
+  });
+
+  it("gives each change in a message its own decision", () => {
+    const message = "PR 48 was the cause. Commit 3f9a2c1 is unrelated.";
+    expect(stated(message, pr48)).toBe("confirmed");
+    expect(stated(message, health)).toBe("ruled_out");
+
+    const oneSentence = "PR 48 isn't it, commit 3f9a2c1 was the cause";
+    expect(stated(oneSentence, pr48)).toBe("ruled_out");
+    expect(stated(oneSentence, health)).toBe("confirmed");
+
+    const unknownFirst = "PR 99 is unrelated, PR 48 was the cause";
+    expect(stated(unknownFirst, pr48)).toBe("confirmed");
+
+    expect(stated("Confirm PR 48 and rule out commit 3f9a2c1", pr48)).toBe("confirmed");
+    expect(stated("Confirm PR 48 and rule out commit 3f9a2c1", health)).toBe("ruled_out");
+    expect(stated("PR 48 is fine but commit 3f9a2c1 was the cause", pr48)).toBeNull();
+    expect(stated("PR 48 was the cause, not commit 3f9a2c1", health)).toBeNull();
+    expect(stated("Not PR 48, commit 3f9a2c1 was the cause", pr48)).toBeNull();
+  });
+
+  it("shares one decision across changes listed together", () => {
+    expect(stated("PR 48 and commit 3f9a2c1 are both unrelated", pr48)).toBe("ruled_out");
+    expect(stated("Rule out commit 3f9a2c1 and v1.8.0", release)).toBe("ruled_out");
+    expect(stated("Rule out v1.8.0, commit 3f9a2c1 and PR 48", pr48)).toBe("ruled_out");
+    expect(stated("Rule out commit 3f9a2c1 and v1.8.0, PR 48 was the cause", pr48)).toBe("confirmed");
+  });
+
+  it("takes a later sentence over an earlier one", () => {
+    expect(stated("PR 48 isn't it. Actually PR 48 was the cause.", pr48)).toBe("confirmed");
+  });
+
+  it("takes yes after the Guide asked to confirm or rule out one change", () => {
+    const askConfirm = "PR #48 lowered the payment provider timeout 2 min before the start. Should I confirm it as a cause?";
+    expect(stated("yes", pr48, askConfirm)).toBe("confirmed");
+    expect(stated("Yes, go ahead", pr48, askConfirm)).toBe("confirmed");
+    expect(stated("yes", health, askConfirm)).toBeNull();
+    expect(stated("yes", health, "Commit 3f9a2c1 only touched /health. Want me to rule it out?")).toBe("ruled_out");
+    expect(stated("yes", pr48, "Was PR #48 the cause?")).toBe("confirmed");
+  });
+
+  it("takes no yes after an unrelated or open question", () => {
+    expect(stated("yes", pr48, "Who is running the incident?")).toBeNull();
+    expect(stated("yes", pr48, "PR #48 landed 2 min before the start. Does that line up with what you see?")).toBeNull();
+    expect(stated("yes", pr48, "Should I confirm PR #48 as a cause, or rule it out?")).toBeNull();
+    expect(stated("yes", pr48, "Should I confirm PR #48 or commit 3f9a2c1 as the cause?")).toBeNull();
+    expect(stated("yes, I'm not sure", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
+    expect(stated("maybe", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
   });
 });

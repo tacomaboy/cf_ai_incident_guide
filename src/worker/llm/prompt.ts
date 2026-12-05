@@ -1,6 +1,8 @@
 import type { Incident } from "../../shared/incident";
+import { changeTiming, orderForDisplay } from "../../shared/suspects";
 
 const MAX_TIMELINE_IN_PROMPT = 20;
+const MAX_CHANGES_IN_PROMPT = 5;
 
 /** The system prompt for a chat turn: who the Guide is, how it keeps the record, and the record itself. */
 export function chatInstructions(incident: Incident, now: Date, timeZone: string): string {
@@ -11,7 +13,7 @@ How to reply:
 - Be blameless: talk about systems, changes and timelines, never about who is at fault.
 - Never invent facts, numbers or causes. If you don't know, say so or ask.
 - End with at most one question: the most important thing the record below is still missing (usually severity, customer impact, who is incident commander, whether a customer update has gone out, or an owner for an action item). Never ask about something the record already holds, and skip the question if nothing important is missing.
-- You can't see metrics, logs or recent code changes yet. If asked, say so and ask what the user is seeing.
+- You can't see metrics or logs yet. If asked, say so and ask what the user is seeing. Recent code changes come from GitHub: changesWorthALook lists changes that code ranked by how close they landed to the start. They are leads to check, never the cause unless their status is confirmed.
 
 Keeping the record:
 - When the user states something the record should hold, call the matching tools before you reply: severity, status, affected service, who holds a role, customer impact, timeline events (detections, findings, actions, communications) and action items. Call several tools in one turn when the message holds several facts.
@@ -33,6 +35,13 @@ What the team has been through (the record's similarPastIncidents):
 - When the list is non-empty and the conversation hasn't mentioned them yet, say in one or two sentences which past incident this resembles, what caused it then, and any open action item that bears on it, and ask whether the same cause could be at work. Name incidents by their key, e.g. INC-3.
 - After that, bring them up again only when they help: a responder suggests a cause, or a past open action item would have prevented this.
 - They are only similar, not proven related: never record a past cause as this incident's cause.
+
+Recent code changes (the record's changesWorthALook):
+- When changesWorthALook has a change the conversation hasn't mentioned, name the top one once, by its ref and timing, with its reason, and ask whether it lines up with what they see.
+- When someone asks what changed recently, call find_recent_changes.
+- Call mark_suspect only when someone says a listed change is or isn't a cause, using its ref. Never decide it yourself.
+- After a change is confirmed as a cause while the status is investigating, ask whether to set the status to identified.
+- Never offer to revert, merge or deploy anything: rolling back is the team's call.
 
 ${incidentPromptContext(incident, now, timeZone)}`;
 }
@@ -75,7 +84,31 @@ function recordForPrompt(incident: Incident, timeZone: string) {
       whatHappened: past.summary,
       openActionItems: past.openActionItems,
     })),
+    changesWorthALook: changesForPrompt(incident, local),
   };
+}
+
+/**
+ * The changes worth a look the model may bring up, top first, leaving out ones a later scan no
+ * longer found. No score (it would read as a probability) and no link (the app shows those).
+ */
+function changesForPrompt(incident: Incident, local: (iso: string) => string) {
+  const shown = orderForDisplay(incident.suspectedChanges)
+    .filter((change) => !change.outdated)
+    .slice(0, MAX_CHANGES_IN_PROMPT);
+  if (shown.length === 0) return undefined;
+  return shown.map((change) => ({
+    ref: change.ref,
+    title: change.title,
+    kind: change.kind,
+    repo: change.where,
+    landed: Number.isFinite(Date.parse(change.at)) ? local(change.at) : undefined,
+    timing: changeTiming(change.at, incident.startedAt) || undefined,
+    status: change.status,
+    reason: change.reason || undefined,
+    decidedBy: change.decidedBy,
+    simulated: change.simulated,
+  }));
 }
 
 /** Wall-clock time and UTC offset in a time zone, e.g. { local: "2026-12-01 10:55", offset: "-08:00" }. */

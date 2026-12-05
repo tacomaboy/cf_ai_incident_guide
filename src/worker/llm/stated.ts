@@ -1,5 +1,14 @@
-import { ROLES, SEVERITIES, type Incident, type Role, type Severity } from "../../shared/incident";
+import {
+  ROLES,
+  SEVERITIES,
+  type Incident,
+  type Role,
+  type Severity,
+  type SuspectedChange,
+  type SuspectStatus,
+} from "../../shared/incident";
 import { UNNAMED_WRITER, samePerson } from "../../shared/roles";
+import { changeSha, prNumber } from "../../shared/suspects";
 
 /**
  * What a person actually stated, read from their latest message (and, for a short answer, the
@@ -829,4 +838,285 @@ export function statedButUnrecorded(
     }
   }
   return missing;
+}
+
+// ---- Changes worth a look (#17) ----
+
+/**
+ * Words that make a sentence tentative ("maybe", "I think", "if"), or a request to look ("check PR
+ * 48", "can you look at the timeout deploy"). Such a sentence decides nothing about a change.
+ */
+const HEDGES =
+  /\b(?:maybe|might|could|possibly|probably|perhaps|likely|unlikely|potentially|presumably|not sure|unsure|i think|i guess|i suspect|i believe|i wonder|wondering|seems?|looks like|appears?|if|whether|unless|in case)\b|(?:^|[,:]\s*|\b(?:you|we|i|i'll|we'll|let's|let me|please|to|should|can|will|still|go)\s+)(?:check|look(?:ing)?\s+(?:at|into))\b/i;
+
+/** A sentence that asks even without a question mark: "Was it PR 48", "Could the timeout deploy be it". */
+const QUESTION_OPENER = /^\s*(?:is|are|was|were|could|would|should|did|does|do|has|have|might|may|will|can(?!\s+confirm))\b/i;
+
+/** "Not ruled out", "hasn't been ruled out": back under suspicion. */
+const NOT_RULED_OUT = /\b(?:not|never)\s+(?:been\s+|yet\s+)?ruled\s+out\b|n't\s+(?:been\s+|yet\s+)?ruled\s+out\b/i;
+
+/** Saying a change isn't the cause, in words that carry their own "not": "isn't it", "not the cause". */
+const NOT_IT =
+  /\b(?:not|never|isn't|wasn't|aren't|weren't)\s+(?:it|the one|(?:the |a )?(?:root )?(?:cause|culprit|problem|issue)|related|relevant|involved|to blame)\b|\b(?:didn't|did not|doesn't|does not|couldn't|could not|can't|cannot)\s+(?:have\s+)?caused?\b|\bnothing to do with\b/i;
+
+/** Ruling a change out: "rule out", "unrelated". Counts only when not negated ("can't rule it out"). */
+const RULE_OUT = /\brul(?:e|ed|es|ing)\s+(?:(?:it|that|this|them|those|these|both)\s+)?out\b|\bunrelated\b|\birrelevant\b|\bred herring\b/gi;
+
+/** Putting a change back on the list: "reopen", "put it back". Counts only when not negated. */
+const REOPEN = /\breopen(?:ed|s|ing)?\b|\bput\s+(?:(?:it|that|this|them)\s+)?back\b|\bback on the list\b|\bstill (?:a )?suspect(?:ed)?\b/gi;
+
+/** Confirming a change as a cause: "confirm", "was the cause", "the culprit". Counts only when not negated. */
+const CONFIRM =
+  /\bconfirm(?:ed|s|ing)?\b|(?:\b(?:is|was|are|were|be|been|as)|'s)\s+(?:(?:definitely|clearly|certainly|really|actually|indeed)\s+)?(?:(?:the|a|one|our)\s+)?(?:(?:root|main|real|actual)\s+)?cause\b|\b(?:root\s+)?cause\s+(?:is|was)\b|\bculprit\b|\bcaused\b|\bto blame\b|\bthat'?s (?:it|the one)\b|\bthis is (?:it|the one)\b/gi;
+
+/** In the Guide's question, what it asked to do with a change. */
+const ASKED: Record<SuspectStatus, RegExp> = {
+  confirmed: /\bconfirm\w*|\b(?:the|a)\s+(?:root\s+)?cause\b|\bculprit\b/i,
+  ruled_out: /\brul(?:e|ed|ing)\s+(?:\S+\s+){0,3}?out\b|\bunrelated\b/i,
+  suspected: /\breopen\w*|\bback on the list\b|\bput\s+(?:\S+\s+){0,3}?back\b/i,
+};
+
+/**
+ * How a change is named by its ref: "PR 48", "#48", "pr#48", a SHA of 7 or more characters
+ * ("commit 3f9a2c1"), a tag ("v1.8.0", "release 1.8.0").
+ */
+const REF_PATTERN =
+  /\b(?:pr|pull request|pull)\s*#?\s*(?<pr>\d+)\b|(?<![\w/#])#(?<hash>\d+)\b|\b(?:(?:commit|deploy|sha)\s+)?(?<sha>(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40})\b|(?:\b(?:release|tag)\s+)?(?<![\w.])(?<tag>v\d+(?:\.\d+){1,3}|\d+\.\d+\.\d+)(?!\w|\.\d)/gi;
+
+/** Words after a title word that make it name a change: "the timeout deploy", "the health change". */
+const CHANGE_NOUNS = new Set(
+  "change changes deploy deploys deployment pr prs pull commit commits release fix patch update merge one".split(" "),
+);
+
+/** Title words too general to name a change. */
+const COMMON_TITLE_WORDS = new Set(
+  "about after again before change changes commit deploy merge release update updates added adds remove removes fixes fixed".split(" "),
+);
+
+/** Words that may stand with a change in a list without deciding anything: "PR 48 and the health change". */
+const BARE_WORDS = new Set(["and", "both", "also", "the", "plus", "too", "as", "well", "&", "+", "/"]);
+/** What may come between two changes listed together: "PR 48 and commit 3f9a2c1", "v1.8.0, PR 48". */
+const JOINERS = new Set([",", "and", "&", "+", "/", "plus", "also", "both", "the"]);
+
+/** Where one change's part of a sentence ends and the next one's begins. */
+const SPLITTER = /,|;|:|—|–|\s-\s|\b(?:and|while|whereas|so|then|plus|or)\b/gi;
+
+/** Where a sentence names a listed change, and which ones it could be (none: some other change). */
+type Mention = { start: number; end: number; urls: string[] };
+
+/**
+ * What the person's latest message says about `change`, one of the changes worth a look in
+ * `listed`: that it is a cause (confirmed), that it isn't (ruled_out), or that it should be back
+ * on the list (suspected). Null when it says nothing for sure. Llama 3.3 has acted on guesses
+ * before (#31, #37), so mark_suspect may only set what this returns.
+ *
+ * A sentence counts only when it names the change: its ref ("PR 48", "#48", "pr#48"), a SHA
+ * prefix of 7 or more characters, its tag, its link, or a word of its title that no other listed
+ * change's title has, followed by "change", "deploy" or the like ("the timeout deploy"). It must
+ * state the decision ("rule out commit 3f9a2c1", "PR 48 was the cause", "put PR 48 back on the
+ * list"); questions, negations and hedges ("maybe", "might", "not sure", "check") count for
+ * nothing. Each change takes the words around it, so "PR 48 isn't it, commit 3f9a2c1 was the
+ * cause" decides both, and a later sentence wins over an earlier one. The other way is agreeing
+ * ("yes") right after the Guide named only this change and asked to confirm it or rule it out.
+ */
+export function suspectDecisionStated(
+  message: string,
+  previousGuideReply: string,
+  change: SuspectedChange,
+  listed: readonly SuspectedChange[],
+): SuspectStatus | null {
+  const titles = titleWords(listed);
+  let stated: SuspectStatus | null = null;
+  for (const clause of decisionClauses(message)) stated = clauseDecision(clause, change, listed, titles) ?? stated;
+  return stated ?? agreedTo(message, previousGuideReply, change, listed, titles);
+}
+
+/** Sentences and the halves of "X but Y". A "." splits only before a space, so "v1.8.0" stays whole. */
+function decisionClauses(text: string): string[] {
+  return plain(text)
+    .split(/(?<=[!?;])\s*|(?<=\.)\s+|\n+/)
+    .flatMap((sentence) => sentence.split(/\s+but\s+/i))
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+}
+
+function clauseDecision(
+  clause: string,
+  change: SuspectedChange,
+  listed: readonly SuspectedChange[],
+  titles: Map<string, string[]>,
+): SuspectStatus | null {
+  if (clause.includes("?") || QUESTION_OPENER.test(clause) || HEDGES.test(clause)) return null;
+  const mentions = mentionsIn(clause, listed, titles);
+  if (!mentions.some((mention) => mention.urls.includes(change.url))) return null;
+
+  // The mentions blanked out, so a title word or a SHA can't read as a decision.
+  let masked = clause;
+  for (const { start, end } of mentions) masked = masked.slice(0, start) + " ".repeat(end - start) + masked.slice(end);
+  const segments = segmentsOf(clause, mentions);
+  const own = segments.map(({ start, end }) => statedIn(masked.slice(start, end)));
+  const bare = segments.map(({ start, end }) => wordsOf(masked.slice(start, end)).every((word) => BARE_WORDS.has(word)));
+  const joined = (i: number) =>
+    wordsOf(clause.slice(mentions[i]!.end, mentions[i + 1]!.start)).every((word) => JOINERS.has(word));
+
+  // A change listed with no words of its own takes its neighbour's: "rule out PR 48 and commit
+  // 3f9a2c1" (the one before), "PR 48 and commit 3f9a2c1 are unrelated" (the one after).
+  const decided = [...own];
+  for (let i = 1; i < decided.length; i += 1) {
+    if (decided[i] === null && bare[i] && joined(i - 1)) decided[i] = decided[i - 1] ?? null;
+  }
+  for (let i = decided.length - 2; i >= 0; i -= 1) {
+    if (decided[i] === null && bare[i] && joined(i)) decided[i] = decided[i + 1] ?? null;
+  }
+  let stated: SuspectStatus | null = null;
+  for (let i = 0; i < mentions.length; i += 1) {
+    if (mentions[i]!.urls.includes(change.url)) stated = decided[i] ?? stated;
+  }
+  return stated;
+}
+
+/** The decision a stretch of text states, with the change it is about blanked out. */
+function statedIn(text: string): SuspectStatus | null {
+  if (NOT_RULED_OUT.test(text)) return "suspected";
+  if (NOT_IT.test(text)) return "ruled_out";
+  const said = (pattern: RegExp) => [...text.matchAll(pattern)].some((match) => !negated(text, match.index));
+  if (said(RULE_OUT)) return "ruled_out";
+  if (said(REOPEN)) return "suspected";
+  if (said(CONFIRM)) return "confirmed";
+  return null;
+}
+
+/**
+ * The stretch of the clause each mention's decision is read from: up to the commas around it, and
+ * between two mentions, up to the last "and", comma or the like between them.
+ */
+function segmentsOf(clause: string, mentions: Mention[]): { start: number; end: number }[] {
+  const cuts = mentions.slice(1).map((next, i) => {
+    const from = mentions[i]!.end;
+    const last = [...clause.slice(from, next.start).matchAll(SPLITTER)].at(-1);
+    return last ? from + last.index : next.start;
+  });
+  return mentions.map((mention, i) => {
+    const commaBefore = clause.lastIndexOf(",", mention.start - 1);
+    const commaAfter = clause.indexOf(",", mention.end);
+    return {
+      start: Math.max(i > 0 ? cuts[i - 1]! : 0, commaBefore + 1),
+      end: Math.min(i < cuts.length ? cuts[i]! : clause.length, commaAfter < 0 ? clause.length : commaAfter),
+    };
+  });
+}
+
+/** Lower-case words and the symbols that join them. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}']+|[,&+/]/gu) ?? [];
+}
+
+/** Where the text names a change, in order; one change named twice in a row ("PR 48 (the timeout change)") is one mention. */
+function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Map<string, string[]>): Mention[] {
+  const found: Mention[] = [];
+  for (const change of listed) {
+    for (let at = text.indexOf(change.url); change.url && at >= 0; at = text.indexOf(change.url, at + 1)) {
+      found.push({ start: at, end: at + change.url.length, urls: [change.url] });
+    }
+  }
+  for (const match of text.matchAll(REF_PATTERN)) {
+    found.push({ start: match.index, end: match.index + match[0].length, urls: refTargets(match.groups ?? {}, listed) });
+  }
+  const words = [...text.matchAll(/[\p{L}\p{N}']+/gu)];
+  words.forEach((word, i) => {
+    const urls = titles.get(titleKey(word[0]));
+    const noun = [i + 1, i + 2].find((k) => CHANGE_NOUNS.has(words[k]?.[0].toLowerCase() ?? ""));
+    if (!urls || noun === undefined) return;
+    const last = words[noun]![0].toLowerCase() === "pull" && words[noun + 1]?.[0].toLowerCase() === "request" ? noun + 1 : noun;
+    found.push({ start: word.index, end: words[last]!.index + words[last]![0].length, urls });
+  });
+
+  const mentions: Mention[] = [];
+  for (const mention of found.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    const previous = mentions.at(-1);
+    if (previous && mention.start < previous.end) continue;
+    const between = previous ? text.slice(previous.end, mention.start) : "";
+    if (previous && sameTargets(previous, mention) && !new RegExp(SPLITTER.source, "i").test(between)) {
+      previous.end = mention.end;
+    } else {
+      mentions.push({ ...mention });
+    }
+  }
+  return mentions;
+}
+
+function sameTargets(a: Mention, b: Mention): boolean {
+  return a.urls.length > 0 && a.urls.length === b.urls.length && a.urls.every((url) => b.urls.includes(url));
+}
+
+/** The listed changes a ref could be: a PR number, a SHA prefix or a tag. */
+function refTargets(groups: Record<string, string | undefined>, listed: readonly SuspectedChange[]): string[] {
+  const number = groups.pr ?? groups.hash;
+  const sha = groups.sha?.toLowerCase();
+  const tag = groups.tag === undefined ? undefined : bareTag(groups.tag);
+  return listed
+    .filter((change) => {
+      if (number !== undefined) return prNumber(change) === Number(number);
+      if (sha !== undefined) {
+        const own = changeSha(change);
+        return own !== undefined && (own.startsWith(sha) || sha.startsWith(own));
+      }
+      return tag !== undefined && change.kind === "release" && bareTag(change.ref) === tag;
+    })
+    .map((change) => change.url);
+}
+
+function bareTag(tag: string): string {
+  return tag.replace(/^(?:release|tag)\s+/i, "").replace(/^v(?=\d)/i, "").toLowerCase();
+}
+
+/** A title word as compared: lower case, without a plural "s" ("timeouts" is "timeout"). */
+function titleKey(word: string): string {
+  const lower = word.toLowerCase().replace(/'s$/, "");
+  return lower.length > 5 && lower.endsWith("s") ? lower.slice(0, -1) : lower;
+}
+
+/**
+ * Words of 5 or more letters that only one listed change's title has, each with that change's
+ * url. Words of its repository ("checkout" in acme/checkout) are left out: they name the service.
+ */
+function titleWords(listed: readonly SuspectedChange[]): Map<string, string[]> {
+  const owners = new Map<string, Set<string>>();
+  for (const change of listed) {
+    const repo = new Set((change.where.toLowerCase().match(/\p{L}+/gu) ?? []).map(titleKey));
+    for (const word of change.title.match(/\p{L}+/gu) ?? []) {
+      const key = titleKey(word);
+      if (word.length < 5 || COMMON_TITLE_WORDS.has(key) || repo.has(key)) continue;
+      owners.set(key, (owners.get(key) ?? new Set()).add(change.url));
+    }
+  }
+  const unique = new Map<string, string[]>();
+  for (const [word, urls] of owners) if (urls.size === 1) unique.set(word, [...urls]);
+  return unique;
+}
+
+/**
+ * A plain "yes" right after the Guide named only this change and asked one thing about it ("Should
+ * I confirm PR #48 as a cause?"): what it asked. Not when the question offered a choice ("confirm
+ * it or rule it out?"), or the answer hedges, negates or asks back.
+ */
+function agreedTo(
+  message: string,
+  reply: string,
+  change: SuspectedChange,
+  listed: readonly SuspectedChange[],
+  titles: Map<string, string[]>,
+): SuspectStatus | null {
+  const text = plain(message);
+  if (!reply.trim() || !AGREES.test(text) || text.includes("?") || HEDGES.test(text) || NEGATION.test(text)) return null;
+  const named = mentionsIn(plain(reply), listed, titles);
+  if (!named.some((mention) => mention.urls.includes(change.url))) return null;
+  if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
+  const asked = sentences(reply)
+    .filter((sentence) => sentence.asks || /\blet me know\b/i.test(sentence.text))
+    .map((sentence) => sentence.text)
+    .join(" ");
+  if (/\bor\b/i.test(asked)) return null;
+  const what = (Object.keys(ASKED) as SuspectStatus[]).filter((status) => ASKED[status].test(asked));
+  return what.length === 1 ? what[0]! : null;
 }
