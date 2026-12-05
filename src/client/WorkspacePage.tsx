@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { deleteWorkspace, formatDateTime, workspaceId, newIncidentId, incidentPath, teamPath } from "./api";
 import type { IncidentSummary, TeamSnapshot } from "./api";
 
@@ -30,9 +30,84 @@ function DeleteWorkspace() {
   );
 }
 
-export function WorkspacePage() {
+type WorkspaceProfile = {
+  name: string;
+  onSaveName: (name: string) => string | undefined;
+};
+
+function WorkspaceNameForm({
+  name,
+  onSaveName,
+  onClose,
+  returningToIncident,
+}: WorkspaceProfile & { onClose?: () => void; returningToIncident?: boolean }) {
+  const [draft, setDraft] = useState(name);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!onSaveName(draft)) {
+      setProblem("Enter a name to continue.");
+      return;
+    }
+    onClose?.();
+  };
+
+  return (
+    <form className="workspace-name-form" onSubmit={submit}>
+      {returningToIncident && <p className="muted">Enter your name to open the shared incident.</p>}
+      <label htmlFor="workspace-name">Display name</label>
+      <div className="workspace-name-actions">
+        <input
+          id="workspace-name"
+          autoComplete="name"
+          autoFocus
+          maxLength={40}
+          required
+          value={draft}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? "workspace-name-error" : undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setProblem(null);
+          }}
+        />
+        <button type="submit" className="primary">{onClose ? "Save name" : "Continue"}</button>
+        {onClose && <button type="button" className="secondary" onClick={onClose}>Cancel</button>}
+      </div>
+      {problem && <p id="workspace-name-error" className="job-error" role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+export function WorkspacePage({ name, onSaveName, returningToIncident }: WorkspaceProfile & { returningToIncident?: boolean }) {
+  return (
+    <main className="workspace">
+      <header className="workspace-header">
+        <h1>Incident Guide</h1>
+        <p className="tagline">An AI teammate for whoever is running the incident.</p>
+        {name && (
+          <button type="button" className="primary" onClick={() => window.location.assign(incidentPath(newIncidentId()))}>
+            New incident
+          </button>
+        )}
+      </header>
+
+      {name ? (
+        <WorkspaceDashboard name={name} onSaveName={onSaveName} />
+      ) : (
+        <section className="workspace-identity" aria-label="Set your display name">
+          <WorkspaceNameForm name="" onSaveName={onSaveName} returningToIncident={returningToIncident} />
+        </section>
+      )}
+    </main>
+  );
+}
+
+function WorkspaceDashboard({ name, onSaveName }: WorkspaceProfile) {
   const [incidents, setIncidents] = useState<IncidentSummary[] | null>(null);
   const [error, setError] = useState<boolean>(false);
+  const [editingName, setEditingName] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,14 +132,17 @@ export function WorkspacePage() {
   const empty = incidents !== null && incidents.length === 0;
 
   return (
-    <main className="workspace">
-      <header className="workspace-header">
-        <h1>Incident Guide</h1>
-        <p className="tagline">An AI teammate for whoever is running the incident.</p>
-        <button type="button" className="primary" onClick={() => window.location.assign(incidentPath(newIncidentId()))}>
-          New incident
-        </button>
-      </header>
+    <>
+      <section className="workspace-identity" aria-label="Your display name">
+        {editingName ? (
+          <WorkspaceNameForm name={name} onSaveName={onSaveName} onClose={() => setEditingName(false)} />
+        ) : (
+          <div className="workspace-identity-summary">
+            <span><span className="muted">Posting as </span><strong>{name}</strong></span>
+            <button type="button" className="link-button" onClick={() => setEditingName(true)}>Change name</button>
+          </div>
+        )}
+      </section>
 
       <section className="incident-list">
         <h2 className="section-title">Incidents</h2>
@@ -96,6 +174,6 @@ export function WorkspacePage() {
         <p>Incidents are kept for this browser's workspace. Share an incident's link to bring others in.</p>
         <DeleteWorkspace />
       </footer>
-    </main>
+    </>
   );
 }

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
 import { AlertBar } from "./AlertBar";
-import { agentPath, authorName, deleteIncident, retryOpening, setAuthorName, workspaceId } from "./api";
+import { agentPath, deleteIncident, retryOpening, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
 import { PortalMembership } from "./PortalMembership";
 import { RecordPanel } from "./RecordPanel";
@@ -19,12 +19,10 @@ const STREAM_LABELS: Record<StreamState, string> = {
   deleted: "Deleted",
 };
 
-export function IncidentPage({ id }: { id: string }) {
+export function IncidentPage({ id, name }: { id: string; name: string }) {
   const { incident, channels, feed, state } = useIncidentStream(id);
   const membershipChannels = channels.filter(({ id, simulated }) => !simulated && (id === "slack" || id === "jira"));
   const [tab, setTab] = useState<"chat" | "record">("chat");
-  // "Posting as": shown on this page's messages, and who it may confirm a role for (#37).
-  const [name, setName] = useState(authorName);
   const decider = useRoleDecider(id, name);
 
   const transport = useMemo(
@@ -37,11 +35,11 @@ export function IncidentPage({ id }: { id: string }) {
             message: messages.at(-1),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             workspace: workspaceId(),
-            author: authorName(),
+            author: name,
           },
         }),
       }),
-    [id],
+    [id, name],
   );
   const { messages, sendMessage, status, error, clearError } = useChat<ChatMessage>({ id, transport });
 
@@ -128,12 +126,10 @@ export function IncidentPage({ id }: { id: string }) {
               onDismissError={clearError}
               onSend={(text) => {
                 clearError();
-                const name = authorName();
-                void sendMessage({ text, metadata: { source: "web", ...(name ? { author: name } : {}) } });
+                void sendMessage({ text, metadata: { source: "web", author: name } });
               }}
               empty={entries.length === 0}
               name={name}
-              onNameChange={setName}
             />
           )}
         </section>
@@ -203,7 +199,6 @@ function Composer({
   onSend,
   empty,
   name,
-  onNameChange,
 }: {
   disabled: boolean;
   error: string | undefined;
@@ -211,7 +206,6 @@ function Composer({
   onSend: (text: string) => void;
   empty: boolean;
   name: string;
-  onNameChange: (name: string) => void;
 }) {
   const [text, setText] = useState("");
   const canSend = !disabled && text.trim() !== "";
@@ -252,16 +246,7 @@ function Composer({
         }
       />
       <div className="composer-row">
-        <label className="name-field">
-          <span>Posting as</span>
-          <input
-            value={name}
-            maxLength={40}
-            placeholder="your name"
-            onChange={(event) => onNameChange(event.target.value)}
-            onBlur={() => setAuthorName(name)}
-          />
-        </label>
+        <span className="name-field">Posting as {name}</span>
         <button type="submit" className="primary" disabled={!canSend}>
           Send
         </button>
