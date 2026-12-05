@@ -3,7 +3,7 @@ import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
 import type { Incident } from "../../shared/incident";
 import { channelsFor } from "../channels/registry";
 import { writeTitle } from "../llm/workflow-prompts";
-import { TrackedWorkflow } from "./tracked";
+import { errorMessage, TrackedWorkflow } from "./tracked";
 
 export type IncidentOpenParams = {
   incidentId: string;
@@ -15,10 +15,7 @@ export type IncidentOpenParams = {
 };
 
 /** Steps whose source isn't built yet, and the issue that builds it. */
-const NOT_CONNECTED = [
-  { name: "signals", issue: 19 },
-  { name: "changes", issue: 17 },
-] as const;
+const NOT_CONNECTED = [{ name: "signals", issue: 19 }] as const;
 
 /**
  * Provisions a new incident across systems. Each step is idempotent (finds before it creates)
@@ -97,6 +94,19 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
         detail: `Not connected yet (#${issue})`,
       }));
     }
+
+    // Recent changes (#17). The agent runs the scan (it waits for the first turn to record the
+    // service), so this step does almost no work of its own: Workers Free gives a step 10 ms of
+    // CPU. GitHub trouble never fails the opening, so `similar` always runs.
+    await this.track(step, "changes", async () => {
+      try {
+        const opening = await this.agent.changesForOpening();
+        return { value: opening.found, detail: opening.detail, skipped: opening.skipped };
+      } catch (error) {
+        console.warn("change check failed", errorMessage(error));
+        return { value: 0, skipped: true, detail: "Couldn't check recent changes; ask the Guide to check again" };
+      }
+    });
 
     const found = await this.track(step, "similar", async () => {
       const record = await this.agent.recordForWorkflow();
