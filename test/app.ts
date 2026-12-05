@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { vi } from "vitest";
 import type { ActivityItem, Incident, IncidentSnapshot, SuspectedChange } from "../src/shared/incident";
@@ -90,6 +90,59 @@ export function settleRole(id: string, role: string, decision: string, author?: 
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ role, decision, ...(author ? { author } : {}) }),
   });
+}
+
+/** Confirm, Rule out or Undo (`reopen`) on a change worth a look, from the page posting as `author` (#17). */
+export function settleSuspect(id: string, url: string, decision: string, author?: string) {
+  return request(`/agents/incident-agent/${id}/suspects`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url, decision, ...(author ? { author } : {}) }),
+  });
+}
+
+/**
+ * Runs a booked look for recent changes now, as the scheduler does when it falls due (#17), and
+ * waits for a look that finished at or after `since`. The scan runs detached from the alarm, so
+ * this waits on the record. `since` is taken before whatever booked the scan, so a look the
+ * scheduler already ran on its own counts too.
+ */
+export async function scanned(id: string, since: string): Promise<Incident> {
+  const stub = await agent(id);
+  await runInDurableObject(stub, (instance) => {
+    const due = Math.floor(Date.now() / 1000) * 1000;
+    instance.sql`UPDATE cf_agents_jobs SET time = ${due} WHERE fn = 'changeScanDue'`;
+  });
+  await runDurableObjectAlarm(stub);
+  return vi.waitFor(
+    async () => {
+      const state = await record(id);
+      const scan = state.changeScan;
+      if (!scan || scan.status === "running" || Date.parse(scan.at) < Date.parse(since)) throw new Error("still checking");
+      return state;
+    },
+    { timeout: 10_000, interval: 50 },
+  );
+}
+
+/**
+ * What the simulated channels posted to the feed, as "<channel>: <text>", once the outbox has
+ * delivered everything waiting: a delivered row is deleted, so an empty outbox means no post is
+ * still on its way.
+ */
+export async function simulatedPosts(id: string): Promise<string[]> {
+  const stub = await agent(id);
+  await vi.waitFor(
+    async () => {
+      const [row] = await runInDurableObject(stub, (instance) => instance.sql<{ waiting: number }>`SELECT COUNT(*) AS waiting FROM outbox`);
+      if ((row?.waiting ?? 0) > 0) throw new Error("deliveries still waiting");
+    },
+    { timeout: 5_000, interval: 20 },
+  );
+  const items = await runInDurableObject(stub, (instance) =>
+    (instance as unknown as { activity: { latest(limit: number): ActivityItem[] } }).activity.latest(500),
+  );
+  return items.flatMap((item) => (item.type === "notice" && item.simulated ? [`${item.source}: ${item.text}`] : []));
 }
 
 /** Waits for the opening Workflow (and any postmortem) to settle. */
