@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Severity } from "../src/shared/incident";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import type { InboundEvent } from "../src/worker/channels/types";
-import { agent, feed, newId, record, request, sampleSuspects, settled } from "./app";
+import { agent, feed, newId, record, request, sampleSuspects, settled, settleSuspect } from "./app";
 import { fakeWorkersAI } from "./fake-ai";
 import { TEST_CHANNEL_SECRETS } from "./secrets";
 
@@ -245,6 +245,59 @@ describe("Slack listening", () => {
 
       await finishSlackBatch(stub);
       expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Ana" });
+    });
+
+    it("runs a command once when extraction fails, so a retry can't undo a newer decision", async () => {
+      // The first extraction can't be read, so the batch is kept for a retry; the retry finds nothing.
+      fakeWorkersAI([{ text: "not json" }, { text: JSON.stringify({ changes: [], replies: [] }) }]);
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "confirm PR #48", true), slack(2, "looking at the provider's dashboards")]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+      const pr48 = (await record(id)).suspectedChanges[0]!;
+      expect(pr48).toMatchObject({ status: "confirmed", decidedBy: "Sam" });
+
+      // Undone on the web before the retry.
+      expect((await settleSuspect(id, pr48.url, "reopen", "Ana")).status).toBe(200);
+      await runInDurableObject(stub, async (instance) => {
+        expect(instance.sql<{ attempts: number }>`SELECT attempts FROM slack_inbox`).toEqual([{ attempts: 1 }]);
+        instance.sql`UPDATE slack_inbox SET retry_at = 0, received_at = ${Date.now() - 15_001}`;
+        await instance.processSlackBatch();
+        expect(instance.sql`SELECT * FROM slack_inbox`).toEqual([]);
+      });
+
+      expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "suspected" });
+      const lines = await feed(id);
+      expect(lines.filter((line) => line.includes("confirmed PR #48"))).toEqual(["notice: Sam confirmed PR #48 as a cause."]);
+      expect(lines.filter((line) => line.startsWith("guide:"))).toEqual([]);
+    });
+
+    it("lets a later message in the same batch win over an older command", async () => {
+      fakeWorkersAI([{ text: JSON.stringify({
+        changes: [{ message: 0, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
+        replies: [],
+      }) }]);
+      const { id, stub } = await withSuspects();
+      const older = { ...slack(1, "confirm PR #48", true), at: new Date(Date.now() - 20_000).toISOString() };
+      await stub.receiveInbound([older, slack(2, "PR #48 wasn't the cause.")]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+
+      expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "ruled_out", decidedBy: "Sam" });
+      expect(await feed(id)).toContain("guide: A newer decision stands: PR #48 was ruled out by Sam after this message.");
+    });
+
+    it("keeps a change put back on the list over a delayed extraction from before", async () => {
+      fakeWorkersAI([{ text: JSON.stringify({
+        changes: [{ message: 0, operation: { type: "suspect", change: "PR #48", status: "confirmed" } }],
+        replies: [],
+      }) }]);
+      const { id, stub } = await withSuspects();
+      const url = (await record(id)).suspectedChanges[0]!.url;
+      expect((await settleSuspect(id, url, "confirm", "Ana")).status).toBe(200);
+      await stub.receiveInbound([{ ...slack(1, "PR 48 was the cause"), at: new Date(Date.now() - 30_000).toISOString() }]);
+      expect((await settleSuspect(id, url, "reopen", "Ana")).status).toBe(200);
+
+      await finishSlackBatch(stub);
+      expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "suspected" });
     });
   });
 

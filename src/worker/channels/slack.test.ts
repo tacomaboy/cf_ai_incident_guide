@@ -212,16 +212,22 @@ describe("Slack change notices", () => {
     reason: "Changes the payment client's timeout.", status: "suspected" as const,
   };
 
-  it("names a change by ref, gives its reason and labels simulated history", async () => {
+  it("names a change by ref, says when it landed, gives its reason and labels simulated history", async () => {
     const calls = fakeSlack(() => ({ ts: "1.1" }));
     const adapter = slackOutbound(TOKEN);
     const linked = { ...incident, links: { slackChannelId: channel.id } };
     await adapter.deliver(linked, { type: "suspect_found", change: { ...change, simulated: true } }, { id: 1, attempt: 1 });
-    await adapter.deliver(linked, { type: "suspect_found", change: { ...change, url: "javascript:alert(1)" } }, { id: 2, attempt: 1 });
-    expect(calls[0]?.args.text).toBe(
-      "*Change worth a look:* <https://github.com/acme/checkout/pull/48|PR #48 Lower &lt;timeout&gt; &amp; retries> _(simulated)_\nChanges the payment client's timeout.",
+    await adapter.deliver(
+      { ...linked, timeZone: "America/New_York" },
+      { type: "suspect_found", change: { ...change, url: "javascript:alert(1)" } },
+      { id: 2, attempt: 1 },
     );
-    expect(calls[1]?.args.text).toBe("*Change worth a look:* PR #48 Lower &lt;timeout&gt; &amp; retries\nChanges the payment client's timeout.");
+    expect(calls[0]?.args.text).toBe(
+      "*Change worth a look:* <https://github.com/acme/checkout/pull/48|PR #48 Lower &lt;timeout&gt; &amp; retries> _(simulated)_ · deployed 2026-12-05 10:00 UTC\nChanges the payment client's timeout.",
+    );
+    expect(calls[1]?.args.text).toBe(
+      "*Change worth a look:* PR #48 Lower &lt;timeout&gt; &amp; retries · deployed 2026-12-05 05:00 EST\nChanges the payment client's timeout.",
+    );
   });
 
   it("says who confirmed or ruled out a change", async () => {

@@ -94,6 +94,21 @@ describe("parseReasons", () => {
     ]);
   });
 
+  it("keeps a hedged 'may have caused', the phrasing the model is asked for", () => {
+    const text = [
+      "1: Lowering the payment provider timeout to 2s may have caused checkout requests to fail when the provider is slow.",
+      "2: The health change could have caused extra load on the cart service.",
+      "3: The refactor might have caused the pricing errors.",
+      "4: The refactor probably caused the pricing errors.",
+    ].join("\n");
+    expect(parseReasons(text, 4)).toEqual([
+      "Lowering the payment provider timeout to 2s may have caused checkout requests to fail when the provider is slow.",
+      "The health change could have caused extra load on the cart service.",
+      "The refactor might have caused the pricing errors.",
+      null,
+    ]);
+  });
+
   it("strips links, Slack tokens, mentions and Markdown, and caps the length", () => {
     const [line] = parseReasons(
       '1: "**Could** slow `checkout` <!channel> for @sam, see [the PR](https://github.com/acme/checkout/pull/48) and https://example.com/x"',

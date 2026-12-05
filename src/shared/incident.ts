@@ -61,6 +61,7 @@ export type SuspectedChange = {
   status: SuspectStatus;
   /** Who confirmed or ruled it out, when they gave a name. */
   decidedBy?: string;
+  /** When a person last decided on it: confirmed it, ruled it out or put it back on the list. */
   decidedAt?: string;
   /** Found in the recorded stand-in history, not a real repository. */
   simulated?: true;

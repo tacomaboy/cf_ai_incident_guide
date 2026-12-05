@@ -1,5 +1,5 @@
 import { ROLE_PHRASES } from "../../shared/roles";
-import { escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
+import { changeLanded, escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
 import type { Incident, Severity, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
 import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
 
@@ -97,7 +97,7 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
           case "suspect_found":
-            return `Change worth a look: ${suspectLabel(event.change)}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `${suspectLabel(event.change, false)}: ${suspectVerdict(event.change)}.`;
           case "reminder":
@@ -150,7 +150,7 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Linked issue created: ${event.item.text}`;
           case "suspect_found":
-            return `Comment: change worth a look, ${suspectLabel(event.change)}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `Comment: ${suspectLabel(event.change, false)}, ${suspectVerdict(event.change)}.`;
           case "postmortem_ready":
@@ -162,6 +162,15 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
     },
     services,
   );
+}
+
+/**
+ * When a change landed, after `separator`, as Slack and Jira show it: absolute, in the incident's
+ * time zone, so it stays right when the start moves. Empty when the time is unreadable.
+ */
+function landedText(change: SuspectedChange, incident: Incident, separator: string): string {
+  const landed = changeLanded(change, incident.timeZone);
+  return landed ? `${separator}${escapeMarkdown(landed)}` : "";
 }
 
 /**

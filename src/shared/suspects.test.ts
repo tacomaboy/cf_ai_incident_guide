@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { blankIncident, type Incident, type SuspectedChange } from "./incident";
 import {
+  changeLanded,
   changeTiming,
+  decidedAfter,
   decideSuspect,
   escapeMarkdown,
   findSuspect,
@@ -78,6 +80,12 @@ describe("mergeSuspects", () => {
     expect(complete.list[1]).toBe(ruledOut);
   });
 
+  it("never marks outdated a change a person put back on the list", () => {
+    const reopened = { ...health, decidedAt: AT };
+    const { list } = mergeSuspects([pr48, reopened], [], { complete: true });
+    expect(list).toEqual([{ ...pr48, outdated: true }, reopened]);
+  });
+
   it("clears the outdated mark when a change is found again, even by a partial scan", () => {
     const { list } = mergeSuspects([{ ...pr48, outdated: true }], [pr48], { complete: false });
     expect(list).toEqual([pr48]);
@@ -133,12 +141,17 @@ describe("decideSuspect", () => {
     expect(result.incident.suspectedChanges[1]).toEqual({ ...health, status: "ruled_out", decidedBy: "Sam", decidedAt: AT });
   });
 
-  it("puts a change back on the list and forgets who decided it", () => {
+  it("puts a change back on the list, forgets who decided it and keeps when", () => {
     const incident = record({ suspectedChanges: [{ ...pr48, status: "confirmed", decidedBy: "Sam", decidedAt: AT }] });
-    const result = decideSuspect(incident, pr48.url, "reopen", "Ana", AT);
+    const later = "2026-12-05T10:09:00.000Z";
+    const result = decideSuspect(incident, pr48.url, "reopen", "Ana", later);
     expect(result).toMatchObject({ ok: true, changed: true, message: "Ana put PR #48 back on the list." });
     if (!result.ok) return;
-    expect(result.incident.suspectedChanges[0]).toEqual(pr48);
+    // The time keeps an older Slack statement from overriding it (decidedAfter).
+    expect(result.incident.suspectedChanges[0]).toEqual({ ...pr48, decidedAt: later });
+    expect(decidedAfter(result.incident.suspectedChanges[0]!, AT)).toBe(true);
+    expect(decidedAfter(result.incident.suspectedChanges[0]!, "2026-12-05T10:10:00.000Z")).toBe(false);
+    expect(decidedAfter(pr48, AT)).toBe(false);
   });
 
   it("changes nothing when the change already has that status", () => {
@@ -236,6 +249,15 @@ describe("changeTiming", () => {
     ["not a time", ""],
   ])("puts %s as %s", (at, text) => {
     expect(changeTiming(at, start)).toBe(text);
+  });
+});
+
+describe("changeLanded", () => {
+  it("gives the absolute time in the incident's zone, UTC without a known one", () => {
+    expect(changeLanded(pr48, "America/Los_Angeles")).toBe("deployed 2026-12-05 01:58 PST");
+    expect(changeLanded(health, undefined)).toBe("committed 2026-12-05 09:58 UTC");
+    expect(changeLanded(release, "Not/AZone")).toBe("released 2026-12-05 09:58 UTC");
+    expect(changeLanded({ kind: "pr", at: "not a time" }, "UTC")).toBe("");
   });
 });
 

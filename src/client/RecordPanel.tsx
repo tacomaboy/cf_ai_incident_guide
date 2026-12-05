@@ -273,7 +273,8 @@ export function RecordPanel({
                   {change.decidedBy && <span className="muted">by {change.decidedBy}</span>}
                   {change.simulated && <span className="tag-simulated">Simulated</span>}
                   {change.reason && <p className="reason">{change.reason}</p>}
-                  {suspectDecider && incident.status !== "resolved" && !earlier && (
+                  {/* An earlier check's lead can still be confirmed or ruled out; deciding clears the mark. */}
+                  {suspectDecider && incident.status !== "resolved" && (
                     <SuspectDecisionButtons change={change} decider={suspectDecider} />
                   )}
                 </li>

@@ -39,6 +39,7 @@ import { decideRole, displayName } from "../../shared/roles";
 import {
   changeTiming,
   DECISION_STATUS,
+  decidedAfter,
   decideSuspect,
   escapeMarkdown,
   findSuspect,
@@ -526,7 +527,25 @@ export class IncidentAgent extends Agent<Env, Incident> {
       await this.bookChangeScan(CHANGE_SCAN_DELAY_S, { force, since });
       return;
     }
-    void this.keepAliveWhile(() => this.runChangeScan(force)).catch((error) => console.warn("checking recent changes failed", error));
+    void this.keepAliveWhile(async () => {
+      const known = new Set(this.state.suspectedChanges.map((change) => change.url));
+      const scan = await this.runChangeScan(force);
+      if (force) this.reportAskedScan(scan, known);
+    }).catch((error) => console.warn("checking recent changes failed", error));
+  }
+
+  /**
+   * Someone asked for this look (find_recent_changes), so the feed says how it went even when it
+   * found nothing new or failed. Changes it added already have their own notice; a look started
+   * over for a new service or start reports through that scan's own notice.
+   */
+  private reportAskedScan(scan: ChangeScan, known: ReadonlySet<string>): void {
+    if (scan.status === "running" || this.state.suspectedChanges.some((change) => !known.has(change.url))) return;
+    const detail = escapeMarkdown(scan.detail.replace(/[.!]$/, ""));
+    if (scan.status === "failed") return this.notice(`Recent changes couldn't be checked. ${detail}.`, "warning");
+    if (scan.status === "skipped") return this.notice(`Recent changes weren't checked. ${detail}.`);
+    const listed = this.state.suspectedChanges.some((change) => !change.outdated);
+    this.notice(listed ? `Checked recent changes: nothing new. ${detail}.` : `Checked recent changes. ${detail}.`);
   }
 
   /**
@@ -973,9 +992,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
       } finally {
         // Commands are deterministic, even when extraction fails. A successful extraction is
         // applied first, and decisions on changes before a resolve, so the postmortem can include
-        // the facts leading up to resolution.
+        // the facts leading up to resolution. A decision runs once: its row goes as soon as it is
+        // handled, so retrying a failed extraction doesn't run it again over a newer decision.
         for (const { seq, message, decision } of messages) {
-          if (decision) await this.decideFromSlack(seq, message, decision);
+          if (!decision) continue;
+          await this.decideFromSlack(seq, message, decision);
+          this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
         }
         for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
           const result = await this.slackTools(message, true).resolve_incident.execute({ at: null }, SLACK_TOOL_OPTIONS);
@@ -988,7 +1010,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
       const attempts = head.attempts + 1;
       console.warn("Slack batch extraction failed", error instanceof Error ? error.name : "Unknown error");
       if (attempts < SLACK_ATTEMPTS) {
-        this.sql`UPDATE slack_inbox SET attempts = ${attempts}, retry_at = ${Date.now() + SLACK_RETRY_MS} WHERE seq = ${head.seq}`;
+        // The first row left: the head itself may have been a decision, handled and removed.
+        this.sql`UPDATE slack_inbox SET attempts = ${attempts}, retry_at = ${Date.now() + SLACK_RETRY_MS}
+                 WHERE seq = (SELECT MIN(seq) FROM slack_inbox)`;
       } else {
         this.notice("The Guide couldn't extract updates from the latest Slack messages. The messages are saved in the activity feed.", "warning");
         this.sql`DELETE FROM slack_inbox WHERE seq <= ${rows.at(-1)!.seq}`;
@@ -1034,12 +1058,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
   /**
    * `@Incident Guide confirm PR #48` (or `rule out`, `reopen`) in Slack (#17): the decision is the
    * command itself, so it doesn't wait for extraction. Every channel hears about it from the
-   * outbox; a ref the list doesn't have, or a decision already made, gets a reply in the thread.
+   * outbox; a ref the list doesn't have, a decision already made, or a newer one made since the
+   * message (on the web, or by a later message in the same batch) gets a reply in the thread.
    */
   private async decideFromSlack(seq: number, message: SlackMessage, command: SlackSuspectCommand): Promise<void> {
     const status = DECISION_STATUS[command.decision];
     const match = findSuspect(this.state.suspectedChanges, command.change);
     const already = match.ok && match.change.status === status;
+    if (match.ok && !already && decidedAfter(match.change, message.at)) {
+      const { change } = match;
+      const now = { confirmed: "confirmed as a cause", ruled_out: "ruled out", suspected: "put back on the list" }[change.status];
+      const by = change.status !== "suspected" && change.decidedBy ? ` by ${change.decidedBy}` : "";
+      this.queueSlackReply(seq, message.threadTs, `A newer decision stands: ${change.ref} was ${now}${by} after this message.`);
+      return;
+    }
     const result = await this.slackTools(message, false, () => status).mark_suspect.execute(
       { change: command.change, status },
       SLACK_TOOL_OPTIONS,
@@ -1086,8 +1118,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         // A decision made after the message, on the web or by a Slack command, wins over a
         // delayed extraction. The tool checks that the message states this decision.
         const match = findSuspect(this.state.suspectedChanges, operation.change);
-        const decidedAt = match.ok ? Date.parse(match.change.decidedAt ?? "") : Number.NaN;
-        if (Number.isFinite(decidedAt) && decidedAt > Date.parse(message.at)) break;
+        if (match.ok && decidedAfter(match.change, message.at)) break;
         await tools.mark_suspect.execute(operation, SLACK_TOOL_OPTIONS);
         break;
       }

@@ -288,9 +288,9 @@ describe("Jira change comments", () => {
     return { text: content.text, href: content.marks?.[0]?.attrs.href };
   }
 
-  it("gives the ref, the reason and the simulated label, linked", async () => {
+  it("gives the ref, when it landed, the reason and the simulated label, linked", async () => {
     await expect(commentFor({ type: "suspect_found", change: { ...change, simulated: true } })).resolves.toEqual({
-      text: "Change worth a look: PR #48 Lower timeout (simulated). Changes the payment client's timeout.",
+      text: "Change worth a look: PR #48 Lower timeout (simulated), deployed 2026-12-05 10:00 UTC. Changes the payment client's timeout.",
       href: change.url,
     });
   });

@@ -41,7 +41,8 @@ export const STATUS_LABELS: Record<SuspectStatus, string> = {
  *   takes the scan's score, time, title, ref, repository, kind and simulated mark. It is no
  *   longer outdated.
  * - After a complete scan, a `suspected` change it didn't find is marked outdated. A decided
- *   change is never marked, and a partial scan marks nothing.
+ *   change is never marked, nor one a person put back on the list, and a partial scan marks
+ *   nothing.
  * - New changes are added as `suspected`, at most MAX_NEW_PER_SCAN, in the order found.
  * - Past MAX_SUSPECTS, the lowest-scored outdated `suspected` changes are dropped; nothing else is
  *   ever removed, so a change never comes back as news.
@@ -60,7 +61,7 @@ export function mergeSuspects(
     const again = byUrl.get(entry.url);
     const next = again
       ? refreshed(entry, again)
-      : complete && entry.status === "suspected" && !entry.outdated
+      : complete && entry.status === "suspected" && !entry.outdated && !entry.decidedAt
         ? { ...entry, outdated: true as const }
         : entry;
     if (next !== entry) changed = true;
@@ -124,7 +125,9 @@ export type SuspectDecisionResult =
 /**
  * A person confirms a change as a cause, rules it out, or puts it back on the list. Anyone may:
  * the design asks only that a person decides, not a particular one. `author` is their "Posting
- * as" name; with none, the change records no decider and the message says "Someone".
+ * as" name; with none, the change records no decider and the message says "Someone". Putting a
+ * change back clears who decided it but keeps when, so a delayed Slack extraction or command
+ * from before can't override it, and a later scan doesn't mark it outdated.
  */
 export function decideSuspect(
   incident: Incident,
@@ -149,7 +152,7 @@ export function decideSuspect(
   const name = displayName(author);
   const { decidedBy: _by, decidedAt: _at, outdated: _outdated, ...rest } = change;
   const next: SuspectedChange =
-    decision === "reopen" ? { ...rest, status } : { ...rest, status, decidedAt: at, ...(name ? { decidedBy: name } : {}) };
+    decision === "reopen" ? { ...rest, status, decidedAt: at } : { ...rest, status, decidedAt: at, ...(name ? { decidedBy: name } : {}) };
   const suspectedChanges = incident.suspectedChanges.map((entry, i) => (i === index ? next : entry));
   const who = name ?? "Someone";
   const message = {
@@ -158,6 +161,52 @@ export function decideSuspect(
     reopen: `${who} put ${change.ref} back on the list.`,
   }[decision];
   return { ok: true, incident: { ...incident, suspectedChanges }, changed: true, message };
+}
+
+/**
+ * Whether a person decided on the change (put it back on the list included) after `at`, an ISO
+ * time: then a statement made at `at` is older than that decision and loses to it.
+ */
+export function decidedAfter(change: Pick<SuspectedChange, "decidedAt">, at: string): boolean {
+  const decided = Date.parse(change.decidedAt ?? "");
+  return Number.isFinite(decided) && decided > Date.parse(at);
+}
+
+/** What landing means for each kind of change. */
+export const LANDED_VERB: Record<SuspectedChange["kind"], string> = {
+  deploy: "deployed",
+  pr: "merged",
+  commit: "committed",
+  release: "released",
+  config: "changed",
+};
+
+/**
+ * When a change landed, as Slack and Jira show it: "deployed 2026-12-05 14:03 PST", in the
+ * incident's time zone (UTC when it has none or an unknown one). Absolute, so it stays right when
+ * the start moves. Empty when the time is unreadable.
+ */
+export function changeLanded(change: Pick<SuspectedChange, "kind" | "at">, timeZone: string | undefined): string {
+  const at = new Date(change.at);
+  if (!Number.isFinite(at.getTime())) return "";
+  let zone = timeZone || "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+  } catch {
+    zone = "UTC";
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  }).formatToParts(at);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${LANDED_VERB[change.kind]} ${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")} ${part("timeZoneName")}`;
 }
 
 /**

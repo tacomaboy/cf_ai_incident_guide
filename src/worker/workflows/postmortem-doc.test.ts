@@ -57,4 +57,15 @@ describe("postmortem changes section", () => {
     expect(timeline.indexOf("(confirmed as a cause)")).toBeLessThan(timeline.indexOf("Alert fired"));
     expect(timeline).not.toContain("PR #1 deployed");
   });
+
+  it("escapes a confirmed cause's title in its timeline row", () => {
+    const text = doc([
+      change("PR #3", { status: "confirmed", title: "Raise timeout, see [runbook](https://attacker.example/sso) | *now*" }),
+    ]);
+    const timeline = text.split("## Timeline")[1]!.split("## Action items")[0]!;
+    expect(timeline).toContain(
+      String.raw`| PR #3 deployed: Raise timeout, see \[runbook\]\(https://attacker.example/sso\) \| \*now\* (confirmed as a cause) | github |`,
+    );
+    expect(timeline).not.toContain("[runbook](");
+  });
 });

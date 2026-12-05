@@ -18,8 +18,12 @@ const MAX_SYMPTOMS = 5;
 /** Files a code-written reason names before "and N more". */
 const NAMED_FILES = 3;
 
-/** A line claiming a cause: only a person confirms one. */
-export const CAUSE = /\b(root cause|(is|was) (the|a|our) cause|caused|culprit|is responsible|definitely|certainly)\b/i;
+/**
+ * A line claiming a cause: only a person confirms one. A hedged "may have caused" (or "could",
+ * "might") is what the model is asked to write, so it stays; "caused" on its own is a claim.
+ */
+export const CAUSE =
+  /\b(root cause|(is|was) (the|a|our) cause|(?<!\b(?:may|might|could) have )caused|culprit|is responsible|definitely|certainly)\b/i;
 /** A line claiming timing: the model never sees times, so any it states are made up. */
 export const TIMING =
   /\b\d{1,2}:\d{2}\b|\b\d+\s*(minutes?|mins?|hours?|hrs?|days?)\s+(before|after|earlier|later|ago|prior)\b|\b(just|right|shortly)\s+(before|after)\b/i;

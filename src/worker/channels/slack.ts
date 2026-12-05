@@ -1,5 +1,5 @@
 import type { Incident, SuspectedChange } from "../../shared/incident";
-import { suspectVerdict } from "../../shared/suspects";
+import { changeLanded, suspectVerdict } from "../../shared/suspects";
 import { channelSettings, simulates } from "./config";
 import { SlackApiError, slackApi } from "./slack-api";
 import { slackInbound } from "./slack-inbound";
@@ -278,8 +278,11 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
       const author = event.entry.author ? ` from ${escapeSlack(event.entry.author)}` : "";
       return `*Jira comment${author}*\n${escapeSlack(shorten(event.entry.text, 1800))}`;
     }
-    case "suspect_found":
-      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${event.change.reason ? `\n${escapeSlack(event.change.reason)}` : ""}`;
+    case "suspect_found": {
+      // Absolute, so it stays right when the start moves; the web app shows it relative.
+      const landed = changeLanded(event.change, incident.timeZone);
+      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${landed ? ` · ${escapeSlack(landed)}` : ""}${event.change.reason ? `\n${escapeSlack(event.change.reason)}` : ""}`;
+    }
     case "suspect_updated":
       return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;
     case "reminder":

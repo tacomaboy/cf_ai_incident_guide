@@ -1,5 +1,5 @@
 import type { ActionItem, Incident, SuspectedChange } from "../../shared/incident";
-import { escapeMarkdown, orderForDisplay } from "../../shared/suspects";
+import { escapeMarkdown, LANDED_VERB, orderForDisplay } from "../../shared/suspects";
 
 /**
  * Response times from the record's own times, never from the model. A figure is left undefined
@@ -185,10 +185,11 @@ export function assemblePostmortem(
   lines.push("");
   lines.push("## Timeline");
   lines.push("");
+  // A change's ref and title come from GitHub, so its row is escaped like the table above.
   const landed = incident.suspectedChanges.filter((change) => change.status === "confirmed").map((change) => ({
     at: change.at,
     kind: "finding",
-    text: `${change.ref} ${change.kind === "release" ? "released" : change.kind === "commit" ? "committed" : change.kind === "pr" ? "merged" : "deployed"}: ${change.title} (confirmed as a cause)`,
+    cell: `${tableText(change.ref)} ${LANDED_VERB[change.kind]}: ${tableText(change.title)} (confirmed as a cause)`,
     source: change.source,
   }));
   const rows = [...incident.timeline, ...landed];
@@ -201,7 +202,7 @@ export function assemblePostmortem(
     for (const entry of sortedTimeline) {
       const author = "author" in entry ? entry.author : undefined;
       const source = author ? `${entry.source} (${author})` : entry.source;
-      const escapedText = entry.text.replace(/\|/g, "\\|");
+      const escapedText = "cell" in entry ? entry.cell : entry.text.replace(/\|/g, "\\|");
       lines.push(`| ${formatTime(entry.at, zone)} | ${entry.kind} | ${escapedText} | ${source} |`);
     }
   }

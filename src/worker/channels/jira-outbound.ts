@@ -1,6 +1,6 @@
 import type { ActionItem, Incident, Severity, Status } from "../../shared/incident";
 import { ROLE_PHRASES } from "../../shared/roles";
-import { httpsUrl, suspectVerdict } from "../../shared/suspects";
+import { changeLanded, httpsUrl, suspectVerdict } from "../../shared/suspects";
 import { jiraApi, type JiraCredentials } from "./jira-api";
 import { JIRA_PRIORITIES } from "./simulated";
 import type { ChannelAdapter, ChannelServices } from "./types";
@@ -112,12 +112,15 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
         case "timeline_entry":
           if (event.entry.kind === "action" || event.entry.kind === "comms") await comment(event.entry.text);
           return;
-        case "suspect_found":
+        case "suspect_found": {
+          // Absolute, so it stays right when the start moves; the web app shows it relative.
+          const landed = changeLanded(event.change, incident.timeZone);
           await comment(
-            `Change worth a look: ${event.change.ref} ${event.change.title}${event.change.simulated ? " (simulated)" : ""}.${event.change.reason ? ` ${event.change.reason}` : ""}`,
+            `Change worth a look: ${event.change.ref} ${event.change.title}${event.change.simulated ? " (simulated)" : ""}${landed ? `, ${landed}` : ""}.${event.change.reason ? ` ${event.change.reason}` : ""}`,
             httpsUrl(event.change.url),
           );
           return;
+        }
         case "suspect_updated":
           await comment(`${event.change.ref} ${event.change.title}: ${suspectVerdict(event.change)}.`, httpsUrl(event.change.url));
           return;
