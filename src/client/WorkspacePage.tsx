@@ -75,7 +75,8 @@ function DeleteWorkspace() {
 
 type WorkspaceProfile = {
   name: string;
-  onSaveName: (name: string) => string | undefined;
+  email: string;
+  onSaveProfile: (name: string, email: string) => boolean;
 };
 
 type WorkspaceSelection = {
@@ -83,18 +84,20 @@ type WorkspaceSelection = {
   onLeaveDashboard: () => void;
 };
 
-function WorkspaceNameForm({
+function WorkspaceProfileForm({
   name,
-  onSaveName,
+  email,
+  onSaveProfile,
   onClose,
   returningToIncident,
 }: WorkspaceProfile & { onClose?: () => void; returningToIncident?: boolean }) {
-  const [draft, setDraft] = useState(name);
+  const [draftName, setDraftName] = useState(name);
+  const [draftEmail, setDraftEmail] = useState(email);
   const [problem, setProblem] = useState<string | null>(null);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!onSaveName(draft)) {
+    if (!onSaveProfile(draftName, draftEmail)) {
       setProblem("Enter a name to continue.");
       return;
     }
@@ -102,35 +105,48 @@ function WorkspaceNameForm({
   };
 
   return (
-    <form className="workspace-name-form" onSubmit={submit}>
-      {returningToIncident && <p className="muted">Enter your name to open the shared incident.</p>}
+    <form className="workspace-profile-form" onSubmit={submit}>
+      {returningToIncident && <p className="muted">Set your profile to open the shared incident.</p>}
       <label htmlFor="workspace-name">Display name</label>
-      <div className="workspace-name-actions">
-        <input
-          id="workspace-name"
-          autoComplete="name"
-          autoFocus
-          maxLength={40}
-          required
-          value={draft}
-          aria-invalid={problem ? true : undefined}
-          aria-describedby={problem ? "workspace-name-error" : undefined}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setProblem(null);
-          }}
-        />
-        <button type="submit" className="primary">{onClose ? "Save name" : "Continue"}</button>
+      <input
+        id="workspace-name"
+        autoComplete="name"
+        autoFocus
+        maxLength={40}
+        required
+        value={draftName}
+        aria-invalid={problem ? true : undefined}
+        aria-describedby={problem ? "workspace-name-error" : undefined}
+        onChange={(event) => {
+          setDraftName(event.target.value);
+          setProblem(null);
+        }}
+      />
+      {problem && <p id="workspace-name-error" className="job-error" role="alert">{problem}</p>}
+      <label htmlFor="workspace-email">Work email <span className="muted">(optional)</span></label>
+      <input
+        id="workspace-email"
+        type="email"
+        autoComplete="email"
+        maxLength={254}
+        pattern={String.raw`[^@\s]+@[^@\s]+\.[^@\s]+`}
+        aria-describedby="workspace-email-help"
+        value={draftEmail}
+        onChange={(event) => setDraftEmail(event.target.value)}
+      />
+      <p id="workspace-email-help" className="muted">Use your work email to join Slack channels and watch Jira issues for incidents you open.</p>
+      <div className="workspace-profile-actions">
+        <button type="submit" className="primary">{onClose ? "Save profile" : "Continue"}</button>
         {onClose && <button type="button" className="secondary" onClick={onClose}>Cancel</button>}
       </div>
-      {problem && <p id="workspace-name-error" className="job-error" role="alert">{problem}</p>}
     </form>
   );
 }
 
 export function WorkspacePage({
   name,
-  onSaveName,
+  email,
+  onSaveProfile,
   sharedDashboard,
   onLeaveDashboard,
   returningToIncident,
@@ -151,23 +167,24 @@ export function WorkspacePage({
         <WorkspaceDashboard
           key={sharedDashboard ?? "personal"}
           name={name}
-          onSaveName={onSaveName}
+          email={email}
+          onSaveProfile={onSaveProfile}
           sharedDashboard={sharedDashboard}
           onLeaveDashboard={onLeaveDashboard}
         />
       ) : (
-        <section className="workspace-identity" aria-label="Set your display name">
-          <WorkspaceNameForm name="" onSaveName={onSaveName} returningToIncident={returningToIncident} />
+        <section className="workspace-identity" aria-label="Set your profile">
+          <WorkspaceProfileForm name="" email={email} onSaveProfile={onSaveProfile} returningToIncident={returningToIncident} />
         </section>
       )}
     </main>
   );
 }
 
-function WorkspaceDashboard({ name, onSaveName, sharedDashboard, onLeaveDashboard }: WorkspaceProfile & WorkspaceSelection) {
+function WorkspaceDashboard({ name, email, onSaveProfile, sharedDashboard, onLeaveDashboard }: WorkspaceProfile & WorkspaceSelection) {
   const [incidents, setIncidents] = useState<IncidentSummary[] | null>(null);
   const [error, setError] = useState<string>();
-  const [editingName, setEditingName] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -218,13 +235,16 @@ function WorkspaceDashboard({ name, onSaveName, sharedDashboard, onLeaveDashboar
 
   return (
     <>
-      <section className="workspace-identity" aria-label="Your display name">
-        {editingName ? (
-          <WorkspaceNameForm name={name} onSaveName={onSaveName} onClose={() => setEditingName(false)} />
+      <section className="workspace-identity" aria-label="Your profile">
+        {editingProfile ? (
+          <WorkspaceProfileForm name={name} email={email} onSaveProfile={onSaveProfile} onClose={() => setEditingProfile(false)} />
         ) : (
           <div className="workspace-identity-summary">
-            <span><span className="muted">Posting as </span><strong>{name}</strong></span>
-            <button type="button" className="link-button" onClick={() => setEditingName(true)}>Change name</button>
+            <div className="workspace-profile-details">
+              <span><span className="muted">Posting as </span><strong>{name}</strong></span>
+              {email && <span><span className="muted">Work email </span>{email}</span>}
+            </div>
+            <button type="button" className="link-button" onClick={() => setEditingProfile(true)}>Edit profile</button>
           </div>
         )}
       </section>

@@ -220,7 +220,7 @@ button.secondary {
 }
 
 .workspace-identity-summary,
-.workspace-name-actions {
+.workspace-profile-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -232,27 +232,39 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
-.workspace-name-form {
+.workspace-profile-details {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.workspace-profile-form {
   display: grid;
   gap: 0.35rem;
   max-width: 32rem;
 }
 
-.workspace-name-form label {
+.workspace-profile-form label {
   font-weight: 600;
 }
 
-.workspace-name-form p {
+.workspace-profile-form label[for="workspace-email"] {
+  margin-top: 0.35rem;
+}
+
+.workspace-profile-form p {
   margin: 0;
 }
 
-.workspace-name-actions input {
-  flex: 1 1 14rem;
+.workspace-profile-form input {
   min-width: 0;
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
+}
+
+.workspace-profile-actions {
+  margin-top: 0.5rem;
 }
 
 .workspace-callout {
