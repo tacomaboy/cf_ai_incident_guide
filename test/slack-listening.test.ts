@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Severity } from "../src/shared/incident";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import type { InboundEvent } from "../src/worker/channels/types";
-import { agent, feed, newId, record, request, settled } from "./app";
+import { agent, feed, newId, record, request, sampleSuspects, settled } from "./app";
 import { fakeWorkersAI } from "./fake-ai";
 import { TEST_CHANNEL_SECRETS } from "./secrets";
 
@@ -144,6 +144,108 @@ describe("Slack listening", () => {
       { ...jira, id: "older:severity", field: "severity", value: "SEV1" },
     ])).toEqual({ applied: 0 });
     expect(await record(id)).toMatchObject({ status: "investigating", severity: "SEV2", timeline: [] });
+  });
+
+  describe("changes worth a look (#17)", () => {
+    async function withSuspects() {
+      const { id, stub } = await setup();
+      await runInDurableObject(stub, (instance) => {
+        instance.setState({ ...instance.state, suspectedChanges: sampleSuspects(instance.state.startedAt) });
+      });
+      return { id, stub };
+    }
+
+    it("confirms a change on the command at once, without extraction", async () => {
+      const ai = fakeWorkersAI();
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "confirm PR #48", true)]);
+      // Due straight away, like resolve: processing doesn't wait for the quiet period.
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+
+      expect(ai.chats).toHaveLength(0);
+      const [pr48, health] = (await record(id)).suspectedChanges;
+      expect(pr48).toMatchObject({ ref: "PR #48", status: "confirmed", decidedBy: "Sam" });
+      expect(health).toMatchObject({ status: "suspected" });
+      expect(await feed(id)).toContain("notice: Sam confirmed PR #48 as a cause.");
+      // The other channels hear about it from the outbox (simulated Jira here).
+      await vi.waitFor(async () => {
+        expect((await feed(id)).some((line) => line.includes("lower payment provider timeout") && /confirmed/i.test(line))).toBe(true);
+      });
+
+      // Saying it again changes nothing, and the thread hears so.
+      await stub.receiveInbound([slack(2, "Confirm pr 48 as the cause.", true)]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+      expect(await feed(id)).toContain("guide: PR #48 is already confirmed as a cause.");
+    });
+
+    it("rules out and reopens on the command", async () => {
+      fakeWorkersAI();
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "rule out commit 3f9a2c1", true)]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+      expect((await record(id)).suspectedChanges[1]).toMatchObject({ status: "ruled_out", decidedBy: "Sam" });
+
+      await stub.receiveInbound([slack(2, "reopen 3f9a2c1", true)]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+      expect((await record(id)).suspectedChanges[1]).not.toHaveProperty("decidedBy");
+      expect((await record(id)).suspectedChanges[1]).toMatchObject({ status: "suspected" });
+      expect(await feed(id)).toContain("notice: Sam put commit 3f9a2c1 back on the list.");
+    });
+
+    it("answers a command for a change the list doesn't have with the refs it has", async () => {
+      const ai = fakeWorkersAI();
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "confirm PR 99", true)]);
+      await runInDurableObject(stub, (instance) => instance.processSlackBatch());
+
+      expect(ai.chats).toHaveLength(0);
+      expect(await feed(id)).toContain('guide: No change worth a look matches "PR 99". The list has PR #48, commit 3f9a2c1.');
+      expect((await record(id)).suspectedChanges.map((change) => change.status)).toEqual(["suspected", "suspected"]);
+    });
+
+    it("leaves a mention that only starts like a command to extraction", async () => {
+      const ai = fakeWorkersAI([{ text: JSON.stringify({ changes: [], replies: [] }) }]);
+      const { stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "confirm checkout is back for everyone", true)]);
+      await finishSlackBatch(stub);
+      expect(ai.chats).toHaveLength(1);
+    });
+
+    it("applies a decision a message states, and ignores one it only asks about", async () => {
+      fakeWorkersAI([{ text: JSON.stringify({
+        changes: [
+          { message: 0, operation: { type: "suspect", change: "commit 3f9a2c1", status: "confirmed" } },
+          { message: 1, operation: { type: "suspect", change: "PR #48", status: "confirmed" } },
+        ],
+        replies: [],
+      }) }]);
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([slack(1, "was it the health change?"), slack(2, "the timeout deploy was the cause")]);
+      await finishSlackBatch(stub);
+
+      const [pr48, health] = (await record(id)).suspectedChanges;
+      expect(pr48).toMatchObject({ status: "confirmed", decidedBy: "Sam" });
+      expect(health).toMatchObject({ status: "suspected" });
+    });
+
+    it("keeps a decision made after the message over a delayed extraction", async () => {
+      fakeWorkersAI([{ text: JSON.stringify({
+        changes: [{ message: 0, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
+        replies: [],
+      }) }]);
+      const { id, stub } = await withSuspects();
+      await stub.receiveInbound([{ ...slack(1, "PR 48 is unrelated"), at: new Date(Date.now() - 30_000).toISOString() }]);
+      const url = (await record(id)).suspectedChanges[0]!.url;
+      const confirmed = await request(`/agents/incident-agent/${id}/suspects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url, decision: "confirm", author: "Ana" }),
+      });
+      expect(confirmed.status).toBe(200);
+
+      await finishSlackBatch(stub);
+      expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Ana" });
+    });
   });
 
   it("resolves a tagged command even when an unrecognized duplicate arrived first", async () => {

@@ -38,8 +38,10 @@ import {
 import { decideRole, displayName } from "../../shared/roles";
 import {
   changeTiming,
+  DECISION_STATUS,
   decideSuspect,
   escapeMarkdown,
+  findSuspect,
   mergeSuspects,
   orderForDisplay,
   STATUS_LABELS,
@@ -933,7 +935,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   private slackBatchDue(rows: SlackInboxRow[]): number {
-    const immediate = rows.length === SLACK_BATCH_SIZE || rows.some((row) => isSlackResolve(JSON.parse(row.message) as SlackMessage));
+    const immediate =
+      rows.length === SLACK_BATCH_SIZE ||
+      rows.some((row) => {
+        const message = JSON.parse(row.message) as SlackMessage;
+        return isSlackResolve(message) || slackSuspectCommand(message, this.state.suspectedChanges) !== null;
+      });
     return Math.max(rows[0]!.retry_at, immediate ? 0 : rows.at(-1)!.received_at + SLACK_QUIET_MS);
   }
 
@@ -956,13 +963,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
     this.processingSlack = true;
     try {
-      const messages = rows.map((row) => ({ seq: row.seq, message: JSON.parse(row.message) as SlackMessage }));
-      const batch = messages.filter(({ message }) => !isSlackResolve(message));
+      const messages = rows.map((row) => {
+        const message = JSON.parse(row.message) as SlackMessage;
+        return { seq: row.seq, message, decision: slackSuspectCommand(message, this.state.suspectedChanges) };
+      });
+      const batch = messages.filter(({ message, decision }) => !isSlackResolve(message) && !decision);
       try {
         await this.recordSlackBatch(batch);
       } finally {
-        // Resolve is deterministic, even when extraction fails. A successful extraction is
-        // applied first so the postmortem can include the facts leading up to resolution.
+        // Commands are deterministic, even when extraction fails. A successful extraction is
+        // applied first, and decisions on changes before a resolve, so the postmortem can include
+        // the facts leading up to resolution.
+        for (const { seq, message, decision } of messages) {
+          if (decision) await this.decideFromSlack(seq, message, decision);
+        }
         for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
           const result = await this.slackTools(message, true).resolve_incident.execute({ at: null }, SLACK_TOOL_OPTIONS);
           if ("ok" in result) this.queueSlackReply(seq, message.threadTs, result.ok ? result.message : result.error);
@@ -1017,6 +1031,25 @@ export class IncidentAgent extends Agent<Env, Incident> {
     });
   }
 
+  /**
+   * `@Incident Guide confirm PR #48` (or `rule out`, `reopen`) in Slack (#17): the decision is the
+   * command itself, so it doesn't wait for extraction. Every channel hears about it from the
+   * outbox; a ref the list doesn't have, or a decision already made, gets a reply in the thread.
+   */
+  private async decideFromSlack(seq: number, message: SlackMessage, command: SlackSuspectCommand): Promise<void> {
+    const status = DECISION_STATUS[command.decision];
+    const match = findSuspect(this.state.suspectedChanges, command.change);
+    const already = match.ok && match.change.status === status;
+    const result = await this.slackTools(message, false, () => status).mark_suspect.execute(
+      { change: command.change, status },
+      SLACK_TOOL_OPTIONS,
+    );
+    if (!("ok" in result)) return;
+    if (!result.ok) this.queueSlackReply(seq, message.threadTs, result.error);
+    else if (already) this.queueSlackReply(seq, message.threadTs, result.message);
+    else this.notice(result.message);
+  }
+
   private async applySlackOperation(message: SlackMessage, operation: SlackOperation): Promise<void> {
     const tools = this.slackTools(message);
     switch (operation.type) {
@@ -1049,6 +1082,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
       case "service":
         await tools.set_service.execute(operation, SLACK_TOOL_OPTIONS);
         break;
+      case "suspect": {
+        // A decision made after the message, on the web or by a Slack command, wins over a
+        // delayed extraction. The tool checks that the message states this decision.
+        const match = findSuspect(this.state.suspectedChanges, operation.change);
+        const decidedAt = match.ok ? Date.parse(match.change.decidedAt ?? "") : Number.NaN;
+        if (Number.isFinite(decidedAt) && decidedAt > Date.parse(message.at)) break;
+        await tools.mark_suspect.execute(operation, SLACK_TOOL_OPTIONS);
+        break;
+      }
     }
   }
 
@@ -1550,6 +1592,30 @@ function asSource(channel: string): Source {
 
 function isSlackResolve(message: SlackMessage): boolean {
   return message.mentioned && /^resolve(?: (?:this|the) incident)?[.!]?$/i.test(message.text);
+}
+
+type SlackSuspectCommand = { decision: SuspectDecision; change: string };
+
+const SLACK_SUSPECT_COMMAND = /^(confirm|rule\s+out|reopen)\s+(.{1,80}?)(?:\s+as\s+(?:a|the)\s+cause)?[.!]?$/i;
+
+/** What a command can name: a ref ("PR #48", "#48", "commit 3f9a2c1", "v1.8.0"), maybe after its repository. */
+const SLACK_COMMAND_REF =
+  /^(?:[\w.-]+\/[\w.-]+\s+)?(?:(?:pr|pull request|pull)\s*#?\s*\d+|#?\d+|(?:(?:commit|deploy|sha)\s+)?[0-9a-f]{7,40}|(?:release|tag)\s+\S+|v\d+(?:\.\d+)+)$/i;
+
+/**
+ * `@Incident Guide confirm PR #48`, `rule out commit 3f9a2c1` or `reopen PR #48` (#17), handled
+ * like the resolve command, without extraction. It must name a listed change, or at least look
+ * like a ref ("confirm PR 99" gets a reply listing the refs); anything else ("confirm checkout is
+ * back") is an ordinary message.
+ */
+function slackSuspectCommand(message: SlackMessage, listed: readonly SuspectedChange[]): SlackSuspectCommand | null {
+  if (!message.mentioned) return null;
+  const match = SLACK_SUSPECT_COMMAND.exec(message.text.trim());
+  if (!match) return null;
+  const verb = match[1]!.toLowerCase();
+  const change = match[2]!.trim();
+  if (!SLACK_COMMAND_REF.test(change) && !findSuspect(listed, change).ok) return null;
+  return { decision: verb === "confirm" ? "confirm" : verb === "reopen" ? "reopen" : "rule_out", change };
 }
 
 /** When the record last changed a field, from its timeline (ms), so an older change from a channel loses. */

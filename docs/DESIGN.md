@@ -209,6 +209,8 @@ Slack provisioning tags the channel with the incident id so a workflow retry can
 
 Slack messages appear in the web activity feed as they arrive, with the author and a Slack badge. The incident agent processes them after 15 seconds of quiet or once 10 messages are waiting. One extraction call proposes record updates for each batch, and code validates the proposals. The Guide replies to @mentions and sends important updates through the outbox, including reminders and suspected changes. `@Incident Guide resolve` resolves the incident and starts the postmortem Workflow.
 
+Changes worth a look (#17) are decided in Slack two ways. `@Incident Guide confirm PR #48`, `rule out commit 3f9a2c1` or `reopen PR #48` (optionally "as a cause") is a command, handled at once like resolve, with no extraction call. A ref the list doesn't have gets a threaded reply listing the refs it has; a mention that only starts like a command ("confirm checkout is back") goes to extraction as usual. Otherwise extraction may propose a `suspect` operation, which goes through `mark_suspect` and its check that the message states that decision about that change. A decision made after the message, on the web or by command, wins over a delayed extraction. Every channel hears about a decision from the outbox, and the web feed gets a notice naming who decided. Slack buttons are future work.
+
 ## Root-cause help: signals and changes
 
 Two questions drive root-cause analysis: what exactly is failing, and what changed just before it started. The Cloudflare dashboards answer the first; GitHub and the Cloudflare audit log answer the second.
