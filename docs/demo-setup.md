@@ -31,7 +31,7 @@ Use the id from the deployed app (https://cf-ai-incident-guide.jmdiaz.workers.de
    - **Invite them** from the workspace's **Invite people** (or **Add coworkers**), then open each invitation email and join, leaving the password and any code to Slack's own pages.
    - **Display names** are what the Guide shows and matches, e.g. "Priya Shah", "Sam Lee" and "Alex Kim". Names are identities in this demo (#37), so give each a different one.
    - **Acting as one** needs its own sign-in: a separate Chrome profile or a private window per responder, since one browser session holds one account per workspace.
-   - **Automatic channel invites.** Set `SLACK_RESPONDER_EMAILS` to the comma-separated email addresses those members use in Slack. Run `npm run setup:channels` again to supply the list after the accounts have joined, or set it with `npx wrangler secret put SLACK_RESPONDER_EMAILS`. Invitations apply to new incident channels.
+   - **Automatic channel invites.** Set `SLACK_RESPONDER_EMAILS` to the comma-separated email addresses those members use in Slack to invite the configured responders when the channel opens. Run `npm run setup:channels` again to supply the list after the accounts have joined, or set it with `npx wrangler secret put SLACK_RESPONDER_EMAILS`. Other workspace members can join through the shared incident portal. [Portal membership](#7-joining-an-incident-from-the-portal)
 
 | Bot scope | What the Guide uses it for |
 |---|---|
@@ -125,3 +125,12 @@ Watch the dev server's output or run `npx wrangler tail` against the deployment 
 To try the Slack integration after setting up the Request URL, open a new incident from the connected web workspace. Follow the channel link and check the pinned kickoff and the configured responders' membership. Send a message with a record update, such as "The rollback finished and we're monitoring now." The message should appear in the web feed immediately. After 15 seconds of quiet or 10 messages, the Guide processes the batch. Change the incident status from the web app and check for the Slack update. To finish, mention the Guide with `@Incident Guide resolve` and watch the postmortem progress on the web.
 
 To try Jira, open a new incident and state a severity, such as SEV2. Open the linked Jira issue and check the High priority and links. Move it to Monitoring or change the assignee from a separate Jira account, then check the web record and Slack. Add a Jira comment and look for it in the web feed and Slack. Resolve the incident from the web or Slack, then check the Jira issue for its Resolved status, markdown attachment and linked Tasks.
+
+## 7. Joining an incident from the portal
+
+Open a shared incident from the connected workspace and enter the work email used by your existing Slack and Jira accounts. The browser saves the address for future incident visits. The Guide invites you to the incident's Slack channel and adds you to the Jira issue's watch list as soon as each destination is linked. The portal shows progress separately for each service and offers a retry if it can't complete a request.
+
+- **Slack.** Use an existing Slack workspace member. The app uses the `users:read.email` and `channels:manage` scopes from the manifest to find and invite them. [Slack app manifest](slack-app-manifest.yaml)
+- **Jira.** Use an active Jira account with access to the issue. Enable **Allow users to watch issues** and give the integration account **Browse users and groups**, **Browse Projects**, and **Manage watcher list**. If the project uses issue-level security, the integration account also needs permission to view the issue. Jira may hide email addresses in search results. The Guide can use a single active match with a hidden address, and reports when the search can't identify an account. [Jira user search](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-user-search/) · [Jira watchers](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-watchers/)
+
+To try portal membership, open the same incident link in a different browser profile and enter a work email shared by both accounts. Check the portal's result and confirm that the account is in the Slack channel and on the Jira watch list. Open another incident from the connected workspace in that profile to check that it joins with the saved email.

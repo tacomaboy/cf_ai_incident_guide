@@ -32,6 +32,55 @@ function mockJira(handler: (call: Call) => unknown) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("Jira incident watchers", () => {
+  const email = "responder@example.com";
+
+  it.each([
+    {
+      match: "the exact email among several results",
+      results: [
+        { accountId: "hidden-id", active: true },
+        { accountId: "responder-id", active: true, emailAddress: "Responder@example.com" },
+      ],
+    },
+    {
+      match: "the sole active result when Jira hides email",
+      results: [{ accountId: "responder-id", active: true }],
+    },
+  ])("adds $match using a JSON account ID", async ({ results }) => {
+    const calls = mockJira(({ path, method, query, body, headers }) => {
+      if (path === "/user/search" && method === "GET") {
+        expect(query.get("query")).toBe(email);
+        return results;
+      }
+      if (path === "/issue/INC-12/watchers" && method === "POST") {
+        expect(body).toBe("responder-id");
+        expect(headers.get("Content-Type")).toBe("application/json");
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
+    });
+
+    await expect(jiraOutbound(credentials).addParticipant!(linked, email)).resolves.toBe("joined");
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    { match: "no result", results: [] },
+    { match: "ambiguous hidden addresses", results: [{ accountId: "first-id", active: true }, { accountId: "second-id", active: true }] },
+    { match: "an explicit mismatch", results: [{ accountId: "other-id", active: true, emailAddress: "other@example.com" }] },
+    { match: "an inactive matching account", results: [{ accountId: "disabled-id", active: false, emailAddress: email }] },
+  ])("does not add a watcher for $match", async ({ results }) => {
+    const calls = mockJira(({ path }) => {
+      expect(path).toBe("/user/search");
+      return results;
+    });
+
+    await expect(jiraOutbound(credentials).addParticipant!(linked, email)).resolves.toBe("account_not_found");
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("Jira ticket delivery", () => {
   it("uses real Jira for its configured workspace and keeps previously simulated tickets simulated", () => {
     const env = {

@@ -38,6 +38,9 @@ export type IncidentEvent =
 
 export type IncidentEventType = IncidentEvent["type"];
 
+/** Membership requests are private outbox work, separate from the public incident record. */
+export type OutboxEvent = IncidentEvent | { type: "portal_join"; email: string };
+
 /** One delivery attempt of one outbox row. `id` stays the same across retries: an idempotency key. */
 export type Delivery = { id: number; attempt: number };
 
@@ -71,6 +74,8 @@ export interface ChannelAdapter {
   subscribes: readonly IncidentEventType[];
   /** Provisioned adapters can keep deliveries queued until their destination is linked. */
   canDeliver?(incident: Incident): boolean;
+  /** Adds a portal participant once this adapter's destination is linked. */
+  addParticipant?(incident: Incident, email: string): Promise<"joined" | "account_not_found">;
   /**
    * Called by IncidentOpenWorkflow, as its own step. Idempotent: finds an existing channel or
    * ticket before creating one.

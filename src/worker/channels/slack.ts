@@ -67,8 +67,7 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
         const timestamp = posted ?? await postMessage(token, channel.id, key, details.join("\n"));
         await allowAlreadyDone(token, "pins.add", { channel: channel.id, timestamp }, "already_pinned");
         for (const email of emails) {
-          const { user } = await slackApi<{ user: { id: string } }>(token, "users.lookupByEmail", { email }, READ);
-          await allowAlreadyDone(token, "conversations.invite", { channel: channel.id, users: user.id }, "already_in_channel");
+          await inviteByEmail(token, channel.id, email);
         }
         return {
           links: { slackChannelId: channel.id, slackUrl: `https://slack.com/app_redirect?channel=${encodeURIComponent(channel.id)}` },
@@ -76,6 +75,17 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
           detail: `Created #${channel.name} and pinned the kickoff`,
         };
       },
+    },
+    async addParticipant(incident, email) {
+      const channel = incident.links.slackChannelId;
+      if (!channel) throw new Error("The Slack channel has not been linked yet.");
+      try {
+        await inviteByEmail(token, channel, email);
+        return "joined";
+      } catch (error) {
+        if (error instanceof SlackApiError && error.code === "users_not_found") return "account_not_found";
+        throw error;
+      }
     },
     async deliver(incident, event, delivery) {
       const channel = incident.links.slackChannelId;
@@ -204,6 +214,11 @@ async function messageKey(incidentId: string, key: string): Promise<string> {
 
 function setTopic(token: string, channel: string, topic: string): Promise<unknown> {
   return slackApi(token, "conversations.setTopic", { channel, topic });
+}
+
+async function inviteByEmail(token: string, channel: string, email: string): Promise<void> {
+  const { user } = await slackApi<{ user: { id: string } }>(token, "users.lookupByEmail", { email }, READ);
+  await allowAlreadyDone(token, "conversations.invite", { channel, users: user.id }, "already_in_channel");
 }
 
 async function allowAlreadyDone(token: string, method: string, args: Record<string, string>, code: string): Promise<void> {

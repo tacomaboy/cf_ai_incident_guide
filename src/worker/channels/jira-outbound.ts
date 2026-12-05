@@ -15,6 +15,7 @@ const STATUS_NAMES: Record<Status, string> = {
 type Api = ReturnType<typeof jiraApi>;
 type Named = { id: string; name: string };
 type Issue = { key: string };
+type JiraUser = { accountId: string; active: boolean; emailAddress?: string | null };
 type Document = ReturnType<typeof document>;
 
 export function jiraOutbound(credentials: JiraCredentials, services?: Pick<ChannelServices, "recordJiraActionKey">): ChannelAdapter {
@@ -30,6 +31,20 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
       "suspect_found", "suspect_updated", "links_changed", "action_item_added", "postmortem_ready",
     ],
     canDeliver: (incident) => Boolean(incident.links.jiraKey && incident.links.jiraUrl),
+    async addParticipant(incident, email) {
+      const key = incident.links.jiraKey;
+      if (!key) throw new Error("The Jira ticket has not been linked yet.");
+      const results = await api.request<JiraUser[]>("/user/search", { query: { query: email } });
+      const active = results.filter((user) => user.active && user.accountId);
+      const normalizedEmail = email.toLowerCase();
+      const exact = active.filter((user) => user.emailAddress?.toLowerCase() === normalizedEmail);
+      const matches = exact.length > 0 ? exact : active;
+      const [user] = matches;
+      // A result with a hidden address is usable only if it was the sole active result.
+      if (matches.length !== 1 || !user || (exact.length === 0 && user.emailAddress)) return "account_not_found";
+      await api.request(`${issuePath(key)}/watchers`, { method: "POST", json: user.accountId });
+      return "joined";
+    },
     provision: {
       label: "Create the Jira ticket",
       async run(incident, context) {

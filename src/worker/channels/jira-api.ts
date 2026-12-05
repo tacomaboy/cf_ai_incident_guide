@@ -8,7 +8,7 @@ export type JiraCredentials = {
 type JiraRequest = {
   method?: "GET" | "POST" | "PUT";
   query?: Record<string, string | number>;
-  json?: object;
+  json?: object | string;
   form?: FormData;
 };
 
@@ -29,12 +29,12 @@ export function jiraApi(credentials: JiraCredentials) {
         Accept: "application/json",
         Authorization: `Basic ${btoa(String.fromCharCode(...bytes))}`,
       });
-      if (json) headers.set("Content-Type", "application/json");
+      if (json !== undefined) headers.set("Content-Type", "application/json");
       if (form) headers.set("X-Atlassian-Token", "no-check");
       const response = await fetch(url, {
         method,
         headers,
-        body: form ?? (json ? JSON.stringify(json) : null),
+        body: form ?? (json === undefined ? null : JSON.stringify(json)),
         // Reject redirects below without forwarding the Jira token or requiring a Workers flag.
         redirect: "manual",
         signal: AbortSignal.timeout(10_000),

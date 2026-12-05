@@ -1,8 +1,9 @@
 /** Browser-side identity and URLs. There is no sign-in (see "Scope" in docs/DESIGN.md). */
-import type { Role } from "../shared/incident";
+import type { PortalMembership, Role } from "../shared/incident";
 
 const WORKSPACE_KEY = "incident-guide.workspace";
 const NAME_KEY = "incident-guide.name";
+const EMAIL_KEY = "incident-guide.work-email";
 
 /** The workspace this browser belongs to: an unguessable id kept in localStorage. */
 export function workspaceId(): string {
@@ -20,6 +21,14 @@ export function authorName(): string {
 
 export function setAuthorName(name: string): void {
   localStorage.setItem(NAME_KEY, name.trim().slice(0, 40));
+}
+
+export function workEmail(): string {
+  return localStorage.getItem(EMAIL_KEY) ?? "";
+}
+
+export function setWorkEmail(email: string): void {
+  localStorage.setItem(EMAIL_KEY, email);
 }
 
 /** A new, unguessable incident id: anyone with the link can open the incident. */
@@ -76,6 +85,27 @@ export async function retryOpening(id: string): Promise<string | null> {
     return response.ok ? null : (await response.text()) || "Setup couldn't be retried. Try again.";
   } catch {
     return "Setup couldn't be retried. Check your connection and try again.";
+  }
+}
+
+/** Join once per incident and read the same request's delivery status on subsequent calls. */
+export async function joinIncident(
+  id: string,
+  email: string,
+  retry: boolean,
+  signal: AbortSignal,
+): Promise<{ channels: PortalMembership[] } | { error: string }> {
+  try {
+    const response = await fetch(`${agentPath(id)}/join`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, ...(retry ? { retry: true } : {}) }),
+      signal,
+    });
+    if (!response.ok) return { error: (await response.text()) || "Couldn't join the incident. Try again." };
+    return (await response.json()) as { channels: PortalMembership[] };
+  } catch {
+    return { error: "Couldn't check your incident membership. Try again." };
   }
 }
 
