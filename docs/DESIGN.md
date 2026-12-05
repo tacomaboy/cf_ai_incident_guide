@@ -110,7 +110,7 @@ The channels are listed in one registry (`registry.ts`). Adding email later mean
 
 ### External APIs and webhooks
 
-The Slack adapter uses the Slack Web API. Jira uses Jira Cloud REST API v3 for creating issues, transitioning status, adding web and Slack links, and publishing comments, attachments and linked tasks. GitHub and Cloudflare can use their MCP servers where they expose the required operations. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
+The Slack adapter uses the Slack Web API. Jira uses Jira Cloud REST API v3 for creating issues, transitioning status, adding web and Slack links, and publishing comments, attachments and linked tasks. GitHub is read with GET requests to its REST API (`src/worker/changes/github.ts`, API version 2022-11-28, pinned because 2026-03-10 drops the `merge_commit_sha` that ties a PR to its deploys). Cloudflare can use its MCP server where it exposes the required operations. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
 
 ### Code does what must happen; the model gets a small tool set
 
@@ -235,10 +235,10 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 
 - **What:** merged PRs, commits to the default branch, releases and deployments from GitHub; Worker deployments and versions, and account configuration changes (routes, DNS, WAF, settings) from the Cloudflare audit log. The window starts 24 hours before the onset (configurable).
 - **When:** at open (once the affected service is known), when the service or the onset changes, and on request ("what changed recently?").
-- **Ranking:** code scores each change on how close it is to the onset, whether it touches the affected service, and whether the failing requests run the new Worker version. The model reads the top few (title, description, files changed) and writes a one-line reason for each.
+- **Ranking:** code scores each change on how close it is to the onset, whether it touches the affected service, and whether the failing requests run the new Worker version. The model reads the top few (title, description, files changed) and writes a one-line reason for each new one. Code drops a line that claims a cause or a timing, and writes the reason itself from the changed files when the model's line can't be used. A scan makes at most 20 GitHub calls within 45 s; one cut short keeps what it read.
 - **Output:** suspected changes on the record, each with a score, a reason, a link and a status (`suspected`, `confirmed`, `ruled_out`). They are posted to Slack and Jira as "changes worth a look," never as "the cause." A human confirms or rules each one out, from the web app or by saying so in Slack, and confirmed causes feed the postmortem.
 
-**Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
+**Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. Its GitHub client has one request function, a GET with no method parameter, that never follows a redirect. It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
 
 ## Data model (incident record)
 
