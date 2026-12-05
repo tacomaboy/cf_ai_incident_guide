@@ -56,8 +56,11 @@ export function workEmail(): string {
   return localStorage.getItem(EMAIL_KEY) ?? "";
 }
 
-export function setWorkEmail(email: string): void {
-  localStorage.setItem(EMAIL_KEY, email);
+export function setWorkEmail(email: string): string {
+  const saved = email.trim();
+  if (saved) localStorage.setItem(EMAIL_KEY, saved);
+  else localStorage.removeItem(EMAIL_KEY);
+  return saved;
 }
 
 /** A new, unguessable incident id: anyone with the link can open the incident. */
