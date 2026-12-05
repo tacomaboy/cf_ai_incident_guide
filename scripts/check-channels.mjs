@@ -8,7 +8,7 @@
 //       npm run check:channels -- --ask                 (asks for each value instead, secrets hidden)
 // The setup steps are in docs/demo-setup.md. Exits with 1 if anything needs fixing.
 // scripts/setup-channels.mjs (npm run setup:channels) reuses the checks below to set the deployed
-// Worker's secrets.
+// Worker's secrets, and scripts/check-github.mjs (npm run check:github) checks GitHub the same way.
 
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
@@ -54,6 +54,11 @@ export function out(marker, message) {
   console.log(`${marker.padEnd(4)} ${message}`);
 }
 
+// How many FIX lines have been printed so far, for a script's exit code.
+export function fixesSoFar() {
+  return fixCount;
+}
+
 export function heading(title) {
   console.log(`\n== ${title} ==`);
 }
@@ -66,7 +71,7 @@ function listWithAnd(items) {
   return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = { varsPath: ".dev.vars", varsNamed: false, ask: false, url: "" };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--ask") options.ask = true;
@@ -126,7 +131,7 @@ function loadVarsFile(path, named) {
 }
 
 // process.env wins; the vars file (if any) only fills settings that are missing or empty.
-function buildEnv(varsPath, varsNamed) {
+export function buildEnv(varsPath, varsNamed) {
   const env = varsPath ? { ...loadVarsFile(varsPath, varsNamed) } : {};
   for (const [name, value] of Object.entries(process.env)) {
     if (value && value.trim() !== "") env[name] = value.trim();

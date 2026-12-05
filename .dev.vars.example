@@ -7,8 +7,8 @@
 # Jira secret from the workspace id, so only the webhook URL changes each run. A different workspace
 # id, such as after clearing the local app's storage, gives a different secret. Never put the
 # deployed app's values here.
-# Production: `npm run setup:channels -- --url <app>` sets the Slack and Jira ones, checking each;
-# any one can also be set with `npx wrangler secret put NAME`.
+# Production: `npm run setup:channels -- --url <app>` sets the Slack, Jira and GitHub ones, checking
+# each; any one can also be set with `npx wrangler secret put NAME`.
 #
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
 # stands in for it (see "Demo environment" in docs/DESIGN.md).
@@ -37,6 +37,11 @@ JIRA_ACCOUNT_ID=
 # GitHub (#17): a read-only fine-grained token (github_pat_...) for the services' repositories.
 # These apply only to CHANNELS_WORKSPACE's incidents; every other workspace gets the simulated
 # history for the checkout service (SIMULATED_CHANNELS in wrangler.jsonc lists "github").
+# Make it under Settings > Developer settings > Fine-grained tokens, with an expiry, limited to
+# the mapped repositories, and with these repository permissions, all Read-only, and nothing else:
+#   Metadata, Contents, Pull requests, Deployments
+# Classic tokens (ghp_...) are refused. `npm run check:github` reads every endpoint the Guide uses
+# with it (GET only) and prints the permission GitHub says each one needs (docs/demo-setup.md, section 8).
 GITHUB_TOKEN=
 # Which repositories each service lives in, separated by ";": service=owner/repo, at most two
 # repositories per service, with an optional :path for a service's folder in a shared repository.
