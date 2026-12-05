@@ -36,16 +36,48 @@ export type Signal = {
   dashboardUrl: string;
 };
 
+export const SUSPECT_STATUSES = ["suspected", "confirmed", "ruled_out"] as const;
+export type SuspectStatus = (typeof SUSPECT_STATUSES)[number];
+
+/**
+ * A recent change worth a look (#17). Identified by its url; people and the Guide name it by its
+ * `ref`. A person decides whether it was a cause (see src/shared/suspects.ts).
+ */
 export type SuspectedChange = {
   source: "github" | "cloudflare";
+  /** The repository, e.g. "acme/checkout". */
   where: string;
   kind: "pr" | "commit" | "release" | "deploy" | "config";
+  /** How people name it, computed by code: "PR #48", "commit 3f9a2c1", "v1.8.0" or "deploy 3f9a2c1". */
+  ref: string;
   title: string;
   url: string;
+  /** When it landed: the production deploy when there was one, otherwise the merge, commit or release. */
   at: string;
+  /** Code's ranking score, 0 to 1. Never shown: it would read as a probability. */
   score: number;
+  /** One line on why it's worth a look; never claims it was the cause. */
   reason: string;
-  status: "suspected" | "confirmed" | "ruled_out";
+  status: SuspectStatus;
+  /** Who confirmed or ruled it out, when they gave a name. */
+  decidedBy?: string;
+  decidedAt?: string;
+  /** Found in the recorded stand-in history, not a real repository. */
+  simulated?: true;
+  /** A later complete scan no longer found it (the start moved, say): shown muted, left out of prompts. */
+  outdated?: true;
+};
+
+/** The last look for recent changes, for the record panel's status line. */
+export type ChangeScan = {
+  status: "running" | "done" | "skipped" | "failed";
+  at: string;
+  detail: string;
+  /** What the scan looked at (source, service, start, window, repositories), so a repeat is skipped. */
+  inputs?: string;
+  /** The repositories checked; never the token. */
+  repositories?: string[];
+  simulated?: true;
 };
 
 export type ActionItem = {
@@ -137,6 +169,8 @@ export type Incident = {
   timeline: TimelineEntry[];
   signals: Signal[];
   suspectedChanges: SuspectedChange[];
+  /** The last look for recent changes; unset until the first one. */
+  changeScan?: ChangeScan;
   actionItems: ActionItem[];
   similarIncidents: SimilarIncident[];
   /** When the next status update is due (SEV1 and SEV2 only). */
@@ -147,6 +181,16 @@ export type Incident = {
   /** PostmortemWorkflow, and the draft it produced. */
   postmortem: Job & { markdown?: string };
 };
+
+/**
+ * A service's short name as the record keeps it: "Checkout API" becomes "checkout-api". Null when
+ * it isn't a short name of letters, digits, dots and dashes. The GitHub repository map's keys go
+ * through it too, so they match what set_service stored.
+ */
+export function normalizeService(raw: string): string | null {
+  const name = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  return /^[a-z0-9][a-z0-9.-]{0,62}$/.test(name) ? name : null;
+}
 
 /**
  * IncidentOpenWorkflow's steps, in order: registering the incident, then one step per channel

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { eventsBetween } from "./events";
+import { mergeSuspects } from "../../shared/suspects";
 import {
   blankIncident,
   type Incident,
@@ -22,6 +23,7 @@ const suspect: SuspectedChange = {
   source: "github",
   where: "src/index.ts",
   kind: "pr",
+  ref: "PR #123",
   title: "Fix bug",
   url: "https://github.com/org/repo/pull/123",
   at: "2026-12-03T10:05:00Z",
@@ -141,6 +143,30 @@ describe("eventsBetween", () => {
   it("emits no suspect event when the suspect is unchanged", () => {
     const prev = edit(base, { suspectedChanges: [suspect] });
     expect(eventsBetween(prev, structuredClone(prev))).toEqual([]);
+  });
+
+  it("announces each change once across rescans, and never re-announces a score, reason or outdated change", () => {
+    const other: SuspectedChange = { ...suspect, ref: "commit 3f9a2c1", url: "https://github.com/org/repo/commit/3f9a2c1", score: 0.5 };
+    const scans: [SuspectedChange[], boolean][] = [
+      [[suspect], true],
+      [[{ ...suspect, score: 0.4, reason: "" }, other], true],
+      [[{ ...other, score: 0.2, reason: "Changed again" }], true],
+    ];
+    let record = base;
+    const events: ReturnType<typeof eventsBetween> = [];
+    for (const [found, complete] of scans) {
+      const next = edit(record, { suspectedChanges: mergeSuspects(record.suspectedChanges, found, { complete }).list });
+      events.push(...eventsBetween(record, next));
+      record = next;
+    }
+    expect(events.map((event) => [event.type, "change" in event ? event.change.url : ""])).toEqual([
+      ["suspect_found", suspect.url],
+      ["suspect_found", other.url],
+    ]);
+    expect(record.suspectedChanges.map((change) => [change.url, change.outdated ?? false, change.reason])).toEqual([
+      [suspect.url, true, "Timing"],
+      [other.url, false, "Timing"],
+    ]);
   });
 
   it("emits reminder status_update_due when it is set", () => {

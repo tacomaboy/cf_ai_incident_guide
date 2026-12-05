@@ -1,0 +1,269 @@
+/**
+ * Changes worth a look (#17). A scan finds recent changes and merges them into the record; a
+ * person confirms one as a cause, rules it out, or puts it back on the list. Code never decides
+ * that a change was the cause. Shared by the Worker, which changes the record, and the web app,
+ * which lists them. See "Recent changes" in docs/DESIGN.md.
+ */
+import type { Incident, SuspectedChange, SuspectStatus } from "./incident";
+import { displayName } from "./roles";
+
+/** Entries the record keeps; past this, changes a later scan no longer found are dropped. */
+export const MAX_SUSPECTS = 10;
+/** New entries one scan may add. */
+export const MAX_NEW_PER_SCAN = 3;
+
+export const SUSPECT_DECISIONS = ["confirm", "rule_out", "reopen"] as const;
+export type SuspectDecision = (typeof SUSPECT_DECISIONS)[number];
+
+/** The status each decision sets. */
+export const DECISION_STATUS: Record<SuspectDecision, SuspectStatus> = {
+  confirm: "confirmed",
+  rule_out: "ruled_out",
+  reopen: "suspected",
+};
+
+export const STATUS_LABELS: Record<SuspectStatus, string> = {
+  suspected: "Worth a look",
+  confirmed: "Confirmed cause",
+  ruled_out: "Ruled out",
+};
+
+/**
+ * What a scan found, merged into the record's list. Matched by url:
+ * - A change found again keeps its status, who decided it and its reason (when it has one), and
+ *   takes the scan's score, time, title, ref, repository, kind and simulated mark. It is no
+ *   longer outdated.
+ * - After a complete scan, a `suspected` change it didn't find is marked outdated. A decided
+ *   change is never marked, and a partial scan marks nothing.
+ * - New changes are added as `suspected`, at most MAX_NEW_PER_SCAN, in the order found.
+ * - Past MAX_SUSPECTS, the lowest-scored outdated `suspected` changes are dropped; nothing else is
+ *   ever removed, so a change never comes back as news.
+ * Returns the very same list when nothing changed, and the changes added.
+ */
+export function mergeSuspects(
+  current: SuspectedChange[],
+  found: readonly SuspectedChange[],
+  { complete }: { complete: boolean },
+): { list: SuspectedChange[]; added: SuspectedChange[] } {
+  const byUrl = new Map<string, SuspectedChange>();
+  for (const change of found) if (!byUrl.has(change.url)) byUrl.set(change.url, change);
+
+  let changed = false;
+  const kept = current.map((entry) => {
+    const again = byUrl.get(entry.url);
+    const next = again
+      ? refreshed(entry, again)
+      : complete && entry.status === "suspected" && !entry.outdated
+        ? { ...entry, outdated: true as const }
+        : entry;
+    if (next !== entry) changed = true;
+    return next;
+  });
+
+  const known = new Set(current.map((entry) => entry.url));
+  const added = [...byUrl.values()]
+    .filter((change) => !known.has(change.url))
+    .slice(0, MAX_NEW_PER_SCAN)
+    .map(newEntry);
+  if (!changed && added.length === 0) return { list: current, added };
+  return { list: trimmed([...kept, ...added]), added };
+}
+
+/** A stored change updated from a scan that found it again; the same object when nothing differs. */
+function refreshed(entry: SuspectedChange, again: SuspectedChange): SuspectedChange {
+  const { outdated: _outdated, simulated: _simulated, ...rest } = entry;
+  const next: SuspectedChange = {
+    ...rest,
+    where: again.where,
+    kind: again.kind,
+    ref: again.ref,
+    title: again.title,
+    at: again.at,
+    score: again.score,
+    reason: entry.reason || again.reason,
+    ...(again.simulated ? { simulated: true as const } : {}),
+  };
+  return sameFields(entry, next) ? entry : next;
+}
+
+/** A change as first added: under suspicion, undecided. */
+function newEntry(change: SuspectedChange): SuspectedChange {
+  const { decidedBy: _by, decidedAt: _at, outdated: _outdated, ...rest } = change;
+  return { ...rest, status: "suspected" };
+}
+
+function sameFields(a: SuspectedChange, b: SuspectedChange): boolean {
+  const keys = Object.keys(a) as (keyof SuspectedChange)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+function trimmed(list: SuspectedChange[]): SuspectedChange[] {
+  const excess = list.length - MAX_SUSPECTS;
+  if (excess <= 0) return list;
+  const drop = new Set(
+    list
+      .filter((change) => change.status === "suspected" && change.outdated)
+      .sort((a, b) => a.score - b.score || compareText(a.url, b.url))
+      .slice(0, excess)
+      .map((change) => change.url),
+  );
+  return drop.size === 0 ? list : list.filter((change) => !drop.has(change.url));
+}
+
+export type SuspectDecisionResult =
+  | { ok: true; incident: Incident; message: string; changed: boolean }
+  | { ok: false; error: string; status: 404 | 409 };
+
+/**
+ * A person confirms a change as a cause, rules it out, or puts it back on the list. Anyone may:
+ * the design asks only that a person decides, not a particular one. `author` is their "Posting
+ * as" name; with none, the change records no decider and the message says "Someone".
+ */
+export function decideSuspect(
+  incident: Incident,
+  url: string,
+  decision: SuspectDecision,
+  author: string | undefined,
+  at: string,
+): SuspectDecisionResult {
+  if (incident.status === "resolved") {
+    return { ok: false, status: 409, error: "The incident is resolved, so its changes can't be confirmed or ruled out any more." };
+  }
+  const index = incident.suspectedChanges.findIndex((change) => change.url === url);
+  if (index < 0) return { ok: false, status: 404, error: "That change isn't in the list of changes worth a look." };
+
+  const change = incident.suspectedChanges[index];
+  const status = DECISION_STATUS[decision];
+  if (change.status === status) {
+    const already = { confirm: "confirmed as a cause", rule_out: "ruled out", reopen: "on the list" }[decision];
+    return { ok: true, incident, changed: false, message: `${sentenceStart(change.ref)} is already ${already}.` };
+  }
+
+  const name = displayName(author);
+  const { decidedBy: _by, decidedAt: _at, outdated: _outdated, ...rest } = change;
+  const next: SuspectedChange =
+    decision === "reopen" ? { ...rest, status } : { ...rest, status, decidedAt: at, ...(name ? { decidedBy: name } : {}) };
+  const suspectedChanges = incident.suspectedChanges.map((entry, i) => (i === index ? next : entry));
+  const who = name ?? "Someone";
+  const message = {
+    confirm: `${who} confirmed ${change.ref} as a cause.`,
+    rule_out: `${who} ruled out ${change.ref}.`,
+    reopen: `${who} put ${change.ref} back on the list.`,
+  }[decision];
+  return { ok: true, incident: { ...incident, suspectedChanges }, changed: true, message };
+}
+
+/** "commit 3f9a2c1" at the start of a sentence; "PR #48" and tags stay as they are. */
+function sentenceStart(ref: string): string {
+  return /^(commit|deploy) /.test(ref) ? ref[0].toUpperCase() + ref.slice(1) : ref;
+}
+
+export type SuspectMatch = { ok: true; change: SuspectedChange } | { ok: false; error: string };
+
+/**
+ * The listed change someone named, as people write it in chat or Slack. Tried in order: its
+ * exact url; its ref ("PR #48", "pr 48", "#48", "48", "commit 3f9a2c1"); a SHA prefix of 7 or more
+ * characters; a release tag. "acme/checkout PR #48" narrows to one repository. No match, or
+ * more than one, is an error that lists the refs to choose from.
+ */
+export function findSuspect(list: readonly SuspectedChange[], text: string): SuspectMatch {
+  const wanted = text.trim();
+  if (list.length === 0) return { ok: false, error: "There are no changes worth a look yet." };
+  const byUrl = list.filter((change) => change.url === wanted);
+  if (byUrl.length === 1) return { ok: true, change: byUrl[0] };
+
+  const qualified = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\s+(\S.*)$/.exec(wanted);
+  const inRepo = qualified ? list.filter((change) => change.where.toLowerCase() === qualified[1].toLowerCase()) : [];
+  const pool = inRepo.length > 0 ? inRepo : list;
+  const term = inRepo.length > 0 && qualified ? qualified[2].trim() : wanted;
+
+  const pr = /^(?:(?:pr|pull request|pull)\s*)?#?\s*(\d+)$/i.exec(term)?.[1];
+  const sha = /^(?:(?:commit|deploy|sha)\s+)?([0-9a-f]{7,40})$/i.exec(term)?.[1]?.toLowerCase();
+  const tag = term.replace(/^(?:release|tag)\s+/i, "").replace(/^v(?=\d)/i, "").toLowerCase();
+  const matchers: ((change: SuspectedChange) => boolean)[] = [
+    (change) => refKey(change.ref) === refKey(term),
+    (change) => pr !== undefined && prNumber(change) === Number(pr),
+    (change) => {
+      const own = changeSha(change);
+      return sha !== undefined && own !== undefined && (own.startsWith(sha) || sha.startsWith(own));
+    },
+    (change) => change.kind === "release" && change.ref.replace(/^v(?=\d)/i, "").toLowerCase() === tag,
+  ];
+  for (const matches of matchers) {
+    const found = pool.filter(matches);
+    if (found.length === 1) return { ok: true, change: found[0] };
+    if (found.length > 1) {
+      return {
+        ok: false,
+        error: `"${quoted(term)}" matches more than one change: ${refList(found)}. Name the repository too, e.g. "${found[0].where} ${found[0].ref}".`,
+      };
+    }
+  }
+  return { ok: false, error: `No change worth a look matches "${quoted(wanted)}". The list has ${refList(list)}.` };
+}
+
+/** A ref without case or spacing: "PR #48", "pr#48" and "pr  # 48" are the same. */
+function refKey(ref: string): string {
+  return ref.toLowerCase().replace(/\s*#\s*/g, " #").replace(/\s+/g, " ").trim();
+}
+
+function prNumber(change: SuspectedChange): number | undefined {
+  const number = /^PR #(\d+)$/.exec(change.ref)?.[1] ?? /\/pull\/(\d+)(?:$|[/?#])/.exec(change.url)?.[1];
+  return number === undefined ? undefined : Number(number);
+}
+
+/** The change's SHA: the full one from a commit link when it has one, else the short one in its ref. */
+function changeSha(change: SuspectedChange): string | undefined {
+  return (
+    /\/commit\/([0-9a-f]{7,40})(?:$|[/?#])/i.exec(change.url)?.[1] ??
+    /^(?:commit|deploy) ([0-9a-f]{7,40})$/i.exec(change.ref)?.[1]
+  )?.toLowerCase();
+}
+
+/** The refs, each with its repository when another listed change has the same ref. */
+function refList(changes: readonly SuspectedChange[]): string {
+  const counts = new Map<string, number>();
+  for (const change of changes) counts.set(refKey(change.ref), (counts.get(refKey(change.ref)) ?? 0) + 1);
+  return changes.map((change) => ((counts.get(refKey(change.ref)) ?? 0) > 1 ? `${change.where} ${change.ref}` : change.ref)).join(", ");
+}
+
+function quoted(text: string): string {
+  return text.length > 60 ? `${text.slice(0, 57)}...` : text;
+}
+
+/**
+ * When a change landed relative to the start, in whole minutes: "2 min before the start",
+ * "3 h 10 min before the start", "5 min after the start". Computed when shown, so it follows the
+ * start when it moves. Empty when either time is unreadable.
+ */
+export function changeTiming(at: string, startedAt: string): string {
+  const landed = Date.parse(at);
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(landed) || !Number.isFinite(start)) return "";
+  const minutes = Math.round((start - landed) / 60_000);
+  if (minutes === 0) return "at the start";
+  const total = Math.abs(minutes);
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  const span = hours === 0 ? `${rest} min` : rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+  return `${span} ${minutes > 0 ? "before" : "after"} the start`;
+}
+
+/**
+ * The order the page and the prompt list changes in: confirmed causes, then changes worth a look
+ * by score, then ruled-out ones, then ones a later scan no longer found. A new array.
+ */
+export function orderForDisplay(list: readonly SuspectedChange[]): SuspectedChange[] {
+  const group = (change: SuspectedChange) =>
+    change.status === "confirmed" ? 0 : change.status === "ruled_out" ? 2 : change.outdated ? 3 : 1;
+  return [...list].sort((a, b) => group(a) - group(b) || b.score - a.score || compareText(a.url, b.url));
+}
+
+/** Text safe inside Markdown, such as a GitHub title in a link: its special characters escaped. */
+export function escapeMarkdown(text: string): string {
+  return text.replace(/[\\[\]()*_`<>|]/g, "\\$&");
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

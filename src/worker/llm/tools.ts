@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import {
+  normalizeService,
   ROLES,
   SEVERITIES,
   type Incident,
@@ -188,8 +189,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       description: "Record which service is affected, by its short name, e.g. checkout.",
       inputSchema: z.object({ service: z.string() }),
       execute: async ({ service }): Promise<ToolResult> => {
-        const name = service.trim().toLowerCase().replace(/[\s_]+/g, "-");
-        if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
+        const name = normalizeService(service);
+        if (!name) {
           return { ok: false, error: "service must be a short name of letters, digits and dashes, e.g. checkout." };
         }
         await update((incident) => ({ ...incident, service: name }));
