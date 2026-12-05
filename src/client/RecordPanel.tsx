@@ -4,6 +4,8 @@ import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
+import { STATUS_LABELS, changeTiming, orderForDisplay } from "../shared/suspects";
+import { SuspectDecisionButtons, type SuspectDecider } from "./SuspectDecision";
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -14,6 +16,18 @@ function unlinked(channels: ChannelHealth[], id: string): string {
   return channels.find((channel) => channel.id === id)?.simulated
     ? "Simulated: its posts show in the chat"
     : "Not connected";
+}
+
+/** What the last look for changes did, in a line. */
+function scanLine(incident: Incident): string {
+  const scan = incident.changeScan;
+  if (!scan) return "Not checked yet.";
+  if (scan.status === "running") return "Checking GitHub…";
+  if (scan.status === "done") {
+    const where = scan.repositories?.length ? scan.repositories.join(", ") : "GitHub";
+    return `Checked ${where} at ${formatTime(scan.at)}.`;
+  }
+  return scan.detail;
 }
 
 export function JobSteps({ job }: { job: Job }) {
@@ -98,11 +112,13 @@ export function RecordPanel({
   incident,
   channels = [],
   decider,
+  suspectDecider,
   onRetryOpening,
 }: {
   incident: Incident;
   channels?: ChannelHealth[];
   decider?: RoleDecider;
+  suspectDecider?: SuspectDecider;
   onRetryOpening?: () => Promise<string | null>;
 }) {
   const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
@@ -233,21 +249,36 @@ export function RecordPanel({
       </section>
 
       <section className="panel-section">
-        <h2 className="section-title">Suspected changes</h2>
+        <h2 className="section-title">Changes worth a look</h2>
+        <p className="muted">Leads to check, not confirmed causes.</p>
+        <p className="muted change-scan">
+          {scanLine(incident)}
+          {incident.changeScan?.simulated && <span className="tag-simulated">Simulated GitHub history</span>}
+        </p>
         {incident.suspectedChanges.length === 0 ? (
-          <p className="empty">None yet. Change checks against GitHub and Cloudflare arrive with #17.</p>
+          <p className="empty">None yet. The Guide checks GitHub once it knows the affected service.</p>
         ) : (
           <ul className="suspects">
-            {incident.suspectedChanges.map((change, idx) => (
-              <li key={idx} className={"suspect " + change.status}>
-                <a href={change.url} target="_blank" rel="noreferrer">{change.title}</a>
-                <span className="muted">{change.kind} · {change.where} · {formatTime(change.at)}</span>
-                <span className={"badge suspect-" + change.status}>
-                  {change.status === "suspected" ? "Suspected" : change.status === "confirmed" ? "Confirmed" : "Ruled out"}
-                </span>
-                <p className="reason">{change.reason}</p>
-              </li>
-            ))}
+            {orderForDisplay(incident.suspectedChanges).map((change) => {
+              const timing = changeTiming(change.at, incident.startedAt);
+              const earlier = change.status === "suspected" && change.outdated;
+              return (
+                <li key={change.url} className={"suspect " + change.status + (earlier ? " outdated" : "")}>
+                  <a href={change.url} target="_blank" rel="noreferrer">{change.ref} {change.title}</a>
+                  <span className="muted">
+                    {change.kind} · {change.where} · {formatTime(change.at)}
+                    {timing && ` · ${timing}`}
+                  </span>
+                  <span className={"badge suspect-" + change.status}>{earlier ? "Earlier check" : STATUS_LABELS[change.status]}</span>
+                  {change.decidedBy && <span className="muted">by {change.decidedBy}</span>}
+                  {change.simulated && <span className="tag-simulated">Simulated</span>}
+                  {change.reason && <p className="reason">{change.reason}</p>}
+                  {suspectDecider && incident.status !== "resolved" && !earlier && (
+                    <SuspectDecisionButtons change={change} decider={suspectDecider} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

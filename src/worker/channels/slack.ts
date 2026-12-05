@@ -1,4 +1,5 @@
-import type { Incident } from "../../shared/incident";
+import type { Incident, SuspectedChange } from "../../shared/incident";
+import { suspectVerdict } from "../../shared/suspects";
 import { channelSettings, simulates } from "./config";
 import { SlackApiError, slackApi } from "./slack-api";
 import { slackInbound } from "./slack-inbound";
@@ -249,6 +250,12 @@ function link(value: string | undefined, label: string): string | undefined {
   return `<${escapeSlack(url.href.replaceAll("|", "%7C"))}|${escapeSlack(label.replaceAll("|", " "))}>`;
 }
 
+/** A change as Slack names it: its ref and title, linked when the url is http(s). */
+function suspectLink(change: SuspectedChange): string {
+  const label = `${change.ref} ${change.title}`;
+  return link(change.url, label) ?? escapeSlack(label);
+}
+
 function slackMarkdown(markdown: string): string {
   return escapeSlack(markdown).replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/^#{1,6} (.+)$/gm, "*$1*");
 }
@@ -272,11 +279,9 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
       return `*Jira comment${author}*\n${escapeSlack(shorten(event.entry.text, 1800))}`;
     }
     case "suspect_found":
-      return `*Change worth a look:* ${link(event.change.url, event.change.title) ?? escapeSlack(event.change.title)}\n${escapeSlack(event.change.reason)}`;
-    case "suspect_updated": {
-      const status = { suspected: "under suspicion again", confirmed: "confirmed as a cause", ruled_out: "ruled out" };
-      return `${link(event.change.url, event.change.title) ?? escapeSlack(event.change.title)}: ${status[event.change.status]}.`;
-    }
+      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${event.change.reason ? `\n${escapeSlack(event.change.reason)}` : ""}`;
+    case "suspect_updated":
+      return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;
     case "reminder":
       return event.kind === "status_update_due"
         ? "*A status update is due.*"

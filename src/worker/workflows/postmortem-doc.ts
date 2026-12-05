@@ -1,4 +1,5 @@
-import type { ActionItem, Incident } from "../../shared/incident";
+import type { ActionItem, Incident, SuspectedChange } from "../../shared/incident";
+import { escapeMarkdown, orderForDisplay } from "../../shared/suspects";
 
 /**
  * Response times from the record's own times, never from the model. A figure is left undefined
@@ -82,6 +83,23 @@ function sinceOnset(minutes: number | undefined, why: string): string {
   return minutes === undefined ? `not recorded (${why})` : formatMinutes(minutes);
 }
 
+/** Text inside a table cell: pipes, brackets and line breaks made harmless. */
+function tableText(text: string): string {
+  return escapeMarkdown(text).replace(/\s+/g, " ").trim();
+}
+
+/** "[PR #48 Title](url)", linked only for GitHub urls (a change's title is untrusted text). */
+function changeCell(change: SuspectedChange): string {
+  const text = tableText(`${change.ref} ${change.title}`);
+  return change.url.startsWith("https://github.com/") ? `[${text}](${change.url.replace(/[()|\s]/g,encodeURIComponent)})` : text;
+}
+
+function verdictCell(change: SuspectedChange): string {
+  const by = change.decidedBy ? ` (${tableText(change.decidedBy)})` : "";
+  const verdict = change.status === "confirmed" ? `Confirmed cause${by}` : change.status === "ruled_out" ? `Ruled out${by}` : "Not checked";
+  return change.simulated ? `${verdict} · simulated` : verdict;
+}
+
 export function assemblePostmortem(
   incident: Incident,
   times: ResponseTimes,
@@ -150,24 +168,45 @@ export function assemblePostmortem(
   lines.push("");
   lines.push(analysisMarkdown.trim());
 
-  // 7. Timeline
+  // 7. Changes looked at
+  const looked = orderForDisplay(incident.suspectedChanges).filter((change) => !(change.status === "suspected" && change.outdated));
+  if (looked.length > 0) {
+    lines.push("");
+    lines.push("## Changes looked at");
+    lines.push("");
+    lines.push("| Change | Where | Landed | Verdict |");
+    lines.push("|---|---|---|---|");
+    for (const change of looked) {
+      lines.push(`| ${changeCell(change)} | ${tableText(change.where)} | ${formatTime(change.at, zone)} | ${verdictCell(change)} |`);
+    }
+  }
+
+  // 8. Timeline: the record's entries, plus a row for when each confirmed cause landed.
   lines.push("");
   lines.push("## Timeline");
   lines.push("");
-  if (incident.timeline.length === 0) {
+  const landed = incident.suspectedChanges.filter((change) => change.status === "confirmed").map((change) => ({
+    at: change.at,
+    kind: "finding",
+    text: `${change.ref} ${change.kind === "release" ? "released" : change.kind === "commit" ? "committed" : change.kind === "pr" ? "merged" : "deployed"}: ${change.title} (confirmed as a cause)`,
+    source: change.source,
+  }));
+  const rows = [...incident.timeline, ...landed];
+  if (rows.length === 0) {
     lines.push("No timeline entries were recorded.");
   } else {
-    const sortedTimeline = [...incident.timeline].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const sortedTimeline = rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     lines.push("| Time | Kind | Event | Source |");
     lines.push("|---|---|---|---|");
     for (const entry of sortedTimeline) {
-      const source = entry.author ? `${entry.source} (${entry.author})` : entry.source;
+      const author = "author" in entry ? entry.author : undefined;
+      const source = author ? `${entry.source} (${author})` : entry.source;
       const escapedText = entry.text.replace(/\|/g, "\\|");
       lines.push(`| ${formatTime(entry.at, zone)} | ${entry.kind} | ${escapedText} | ${source} |`);
     }
   }
 
-  // 8. Action items
+  // 9. Action items
   lines.push("");
   lines.push("## Action items");
   lines.push("");

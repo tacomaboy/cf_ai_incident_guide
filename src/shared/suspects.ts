@@ -160,6 +160,26 @@ export function decideSuspect(
   return { ok: true, incident: { ...incident, suspectedChanges }, changed: true, message };
 }
 
+/**
+ * What a decision says about a change, for the channels: "confirmed as a cause by Sam", "ruled out
+ * by Sam", "under suspicion again". The decider is left out when the change has none. Never says
+ * "the cause": a person confirmed it as a cause.
+ */
+export function suspectVerdict(change: Pick<SuspectedChange, "status" | "decidedBy">): string {
+  if (change.status === "suspected") return "under suspicion again";
+  const verdict = change.status === "confirmed" ? "confirmed as a cause" : "ruled out";
+  return change.decidedBy ? `${verdict} by ${change.decidedBy}` : verdict;
+}
+
+/** The url when it is a plain https link, else undefined: only those are linked in channels. */
+export function httpsUrl(url: string): string | undefined {
+  try {
+    return new URL(url).protocol === "https:" ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** "commit 3f9a2c1" at the start of a sentence; "PR #48" and tags stay as they are. */
 function sentenceStart(ref: string): string {
   return /^(commit|deploy) /.test(ref) ? ref[0].toUpperCase() + ref.slice(1) : ref;

@@ -269,3 +269,43 @@ describe("Jira ticket delivery", () => {
     await expect((attachment as File | null)?.text()).resolves.toBe(postmortem.markdown);
   });
 });
+
+describe("Jira change comments", () => {
+  const change = {
+    source: "github" as const, where: "acme/checkout", kind: "deploy" as const, ref: "PR #48", title: "Lower timeout",
+    url: "https://github.com/acme/checkout/pull/48", at: "2026-12-05T10:00:00.000Z", score: 0.9,
+    reason: "Changes the payment client's timeout.", status: "suspected" as const,
+  };
+
+  async function commentFor(event: Parameters<NonNullable<ReturnType<typeof jiraOutbound>["deliver"]>>[1]) {
+    const calls = mockJira(({ path, method }) => {
+      if (method === "GET") return { comments: [], total: 0 };
+      if (path === "/issue/INC-12/comment" && method === "POST") return {};
+      throw new Error(`Unexpected ${method} ${path}`);
+    });
+    await jiraOutbound(credentials).deliver(linked, event, { id: 1, attempt: 1 });
+    const content = (calls.find(({ method }) => method === "POST")?.body as { body: { content: { content: { text: string; marks?: { attrs: { href: string } }[] }[] }[] } }).body.content[0].content[0];
+    return { text: content.text, href: content.marks?.[0]?.attrs.href };
+  }
+
+  it("gives the ref, the reason and the simulated label, linked", async () => {
+    await expect(commentFor({ type: "suspect_found", change: { ...change, simulated: true } })).resolves.toEqual({
+      text: "Change worth a look: PR #48 Lower timeout (simulated). Changes the payment client's timeout.",
+      href: change.url,
+    });
+  });
+
+  it("does not link a url that isn't https", async () => {
+    const { href } = await commentFor({ type: "suspect_found", change: { ...change, url: "javascript:alert(1)" } });
+    expect(href).toBeUndefined();
+  });
+
+  it("says who decided", async () => {
+    await expect(commentFor({ type: "suspect_updated", change: { ...change, status: "confirmed", decidedBy: "Sam" } })).resolves.toMatchObject({
+      text: "PR #48 Lower timeout: confirmed as a cause by Sam.",
+    });
+    await expect(commentFor({ type: "suspect_updated", change: { ...change, status: "ruled_out" } })).resolves.toMatchObject({
+      text: "PR #48 Lower timeout: ruled out.",
+    });
+  });
+});

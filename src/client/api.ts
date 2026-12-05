@@ -1,6 +1,7 @@
 /** Browser-side identity and URLs. There is no sign-in (see "Scope" in docs/DESIGN.md). */
 import type { PortalMembership, Role } from "../shared/incident";
 import { displayName } from "../shared/roles";
+import type { SuspectDecision } from "../shared/suspects";
 
 const WORKSPACE_KEY = "incident-guide.workspace";
 const DASHBOARD_KEY = "incident-guide.dashboard";
@@ -158,6 +159,28 @@ export async function settleRole(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ role, decision, author }),
+    });
+    return response.ok ? null : (await response.text()) || "That didn't go through. Try again.";
+  } catch {
+    return "That didn't go through. Check your connection and try again.";
+  }
+}
+
+/**
+ * Confirms a change worth a look as a cause, rules it out, or puts it back (#17). Anyone may; the
+ * name only says who decided. Returns an error message, or null.
+ */
+export async function settleSuspect(
+  id: string,
+  url: string,
+  decision: SuspectDecision,
+  author: string,
+): Promise<string | null> {
+  try {
+    const response = await fetch(`${agentPath(id)}/suspects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url, decision, author }),
     });
     return response.ok ? null : (await response.text()) || "That didn't go through. Try again.";
   } catch {
