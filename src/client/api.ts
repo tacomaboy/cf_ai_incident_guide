@@ -1,5 +1,6 @@
 /** Browser-side identity and URLs. There is no sign-in (see "Scope" in docs/DESIGN.md). */
 import type { PortalMembership, Role } from "../shared/incident";
+import { displayName } from "../shared/roles";
 
 const WORKSPACE_KEY = "incident-guide.workspace";
 const NAME_KEY = "incident-guide.name";
@@ -16,11 +17,13 @@ export function workspaceId(): string {
 
 /** The name this person chose to show on their messages, if any. */
 export function authorName(): string {
-  return (localStorage.getItem(NAME_KEY) ?? "").trim().slice(0, 40);
+  return displayName(localStorage.getItem(NAME_KEY)) ?? "";
 }
 
-export function setAuthorName(name: string): void {
-  localStorage.setItem(NAME_KEY, name.trim().slice(0, 40));
+export function setAuthorName(value: string): string | undefined {
+  const name = displayName(value);
+  if (name) localStorage.setItem(NAME_KEY, name);
+  return name;
 }
 
 export function workEmail(): string {
