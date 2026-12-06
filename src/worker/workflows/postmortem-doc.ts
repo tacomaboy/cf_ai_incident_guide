@@ -97,7 +97,12 @@ function tableText(text: string): string {
 function changeCell(change: SuspectedChange): string {
   const text = tableText(`${change.ref} ${change.title}`);
   if (!change.url.startsWith("https://github.com/") && !change.url.startsWith("https://dash.cloudflare.com/")) return text;
-  return `[${text}](${change.url.replace(/[()|\s]/g, encodeURIComponent)})`;
+  return `[${text}](${change.url.replace(/[()|\s]/g, urlCharacter)})`;
+}
+
+/** encodeURIComponent leaves parentheses alone, and an unbalanced one ends a Markdown link. */
+function urlCharacter(character: string): string {
+  return character === "(" ? "%28" : character === ")" ? "%29" : encodeURIComponent(character);
 }
 
 function verdictCell(change: SuspectedChange): string {
@@ -162,7 +167,12 @@ export function assemblePostmortem(
   lines.push("|---|---|---|");
   const noStart = "the start time wasn't given";
   const earlier = "recorded as before the onset";
-  const hasMetrics = Boolean(incident.metrics || incident.impactMetrics);
+  // A skipped check read nothing (Cloudflare isn't connected, or no Worker is mapped to the
+  // service), so that draft reads as it did before #19.
+  const { metrics } = incident;
+  const hasMetrics = Boolean(
+    incident.impactMetrics || metrics?.onset || metrics?.recoveredAt || (metrics && metrics.status !== "skipped"),
+  );
   const metricsSource = incident.metrics?.source === "logs" ? "from Workers Logs" : "from Cloudflare metrics";
   const onsetSource = times.onsetSource === "metrics" ? metricsSource : "reported";
   const onsetNote = !times.onsetKnown ? ` (when reported; ${noStart})` : hasMetrics ? ` (${onsetSource})` : "";

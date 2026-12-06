@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { blankIncident, type Signal, type TimelineEntry } from "../../shared/incident";
 import { eventsBetween } from "./events";
@@ -85,6 +89,27 @@ describe("signal delivery", () => {
     expect(adapter.subscribes).toContain(event.type);
     await adapter.deliver(incident, event, delivery);
     expect(post).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${signal.summary} (simulated) [Dashboard](${dashboardUrl})`));
+  });
+
+  // The feed renders posts as the web app does (react-markdown with remark-gfm, src/client/Markdown.tsx).
+  it.each([
+    { name: "simulated Slack", createAdapter: simulatedSlack },
+    { name: "simulated Jira", createAdapter: simulatedJira },
+  ])("links only the dashboard from untrusted summary text in $name", async ({ createAdapter }) => {
+    const post = vi.fn();
+    const adapter = createAdapter({ post });
+    // Request paths and exception messages come from the public internet (plan 1.7).
+    const summary = "Failing: /http://evil.example/login, 45% of its requests. Exceptions from Workers Logs. "
+      + "“fetch HTTPS://evil.example and www.evil.example failed for bob@evil.example ~not~ retried” (3).";
+    // An unbalanced ")" would end a Markdown link destination early.
+    const dashboardUrl = "https://github.com/example/guide/blob/main/fixture).json";
+    await adapter.deliver(incident, { type: "signal_found", signal: { ...signal, simulated: true, summary, dashboardUrl } }, delivery);
+    const html = renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, post.mock.calls[0]![0] as string));
+    expect([...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1]))
+      .toEqual(["https://github.com/example/guide/blob/main/fixture%29.json"]);
+    expect(html).not.toContain("<del>");
+    // The text still reads the same once the invisible word joiners that break the links are removed.
+    expect(html.replaceAll(String.fromCodePoint(0x2060), "")).toContain(summary);
   });
 
   it("keeps the Cloudflare timeline entry in the diff but only posts the signal to simulated Slack", async () => {

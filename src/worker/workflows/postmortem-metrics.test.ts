@@ -64,6 +64,12 @@ describe("Cloudflare data in postmortems", () => {
     expect(document({ metrics })).toContain("## Impact (from Cloudflare metrics)\n\nNot measured\n");
   });
 
+  it("keeps the legacy Markdown when the Cloudflare check was skipped and read nothing", () => {
+    const skipped: MetricsCheck = { status: "skipped", at: start, detail: "No Worker is mapped to payments", checks: 0 };
+    expect(document({ metrics: skipped })).toBe(document());
+    expect(document({ metrics: { ...skipped, status: "failed" } })).toContain("## Impact (from Cloudflare metrics)\n\nNot measured\n");
+  });
+
   it("keeps the full legacy Markdown for a record without Cloudflare metrics", () => {
     expect(document()).toBe(`# INC-12: Checkout errors (postmortem draft)
 
@@ -104,5 +110,15 @@ No action items yet.
     const text = document({ suspectedChanges: [deploy, simulated] });
     expect(text).toContain(`[deploy abc1234 Deployed version 42](${deploy.url})`);
     expect(text).toContain(`[deploy abc1234 Deployed version 42](${SIMULATED_FIXTURE_URL})`);
+  });
+
+  it("percent-encodes parentheses so an unbalanced one can't end the link early", () => {
+    // Git allows ")" in a tag name, and GitHub's release url keeps it as it is.
+    const release: SuspectedChange = {
+      source: "github", where: "acme/checkout", kind: "release", ref: "v1)", title: "Release",
+      url: "https://github.com/acme/checkout/releases/tag/v1)", at: start, score: 1, reason: "Released", status: "suspected",
+    };
+    expect(document({ suspectedChanges: [release] }))
+      .toContain("[v1\\) Release](https://github.com/acme/checkout/releases/tag/v1%29)");
   });
 });
