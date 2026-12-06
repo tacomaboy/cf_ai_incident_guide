@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { blankIncident } from "../../shared/incident";
+import { blankIncident, type Incident, type MetricsCheck } from "../../shared/incident";
+import { CloudflareError, type SimulatedCloudflareTarget } from "../signals/types";
 import type { ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
-import { defaultSource, findChanges, type ScanDeps } from "./scan";
+import { defaultCloudflare, defaultSource, findChanges, scanWhere, type ScanDeps } from "./scan";
 import { GitHubError, type ChangeCandidate, type ChangeSource } from "./types";
 
 const T = Date.parse("2026-12-05T10:00:00.000Z");
@@ -213,5 +214,267 @@ describe("defaultSource", () => {
   it("reads real GitHub with a token, and the recorded history otherwise", () => {
     expect(defaultSource(REAL, T, NOW).kind).toBe("github");
     expect(defaultSource(SIMULATED, T, NOW).kind).toBe("simulated");
+  });
+});
+
+// ---- Cloudflare (#19) ----
+
+const WORKER = "acme-checkout";
+const V42 = "7f3a9c1e-5b2d-4c8a-9e1f-0a2b3c4d5e42";
+const V41 = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e841";
+const SIMULATED_WORKER: SimulatedCloudflareTarget = { source: "simulated", service: "checkout", worker: WORKER };
+const WITH_CLOUDFLARE: ScanPlan = { ...SIMULATED, cloudflare: SIMULATED_WORKER };
+const CLOUDFLARE_ONLY: ScanPlan = {
+  source: "none",
+  service: "checkout",
+  scopes: [],
+  windowHours: 24,
+  simulated: true,
+  cloudflare: SIMULATED_WORKER,
+  githubSkip: "GitHub isn't connected",
+};
+
+/** The metrics after the first check: the onset at T, version 42 carrying the failures. */
+const METRICS: MetricsCheck = {
+  status: "done",
+  at: new Date(T + 6 * 60_000).toISOString(),
+  detail: "",
+  worker: WORKER,
+  simulated: true,
+  phase: "elevated",
+  onset: new Date(T).toISOString(),
+  versions: [
+    { id: V42, number: 42, requests: 270, failed: 50 },
+    { id: V41, number: 41, requests: 900, failed: 1 },
+  ],
+  checks: 1,
+};
+/** Reported 4 minutes after the onset the metrics found. */
+const measured: Incident = { ...incident, startedAt: new Date(T + 4 * 60_000).toISOString(), metrics: METRICS };
+
+/**
+ * The simulated Worker's changes as src/worker/changes/cloudflare.ts reads them from the recorded
+ * stand-in (plan 1.9), placed around the fault at `faultMs`: version 42 two minutes before it,
+ * tagged with PR #48's SHA; version 41 at −26 h; a DNS update on the account at −4 h and a secret
+ * on the Worker at −5 h (the decoys). Left without `origin` and `simulated`: the scan sets them.
+ */
+function workerChanges(faultMs: number): ChangeCandidate[] {
+  const at = (minutes: number) => new Date(faultMs + minutes * 60_000).toISOString();
+  const deployments = "https://github.com/tacomaboy/cf_ai_incident_guide/blob/main/src/worker/signals/fixtures/checkout-5xx.json";
+  const deploy = (minutes: number, version: string, number: number, title: string, sha?: string): ChangeCandidate => ({
+    repo: WORKER,
+    kind: "deploy",
+    ref: `deploy ${version.slice(0, 7)}`,
+    title,
+    description: "",
+    url: `${deployments}#deployment-${number}`,
+    at: at(minutes),
+    deployedAt: at(minutes),
+    files: null,
+    workerVersion: version,
+    versionNumber: number,
+    ...(sha ? { sha } : {}),
+  });
+  const config = (minutes: number, repo: string, id: string, title: string): ChangeCandidate => ({
+    repo,
+    kind: "config",
+    ref: `config ${id}`,
+    title,
+    description: "",
+    url: `${deployments}#audit-${id}`,
+    at: at(minutes),
+    files: null,
+  });
+  return [
+    deploy(-26 * 60, V41, 41, `Deployed version 41 of ${WORKER}`),
+    deploy(-2, V42, 42, `Deployed version 42 of ${WORKER}: checkout: lower payment provider timeout to 2s (#48)`, "9c4e7b2"),
+    config(-240, "Cloudflare account", "a1b2c3d", "Updated DNS record api.acme.test"),
+    config(-300, WORKER, "e4f5a6b", "Updated secret PAYMENT_KEY"),
+  ];
+}
+
+function cloudflareSource(list: ChangeSource["list"]): ChangeSource {
+  return { kind: "cloudflare", label: "Cloudflare (simulated)", list, files: async () => null };
+}
+
+/** The stand-in's changes between `since` and `until`, as a source. */
+function simulatedWorker(faultMs: number) {
+  const list = vi.fn<ChangeSource["list"]>(async (worker, since, until) => ({
+    candidates:
+      worker === WORKER
+        ? workerChanges(faultMs).filter((change) => {
+            const ms = Date.parse(change.deployedAt ?? change.at);
+            return ms >= since && ms <= until;
+          })
+        : [],
+    partial: false,
+  }));
+  return { list, source: cloudflareSource(list) };
+}
+
+describe("findChanges with Cloudflare", () => {
+  it("folds the Cloudflare deployment into PR #48 and ranks the same two changes, anchored at the onset", async () => {
+    const { list, source } = simulatedWorker(T);
+    const { calls, writeReasons } = stubReasons();
+    const seen: ChangeCandidate[][] = [];
+    const result = await findChanges(env, measured, WITH_CLOUDFLARE, {
+      now: NOW,
+      cloudflareFor: () => source,
+      writeReasons: async (env, incident, changes) => {
+        seen.push([...changes]);
+        return writeReasons(env, incident, changes);
+      },
+    });
+
+    expect(result.found.map(({ source, where, kind, ref, at, score, simulated }) => ({ source, where, kind, ref, at, score, simulated }))).toEqual([
+      { source: "github", where: "acme/checkout", kind: "deploy", ref: "PR #48", at: new Date(T - 2 * 60_000).toISOString(), score: 0.98, simulated: true },
+      { source: "github", where: "acme/checkout", kind: "commit", ref: "commit 3f9a2c1", at: new Date(T - 50 * 60_000).toISOString(), score: 0.48, simulated: true },
+    ]);
+    expect(result.found[0]!.url).toBe("https://github.com/tacomaboy/cf_ai_incident_guide/blob/main/src/worker/changes/fixture.ts#pr-48");
+    // PR #48 carries the Worker version, and there is no separate "deploy 7f3a9c1".
+    expect(seen[0]![0]).toMatchObject({ ref: "PR #48", workerVersion: V42, versionNumber: 42 });
+    expect(calls).toEqual([["PR #48", "commit 3f9a2c1"]]);
+    // The window is the 24 h before the onset (not the reported start), up to the grace after it.
+    expect(list.mock.calls).toEqual([[WORKER, T - 24 * 3_600_000, T + 15 * 60_000]]);
+    expect(result).toMatchObject({
+      complete: true,
+      // GitHub's 5, and Cloudflare's two decoys; version 41 is outside the window and 42 folded in.
+      checked: 7,
+      detail: "2 changes worth a look in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48",
+    });
+  });
+
+  it("ranks the Cloudflare deployment first on its own", async () => {
+    const { source } = simulatedWorker(T);
+    const github = vi.fn<ScanDeps["sourceFor"]>();
+    const result = await findChanges(env, measured, CLOUDFLARE_ONLY, {
+      now: NOW,
+      sourceFor: github,
+      cloudflareFor: () => source,
+      writeReasons: stubReasons().writeReasons,
+    });
+    expect(github).not.toHaveBeenCalled();
+    expect(result.found).toEqual([
+      {
+        source: "cloudflare",
+        where: WORKER,
+        kind: "deploy",
+        ref: "deploy 7f3a9c1",
+        title: "Deployed version 42 of acme-checkout: checkout: lower payment provider timeout to 2s (#48)",
+        url: "https://github.com/tacomaboy/cf_ai_incident_guide/blob/main/src/worker/signals/fixtures/checkout-5xx.json#deployment-42",
+        at: new Date(T - 2 * 60_000).toISOString(),
+        score: 0.98,
+        reason: "reason for deploy 7f3a9c1",
+        status: "suspected",
+        simulated: true,
+      },
+    ]);
+    expect(result).toMatchObject({ complete: true, checked: 3, detail: "1 change worth a look in acme-checkout (simulated Cloudflare): deploy 7f3a9c1" });
+  });
+
+  it("weighs a deployment by the metrics' version split, when the split is this Worker's", async () => {
+    const { source } = simulatedWorker(T);
+    const run = (metrics: MetricsCheck) =>
+      findChanges(env, { ...measured, metrics }, CLOUDFLARE_ONLY, { now: NOW, cloudflareFor: () => source, writeReasons: stubReasons().writeReasons });
+    const versions = [
+      { id: V41, number: 41, requests: 900, failed: 50 },
+      { id: V42, number: 42, requests: 270, failed: 1 },
+    ];
+    expect((await run({ ...METRICS, versions })).found.map(({ ref, score }) => [ref, score])).toEqual([["deploy 7f3a9c1", 0.49]]);
+    expect((await run({ ...METRICS, versions, worker: "acme-cart" })).found.map(({ ref, score }) => [ref, score])).toEqual([["deploy 7f3a9c1", 0.98]]);
+  });
+
+  it("keeps GitHub's part when Cloudflare can't be read, marked partial", async () => {
+    const failing = cloudflareSource(async () => {
+      throw new CloudflareError("rate_limited", "Cloudflare's rate limit was reached; try again in 60 s.", { status: 429, retryAfter: 60 });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await findChanges(env, measured, WITH_CLOUDFLARE, { now: NOW, cloudflareFor: () => failing, writeReasons: stubReasons().writeReasons });
+    expect(result.found.map(({ ref, score }) => [ref, score])).toEqual([
+      ["PR #48", 0.98],
+      ["commit 3f9a2c1", 0.48],
+    ]);
+    expect(result.complete).toBe(false);
+    expect(result.detail).toBe(
+      "2 changes worth a look in acme/checkout (simulated); top PR #48; Cloudflare changes couldn't be read: Cloudflare's rate limit was reached; try again in 60 s",
+    );
+
+    // A source that can't even be built fails the same way, without its message.
+    const broken = await findChanges(env, measured, WITH_CLOUDFLARE, {
+      now: NOW,
+      cloudflareFor: () => {
+        throw new Error("not built");
+      },
+      writeReasons: stubReasons().writeReasons,
+    });
+    expect(broken.complete).toBe(false);
+    expect(broken.found.map(({ ref }) => ref)).toEqual(["PR #48", "commit 3f9a2c1"]);
+    expect(broken.detail).toMatch(/; Cloudflare changes couldn't be read: an unexpected error$/);
+    warn.mockRestore();
+  });
+
+  it("keeps Cloudflare's part when GitHub can't be read, and throws only when every source failed", async () => {
+    const { source } = simulatedWorker(T);
+    const unreadable = stubSource(async (repo) => {
+      throw new GitHubError("not_found", `${repo} isn't readable with this token.`);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const realWithCloudflare: ScanPlan = { ...REAL, cloudflare: SIMULATED_WORKER };
+    const result = await findChanges(env, measured, realWithCloudflare, {
+      now: NOW,
+      sourceFor: () => unreadable,
+      cloudflareFor: () => source,
+      writeReasons: stubReasons().writeReasons,
+    });
+    expect(result.found.map(({ source, ref, score }) => [source, ref, score])).toEqual([["cloudflare", "deploy 7f3a9c1", 0.98]]);
+    expect(result).toMatchObject({
+      complete: false,
+      detail: "1 change worth a look in acme-checkout (simulated Cloudflare): deploy 7f3a9c1; GitHub changes couldn't be read: acme/checkout isn't readable with this token",
+    });
+
+    const down = cloudflareSource(async () => {
+      throw new CloudflareError("timeout", "Cloudflare didn't answer in time.");
+    });
+    await expect(
+      findChanges(env, measured, realWithCloudflare, { now: NOW, sourceFor: () => unreadable, cloudflareFor: () => down }),
+    ).rejects.toBeInstanceOf(GitHubError);
+    await expect(findChanges(env, measured, CLOUDFLARE_ONLY, { now: NOW, cloudflareFor: () => down })).rejects.toMatchObject({
+      name: "CloudflareError",
+      kind: "timeout",
+    });
+    warn.mockRestore();
+  });
+
+  it("names whose limits cut the scan short", async () => {
+    const cut = cloudflareSource(async () => ({ candidates: [], partial: true }));
+    const cloudflareCut = await findChanges(env, measured, { ...WITH_CLOUDFLARE }, { now: NOW, cloudflareFor: () => cut, writeReasons: stubReasons().writeReasons });
+    expect(cloudflareCut.complete).toBe(false);
+    expect(cloudflareCut.detail).toBe("2 changes worth a look in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48 (partial: Cloudflare limit reached)");
+
+    const both = await findChanges(env, measured, WITH_CLOUDFLARE, {
+      now: NOW,
+      sourceFor: () => stubSource(async () => ({ candidates: [], partial: true })),
+      cloudflareFor: () => cut,
+    });
+    expect(both.detail).toBe("Nothing worth a look in the 24 h before the start (0 checked) (partial: GitHub and Cloudflare limits reached)");
+  });
+});
+
+describe("defaultCloudflare", () => {
+  it("reads no Cloudflare when the plan has no Worker", () => {
+    expect(defaultCloudflare(SIMULATED, incident, NOW)).toBeNull();
+    expect(defaultCloudflare(REAL, incident, NOW)).toBeNull();
+  });
+});
+
+describe("scanWhere", () => {
+  it("names the repositories and the Worker, saying which are simulated", () => {
+    expect(scanWhere(SIMULATED)).toBe("acme/checkout (simulated)");
+    expect(scanWhere(REAL)).toBe("acme/checkout and acme/platform");
+    expect(scanWhere(WITH_CLOUDFLARE)).toBe("acme/checkout (simulated) and acme-checkout (simulated Cloudflare)");
+    expect(scanWhere(CLOUDFLARE_ONLY)).toBe("acme-checkout (simulated Cloudflare)");
+    const live = { source: "cloudflare" as const, accountId: "0".repeat(32), token: "t", service: "checkout", worker: WORKER };
+    expect(scanWhere({ ...REAL, cloudflare: live })).toBe("acme/checkout, acme/platform and acme-checkout (Cloudflare)");
+    expect(scanWhere({ ...REAL, cloudflare: SIMULATED_WORKER })).toBe("acme/checkout, acme/platform and acme-checkout (simulated Cloudflare)");
   });
 });

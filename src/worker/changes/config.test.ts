@@ -1,7 +1,17 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Incident, MetricsCheck } from "../../shared/incident";
+import type { MetricsPlan } from "../signals/config";
+import type { LiveCloudflareTarget, SimulatedCloudflareTarget } from "../signals/types";
 import { changePlan, parseRepositories, scanInputs, windowHours, type ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
 import { MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, TOP } from "./score";
+
+// Cloudflare's part of the plan comes from the metrics gate (src/worker/signals/config.ts), which
+// these tests stand in for: off ("Cloudflare isn't connected") unless a test says otherwise.
+const { metricsPlan } = vi.hoisted(() => ({
+  metricsPlan: vi.fn<(env: Env, incident: Pick<Incident, "service" | "workspace">) => MetricsPlan>(() => ({ skip: "Cloudflare isn't connected" })),
+}));
+vi.mock("../signals/config", () => ({ metricsPlan }));
 
 const WORKSPACE = "test-workspace";
 const TOKEN = "github_pat_11TESTTOKEN";
@@ -11,6 +21,19 @@ const HOUR = 3_600_000;
 const env = (settings: Record<string, string>) => settings as unknown as Env;
 const real = { GITHUB_TOKEN: TOKEN, CHANNELS_WORKSPACE: WORKSPACE, GITHUB_REPOSITORIES: "checkout=acme/checkout" };
 
+const SIMULATED_WORKER: SimulatedCloudflareTarget = { source: "simulated", service: "checkout", worker: "acme-checkout" };
+const LIVE_WORKER: LiveCloudflareTarget = {
+  source: "cloudflare",
+  accountId: "0123456789abcdef0123456789abcdef",
+  token: "cf-read-token-TEST",
+  service: "checkout",
+  worker: "acme-checkout",
+};
+
+beforeEach(() => {
+  metricsPlan.mockReset();
+  metricsPlan.mockReturnValue({ skip: "Cloudflare isn't connected" });
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe("changePlan", () => {
@@ -65,6 +88,86 @@ describe("changePlan", () => {
     expect(changePlan(env({ ...real, SIMULATED_CHANNELS: "slack" }), { ...checkout, workspace: "public-demo" })).toEqual({
       skip: "GitHub isn't connected",
     });
+  });
+});
+
+describe("changePlan with Cloudflare (#19)", () => {
+  const checkout = { service: "checkout", workspace: WORKSPACE };
+  const simulatedGitHubPlan: ScanPlan = {
+    source: "simulated",
+    service: "checkout",
+    scopes: [{ repo: "acme/checkout", shared: false }],
+    windowHours: 24,
+    simulated: true,
+  };
+
+  it("adds the Worker the metrics gate picks to GitHub's plan", () => {
+    metricsPlan.mockReturnValue(SIMULATED_WORKER);
+    const demo = env({ SIMULATED_CHANNELS: "slack,jira,github,cloudflare" });
+    const publicDemo = { service: "checkout", workspace: "public-demo" };
+    expect(changePlan(demo, publicDemo)).toEqual({ ...simulatedGitHubPlan, cloudflare: SIMULATED_WORKER });
+    expect(metricsPlan).toHaveBeenCalledWith(demo, publicDemo);
+
+    metricsPlan.mockReturnValue(LIVE_WORKER);
+    expect(changePlan(env(real), checkout)).toMatchObject({ source: "github", token: TOKEN, simulated: false, cloudflare: LIVE_WORKER });
+    // Real GitHub with the Cloudflare stand-in: not every source is simulated.
+    metricsPlan.mockReturnValue(SIMULATED_WORKER);
+    expect(changePlan(env(real), checkout)).toMatchObject({ source: "github", simulated: false, cloudflare: SIMULATED_WORKER });
+  });
+
+  it("reads Cloudflare alone when GitHub is skipped, keeping GitHub's reason", () => {
+    metricsPlan.mockReturnValue(SIMULATED_WORKER);
+    expect(changePlan(env({ SIMULATED_CHANNELS: "slack,jira,cloudflare" }), checkout)).toEqual({
+      source: "none",
+      service: "checkout",
+      scopes: [],
+      windowHours: 24,
+      simulated: true,
+      cloudflare: SIMULATED_WORKER,
+      githubSkip: "GitHub isn't connected",
+    });
+
+    const payments: LiveCloudflareTarget = { ...LIVE_WORKER, service: "payments", worker: "acme-payments" };
+    metricsPlan.mockReturnValue(payments);
+    expect(changePlan(env({ ...real, CHANGE_WINDOW_HOURS: "6" }), { ...checkout, service: "Payments" })).toEqual({
+      source: "none",
+      service: "payments",
+      scopes: [],
+      windowHours: 6,
+      simulated: false,
+      cloudflare: payments,
+      githubSkip: "No repository is mapped to payments",
+    });
+  });
+
+  it("skips with GitHub's text, unchanged, only when Cloudflare is skipped too", () => {
+    metricsPlan.mockReturnValue({ skip: "No Worker is mapped to payments (simulated Cloudflare covers checkout)" });
+    const simulated = env({ SIMULATED_CHANNELS: "slack,jira,github,cloudflare" });
+    expect(changePlan(simulated, { service: "payments", workspace: "public-demo" })).toEqual({
+      skip: "No repository is mapped to payments (simulated GitHub covers checkout)",
+    });
+    metricsPlan.mockReturnValue({ skip: "Cloudflare isn't connected" });
+    expect(changePlan(env({ SIMULATED_CHANNELS: "slack" }), checkout)).toEqual({ skip: "GitHub isn't connected" });
+  });
+
+  it("waits for the service without asking Cloudflare", () => {
+    expect(changePlan(env({ SIMULATED_CHANNELS: "github,cloudflare" }), { workspace: WORKSPACE })).toEqual({
+      skip: "Waiting for the affected service",
+    });
+    expect(metricsPlan).not.toHaveBeenCalled();
+  });
+
+  it("treats a metrics gate that throws as Cloudflare skipped, so GitHub's part stands", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const secret = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+    metricsPlan.mockImplementation(() => {
+      throw new Error(`bad setting ${secret}`);
+    });
+    expect(changePlan(env({ SIMULATED_CHANNELS: "github" }), checkout)).toEqual(simulatedGitHubPlan);
+    expect(changePlan(env({ SIMULATED_CHANNELS: "slack" }), checkout)).toEqual({ skip: "GitHub isn't connected" });
+    // Warned once per isolate, without the token-like text.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]!.map(String).join(" ")).not.toContain(secret);
   });
 });
 
@@ -145,6 +248,32 @@ describe("scanInputs", () => {
   it("includes each repository's path", () => {
     const scoped: ScanPlan = { ...plan, scopes: [{ repo: "acme/platform", path: "services/checkout", shared: true }] };
     expect(JSON.parse(scanInputs(scoped, { startedAt: "2026-12-05T10:00:00.000Z" }))[4]).toEqual(["acme/platform:services/checkout"]);
+  });
+
+  it("adds the Cloudflare source and Worker when Cloudflare is read", () => {
+    const at = { startedAt: "2026-12-05T10:00:00.000Z" };
+    expect(JSON.parse(scanInputs({ ...plan, cloudflare: SIMULATED_WORKER }, at))).toEqual([
+      "simulated",
+      "checkout",
+      "2026-12-05T10:00",
+      24,
+      ["acme/checkout"],
+      ["simulated", "acme-checkout"],
+    ]);
+    const alone: ScanPlan = { ...plan, source: "none", scopes: [], cloudflare: LIVE_WORKER, githubSkip: "GitHub isn't connected" };
+    const inputs = scanInputs(alone, at);
+    expect(JSON.parse(inputs)).toEqual(["none", "checkout", "2026-12-05T10:00", 24, [], ["cloudflare", "acme-checkout"]]);
+    // Never the token or the account id.
+    expect(inputs).not.toContain(LIVE_WORKER.token);
+    expect(inputs).not.toContain(LIVE_WORKER.accountId);
+  });
+
+  it("follows the metric onset once it is known, not a start a person moves later", () => {
+    const metrics: MetricsCheck = { status: "done", at: "2026-12-05T10:06:00.000Z", detail: "", checks: 1, onset: "2026-12-05T09:56:00.000Z" };
+    const withOnset = scanInputs(plan, { startedAt: "2026-12-05T09:56:00.000Z", metrics });
+    expect(JSON.parse(withOnset)[2]).toBe("2026-12-05T09:56");
+    expect(scanInputs(plan, { startedAt: "2026-12-05T09:30:00.000Z", metrics })).toBe(withOnset);
+    expect(withOnset).not.toBe(scanInputs(plan, { startedAt: "2026-12-05T10:00:00.000Z" }));
   });
 });
 
