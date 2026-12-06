@@ -130,6 +130,8 @@ export function fallbackReason(change: ChangeCandidate): string {
       return `${change.ref} merged into ${repo}.`;
     case "commit":
       return `Commit ${short ?? change.ref.replace(/^commit /, "")} on the default branch of ${repo}.`;
+    case "config":
+      return `Configuration change in ${repo}: ${change.title.replace(/[.\s]+$/, "")}.`;
   }
 }
 

@@ -20,7 +20,7 @@ import type { ChangeCandidate, ChangeKind, RawChanges, RepoScope } from "./types
 export const HALF_LIFE_MIN = 90;
 export const AFTER_GRACE_MIN = 15;
 export const AFTER_FACTOR = 0.4;
-export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, pr: 0.8, commit: 0.7 };
+export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, config: 0.9, pr: 0.8, commit: 0.7 };
 /** A path-scoped repo's change whose files all fall outside the service's path. */
 export const OUTSIDE_PATH_FACTOR = 0.25;
 /** A shared or path-scoped repo's change whose files aren't known, or are cut short with none in the path. */
