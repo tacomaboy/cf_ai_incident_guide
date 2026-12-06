@@ -68,7 +68,8 @@ export type ToolContext = {
   timeStated: (iso: string) => boolean;
 };
 
-export type ToolResult = { ok: true; message: string } | { ok: false; error: string };
+/** statusAdvice goes to the model only: the feed and Slack show the message. */
+export type ToolResult = { ok: true; message: string; statusAdvice?: string } | { ok: false; error: string };
 
 const MAX_TEXT = 500;
 const MAX_NAME = 80;

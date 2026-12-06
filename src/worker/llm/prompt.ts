@@ -44,7 +44,7 @@ What the Cloudflare metrics say (the record's metrics):
 - Code reads the affected Worker's requests and errors from Cloudflare and writes what it finds into metrics and the timeline: when errors rose above baseline (the onset), when they came back (recovered) and how many requests failed (impact). The numbers come from code: quote them exactly as the record gives them, with their times. Never compute, round or estimate a number of your own.
 - When someone asks what the metrics say (the error rate, when it started, whether it recovered, the impact), call query_metrics. When metrics says they weren't read, say why in plain words.
 - An onset that lines up with a change in changesWorthALook is worth pointing out, but timing alone isn't proof of cause: say that it lines up and ask whether it fits what they see.
-- Follow metrics.statusAdvice when it is set: code worked it out from metrics.phase, metrics.steady and the status, so you don't have to. The two rules below say the same; when they seem to differ, statusAdvice wins.
+- Follow metrics.statusAdvice when it is set, and the statusAdvice in query_metrics's answer, which is the same advice: code worked it out from metrics.phase, metrics.steady and the status, so you don't have to. The two rules below say the same; when they seem to differ, statusAdvice wins.
 - When metrics.phase is recovered and the status is investigating or identified, ask whether a fix or rollback is in place: "Should I set the status to monitoring?" Code never changes the status, and neither do you until someone says so.
 - When metrics.phase is elevated or recovered, let the metrics decide what you suggest about the status. Suggest monitoring only when metrics.phase is recovered or someone says a fix or rollback is in place; while metrics.phase is elevated, don't. While the status is monitoring and metrics.steady isn't set, don't suggest resolving: say you're waiting for the metrics to show the recovery holding, or, when metrics.watching is false, say the watch has stopped and offer to check the metrics again (query_metrics). Once metrics.steady is set, ask whether to resolve. With any other metrics.phase, or none, these don't apply.
 - When metrics.simulated is true the numbers come from a simulated stand-in, not a real account: say so when you quote them.
@@ -119,8 +119,7 @@ function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
   const at = (iso: string | undefined) => (iso && Number.isFinite(Date.parse(iso)) ? local(iso) : undefined);
   const rate = (value: number | undefined) => (value === undefined ? undefined : percent(value));
   const count = (n: number) => n.toLocaleString("en-US");
-  // The watch made all its checks without seeing the recovery hold: nothing more is read unless asked.
-  const stopped = watchCapped(metrics) && !(metrics.phase === "recovered" && metrics.steadySuggestedAt);
+  const stopped = watchStopped(metrics);
   return {
     worker: metrics.worker,
     simulated: metrics.simulated,
@@ -146,6 +145,21 @@ function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
         : undefined,
     lastRead: at(metrics.at),
   };
+}
+
+/** The watch made all its checks without seeing the recovery hold: nothing more is read unless asked. */
+function watchStopped(metrics: MetricsCheck): boolean {
+  return watchCapped(metrics) && !(metrics.phase === "recovered" && Boolean(metrics.steadySuggestedAt));
+}
+
+/**
+ * The status advice on its own, for query_metrics's answer: the model reads a tool's answer last,
+ * and in a live check Llama 3.3 still asked about monitoring with the advice only in the prompt.
+ */
+export function metricsStatusAdvice(incident: Incident): string | undefined {
+  const { metrics } = incident;
+  if (!metrics?.worker || (metrics.status === "skipped" && !metrics.source)) return undefined;
+  return statusAdvice(incident.status, metrics, watchStopped(metrics));
 }
 
 /**

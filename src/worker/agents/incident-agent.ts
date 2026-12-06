@@ -75,7 +75,7 @@ import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
-import { chatInstructions, safeTimeZone } from "../llm/prompt";
+import { chatInstructions, metricsStatusAdvice, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import {
   actionItemStated,
@@ -1131,13 +1131,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const plan = this.planMetrics(current);
     if ("skip" in plan) return { ok: false, error: `The Cloudflare metrics can't be checked: ${plan.skip}.` };
     const ours = last?.worker === plan.worker && Boolean(last.simulated) === (plan.source === "simulated");
+    // What the last read says about the status, when it was this Worker's.
+    const advice = ours ? metricsStatusAdvice(current) : undefined;
+    const advised = advice ? { statusAdvice: advice } : {};
     if (ours && last.status === "done" && Date.now() - Date.parse(last.at) <= METRICS_FRESH_MS) {
-      return { ok: true, message: cap(metricsAnswer(current), MAX_METRICS_ANSWER) };
+      return { ok: true, message: cap(metricsAnswer(current), MAX_METRICS_ANSWER), ...advised };
     }
     void this.bookMetricsCheck(0, { reason: "asked", since: Date.now() }).catch((error) => console.warn("booking a metrics check failed", error));
     const where = `${plan.worker} (${plan.source === "simulated" ? "simulated Cloudflare" : "Cloudflare"})`;
     const previous = ours && last.source ? ` Last read: ${metricsAnswer(current)}` : "";
-    return { ok: true, message: cap(`Checking ${where} now; the result will show under What the metrics say.${previous}`, MAX_METRICS_ANSWER) };
+    return { ok: true, message: cap(`Checking ${where} now; the result will show under What the metrics say.${previous}`, MAX_METRICS_ANSWER), ...advised };
   }
 
   /**

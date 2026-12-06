@@ -453,6 +453,11 @@ describe("query_metrics", () => {
     expect(answer).toContain("Errors elevated.");
     expect(answer).toContain("baseline 0.1%");
     expect(answer).toContain("peak 20.0%");
+    // The advice rides along for the model, outside the message the feed shows: with it only in
+    // the prompt, Llama 3.3 asked about monitoring while errors were elevated (#19 live check).
+    const parsed = JSON.parse(answer) as { message: string; statusAdvice?: string };
+    expect(parsed.statusAdvice).toBe("Errors are still elevated: don't suggest monitoring or resolving yet.");
+    expect(parsed.message).not.toContain("don't suggest");
 
     // Three minutes later, asking again books a check at once and says so.
     await inside(id, (instance) => {
@@ -464,6 +469,7 @@ describe("query_metrics", () => {
     const [booking] = toolOutputs(stale.body);
     expect(booking).toContain("Checking acme-checkout (simulated Cloudflare) now; the result will show under What the metrics say.");
     expect(booking).toContain("Last read:");
+    expect(booking).toContain('"statusAdvice":"Errors are still elevated');
 
     const state = await metricsChecked(id, since);
     expect(state.metrics).toMatchObject({ status: "done", checks: 2 });
