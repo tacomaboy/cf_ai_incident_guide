@@ -29,7 +29,7 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
     simulated: false,
     subscribes: [
       "opened", "severity_changed", "status_changed", "resolved", "role_confirmed", "timeline_entry",
-      "suspect_found", "suspect_updated", "links_changed", "action_item_added", "postmortem_ready",
+      "suspect_found", "suspect_updated", "signal_found", "links_changed", "action_item_added", "postmortem_ready",
     ],
     canDeliver: (incident) => Boolean(incident.links.jiraKey && incident.links.jiraUrl),
     async addParticipant(incident, email) {
@@ -124,6 +124,11 @@ export function jiraOutbound(credentials: JiraCredentials, services?: Pick<Chann
         case "suspect_updated":
           await comment(`${event.change.ref} ${event.change.title}: ${suspectVerdict(event.change)}.`, httpsUrl(event.change.url));
           return;
+        case "signal_found": {
+          const { summary, dashboardUrl, simulated } = event.signal;
+          await comment(`${summary}${simulated ? " (simulated)" : ""}`, httpsUrl(dashboardUrl));
+          return;
+        }
         case "links_changed":
           if (event.links.slackUrl) await linkExternal(api, key, "slack", "Slack incident channel", event.links.slackUrl);
           return;

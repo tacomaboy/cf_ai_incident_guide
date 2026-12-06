@@ -1,5 +1,5 @@
 import type { Incident, SuspectedChange } from "../../shared/incident";
-import { changeLanded, suspectVerdict } from "../../shared/suspects";
+import { changeLanded, httpsUrl, suspectVerdict } from "../../shared/suspects";
 import { channelSettings, simulates } from "./config";
 import { SlackApiError, slackApi } from "./slack-api";
 import { slackInbound } from "./slack-inbound";
@@ -47,7 +47,7 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
     simulated: false,
     canDeliver: (incident) => Boolean(incident.links.slackChannelId),
     subscribes: [
-      "severity_changed", "status_changed", "resolved", "suspect_found", "suspect_updated",
+      "severity_changed", "status_changed", "resolved", "suspect_found", "suspect_updated", "signal_found",
       "reminder", "links_changed", "postmortem_ready", "channel_reply", "jira_assignee_changed", "jira_comment",
     ],
     provision: {
@@ -285,6 +285,11 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
     }
     case "suspect_updated":
       return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;
+    case "signal_found": {
+      const { summary, dashboardUrl, simulated } = event.signal;
+      return [`*Metrics:* ${escapeSlack(summary)}`, simulated ? "_(simulated)_" : undefined, link(httpsUrl(dashboardUrl), "Dashboard")]
+        .filter(Boolean).join(" ");
+    }
     case "reminder":
       return event.kind === "status_update_due"
         ? "*A status update is due.*"
