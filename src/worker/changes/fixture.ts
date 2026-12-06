@@ -138,7 +138,8 @@ export function simulatedGitHub(anchorMs: number): ChangeSource {
       return { candidates, partial: false };
     },
     async files(_repo, change) {
-      return change.kind === "release" ? null : (files.get(change.url) ?? null);
+      const names = change.kind === "release" ? undefined : files.get(change.url);
+      return names ? { names, complete: true } : null;
     },
   };
 }

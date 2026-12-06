@@ -130,6 +130,11 @@ describe("fallbackReason", () => {
     expect(fallbackReason(change({ files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }))).toBe(
       "Changes a.ts, b.ts, c.ts and 2 more in acme/checkout.",
     );
+    // A list cut short at a full page gives no count: the files left unread aren't known.
+    const fullPage = Array.from({ length: 100 }, (_, i) => `docs/page-${i}.md`);
+    expect(fallbackReason(change({ files: fullPage, filesIncomplete: true }))).toBe(
+      "Changes docs/page-0.md, docs/page-1.md, docs/page-2.md and more in acme/checkout.",
+    );
     expect(fallbackReason(change({ kind: "release", ref: "v1.8.0", sha: undefined }))).toBe("Release v1.8.0 of acme/checkout.");
     expect(fallbackReason(change({ kind: "deploy", ref: "deploy 3f9a2c1", environment: "production" }))).toBe(
       "Deploy of 3f9a2c1 to production in acme/checkout.",

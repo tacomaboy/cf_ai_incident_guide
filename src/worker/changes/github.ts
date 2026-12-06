@@ -14,8 +14,10 @@
  * - GET /repos/{owner}/{repo}/deployments?per_page=100 (preview deployments share the list), then
  *   GET /repos/{owner}/{repo}/deployments/{id}/statuses?per_page=10 for the two newest production
  *   ones in the window.
- * - Files: GET /repos/{owner}/{repo}/pulls/{n}/files?per_page=30 and
- *   GET /repos/{owner}/{repo}/commits/{sha}?per_page=30.
+ * - Files: GET /repos/{owner}/{repo}/pulls/{n}/files?per_page=100 and
+ *   GET /repos/{owner}/{repo}/commits/{sha}?per_page=100. One page only, since the scan's calls
+ *   are shared by every mapped repository. A full page may have more files after it, so that
+ *   list is reported as incomplete and the ranking never reads it as the whole change.
  * Each list is one page, newest first. A full page whose oldest item isn't older than the window
  * may have left changes in the window unread, so the result is partial: a partial scan never marks
  * a change outdated.
@@ -28,6 +30,7 @@ import { groupCandidates } from "./score";
 import {
   GitHubError,
   type ChangeCandidate,
+  type ChangeFiles,
   type ChangeSource,
   type RawChanges,
   type RawCommit,
@@ -46,7 +49,8 @@ export const SCAN_DEADLINE_MS = 45_000;
 const CALL_TIMEOUT_MS = 8_000;
 const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 600;
-const MAX_FILES = 30;
+/** Files read per change, in one page; 100 is GitHub's most for both file endpoints. */
+const MAX_FILES = 100;
 const MAX_FILENAME = 200;
 /** Production deployments per repository whose statuses are read, newest first. */
 const MAX_DEPLOYMENTS = 2;
@@ -345,12 +349,14 @@ function releasesFrom(list: Json[], within: (iso: string | undefined) => boolean
   });
 }
 
-function filenames(list: Json[]): string[] {
-  return list
+/** One page of files. A full page may have more after it, so it is incomplete; a shorter one isn't. */
+function filenames(list: Json[]): ChangeFiles {
+  const names = list
     .map((file) => text(file.filename))
     .filter((name): name is string => !!name)
     .slice(0, MAX_FILES)
     .map((name) => cap(oneLine(name), MAX_FILENAME));
+  return { names, complete: list.length < MAX_FILES };
 }
 
 function items(body: unknown, repo: string): Json[] {

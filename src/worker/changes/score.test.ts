@@ -153,11 +153,38 @@ describe("scoreChange", () => {
     expect(scopeFactor(outside, undefined)).toBe(1);
   });
 
+  it("treats a file list cut short as unsure, never as outside the path", () => {
+    const scope: RepoScope = { repo: "acme/platform", path: "services/checkout", shared: true };
+    const cut = (files: string[]) => candidate("pr", 0, { files, filesIncomplete: true });
+    expect(scopeFactor(cut(["services/checkout/src/client.ts"]), scope)).toBe(1);
+    expect(scopeFactor(cut(["services/payments/src/client.ts"]), scope)).toBe(0.6);
+    expect(scopeFactor(candidate("pr", 0, { files: ["services/payments/src/client.ts"] }), scope)).toBe(0.25);
+  });
+
   it("weighs down a change that only touches docs or tests", () => {
     expect(contentFactor(["docs/setup.md", "src/cart.test.ts", "tests/e2e/flow.ts", "LICENSE"])).toBe(0.3);
     expect(contentFactor(["README.md", "src/cart.ts"])).toBe(1);
     expect(contentFactor([])).toBe(1);
     expect(contentFactor(null)).toBe(1);
+    expect(contentFactor(["README.md", "docs/setup.md"], false)).toBe(0.3);
+    expect(contentFactor(["README.md", "docs/setup.md"], true)).toBe(1);
+  });
+
+  it("keeps a PR merged at the start whose first page of files is all docs but may have more", () => {
+    const docs = Array.from({ length: 100 }, (_, i) => `docs/page-${i}.md`);
+    const complete = candidate("pr", 0, { files: docs });
+    const cut = candidate("pr", 0, { files: docs, filesIncomplete: true });
+    expect(score(complete)).toBe(0.24);
+    expect(score(cut)).toBe(0.8);
+    expect(score(cut)).toBeGreaterThanOrEqual(MIN_SCORE);
+    expect(rankChanges([complete, cut], { anchorMs: T, scopes: [WHOLE] }, { min: MIN_SCORE, limit: TOP }).map(({ score }) => score)).toEqual([0.8]);
+  });
+
+  it("scores a cut-short list with no path match as unsure, and a complete one as outside", () => {
+    const scope: RepoScope = { repo: "acme/platform", path: "services/checkout", shared: true };
+    const files = ["services/payments/a.ts"];
+    expect(score(candidate("pr", 0, { files, filesIncomplete: true }), scope)).toBe(0.48);
+    expect(score(candidate("pr", 0, { files }), scope)).toBe(0.2);
   });
 });
 

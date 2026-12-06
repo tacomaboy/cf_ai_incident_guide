@@ -131,6 +131,23 @@ describe("findChanges", () => {
     expect(blind.found.map((found) => `${found.ref} ${found.score}`)).toEqual(["PR #48 0.98", "PR #47 0.66", "commit 3f9a2c1 0.48"]);
   });
 
+  it("keeps a change whose first page of docs files was full, and drops one whose docs list was complete", async () => {
+    const pr = change({ kind: "pr", ref: "PR #7", url: "https://github.com/acme/checkout/pull/7", prNumber: 7, at: new Date(T).toISOString() });
+    const run = (complete: boolean) =>
+      findChanges(env, incident, REAL, {
+        now: NOW,
+        writeReasons: stubReasons().writeReasons,
+        sourceFor: () => ({
+          kind: "github",
+          label: "GitHub",
+          list: async (repo) => ({ candidates: repo === "acme/checkout" ? [pr] : [], partial: false }),
+          files: async () => ({ names: ["docs/a.md", "docs/b.md"], complete }),
+        }),
+      });
+    expect((await run(false)).found.map((found) => found.ref)).toEqual(["PR #7"]);
+    expect((await run(true)).found).toEqual([]);
+  });
+
   it("lists every mapped repository over the window before the start, up to the grace after it", async () => {
     const list = vi.fn<ChangeSource["list"]>(async (repo) => ({
       candidates: repo === "acme/platform" ? [change({ repo, url: "https://github.com/acme/platform/commit/1234567" })] : [],

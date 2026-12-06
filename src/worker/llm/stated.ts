@@ -877,11 +877,25 @@ const ASKED: Record<SuspectStatus, RegExp> = {
 };
 
 /**
- * How a change is named by its ref: "PR 48", "#48", "pr#48", a SHA of 7 or more characters
- * ("commit 3f9a2c1"), a tag ("v1.8.0", "release 1.8.0").
+ * A repository as people write it before a ref, "acme/checkout", and not part of a path or link.
+ * Its owner has a letter, so a date ("12/05") isn't one, and it doesn't end in "." (the end of a
+ * sentence).
  */
-const REF_PATTERN =
-  /\b(?:pr|pull request|pull)\s*#?\s*(?<pr>\d+)\b|(?<![\w/#])#(?<hash>\d+)\b|\b(?:(?:commit|deploy|sha)\s+)?(?<sha>(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40})\b|(?:\b(?:release|tag)\s+)?(?<![\w.])(?<tag>v\d+(?:\.\d+){1,3}|\d+\.\d+\.\d+)(?!\w|\.\d)/gi;
+const REPO = String.raw`(?<![\w./-])(?=[a-z0-9-]*[a-z])[a-z0-9-]+\/[a-z0-9._-]*[a-z0-9_-]`;
+
+/**
+ * How a change is named by its ref: "PR 48", "#48", "pr#48", a SHA of 7 or more characters
+ * ("commit 3f9a2c1"), a tag ("v1.8.0", "release 1.8.0"). A repository right before it is part of
+ * the match: "acme/checkout PR #48", "acme/checkout#48", "acme/checkout v1.8.0".
+ */
+const REF_PATTERN = new RegExp(
+  String.raw`(?:(?<repo>${REPO})(?:\s+|(?=#\d)))?(?:` +
+    String.raw`\b(?:pr|pull request|pull)\s*#?\s*(?<pr>\d+)\b` +
+    String.raw`|(?:(?<![\w/#])|(?<=${REPO}))#(?<hash>\d+)\b` +
+    String.raw`|\b(?:(?:commit|deploy|sha)\s+)?(?<sha>(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40})\b` +
+    String.raw`|(?:\b(?:release|tag)\s+)?(?<![\w.])(?<tag>v\d+(?:\.\d+){1,3}|\d+\.\d+\.\d+)(?!\w|\.\d))`,
+  "gi",
+);
 
 /** Words after a title word that make it name a change: "the timeout deploy", "the health change". */
 const CHANGE_NOUNS = new Set(
@@ -901,8 +915,23 @@ const JOINERS = new Set([",", "and", "&", "+", "/", "plus", "also", "both", "the
 /** Where one change's part of a sentence ends and the next one's begins. */
 const SPLITTER = /,|;|:|—|–|\s-\s|\b(?:and|while|whereas|so|then|plus|or)\b/gi;
 
-/** Where a sentence names a listed change, and which ones it could be (none: some other change). */
+/**
+ * Where a sentence names a listed change, and which ones it could be: none is some other change,
+ * and more than one ("PR #48" when two repositories have one listed) can't be told apart.
+ */
 type Mention = { start: number; end: number; urls: string[] };
+
+/** Whether a mention can only be `change`. */
+function namesOnly(mention: Mention, change: SuspectedChange): boolean {
+  return mention.urls.length === 1 && mention.urls[0] === change.url;
+}
+
+/** The text with the mentions blanked out, so a repository, title word or SHA can't read as a decision. */
+function blanked(text: string, mentions: Mention[]): string {
+  let masked = text;
+  for (const { start, end } of mentions) masked = masked.slice(0, start) + " ".repeat(end - start) + masked.slice(end);
+  return masked;
+}
 
 /**
  * What the person's latest message says about `change`, one of the changes worth a look in
@@ -912,12 +941,19 @@ type Mention = { start: number; end: number; urls: string[] };
  *
  * A sentence counts only when it names the change: its ref ("PR 48", "#48", "pr#48"), a SHA
  * prefix of 7 or more characters, its tag, its link, or a word of its title that no other listed
- * change's title has, followed by "change", "deploy" or the like ("the timeout deploy"). It must
- * state the decision ("rule out commit 3f9a2c1", "PR 48 was the cause", "put PR 48 back on the
- * list"); questions, negations and hedges ("maybe", "might", "not sure", "check") count for
+ * change's title has and no listed repository's name has, followed by "change", "deploy" or the
+ * like ("the timeout deploy"). A repository written right before a ref narrows it to the changes
+ * listed in that repository ("acme/checkout PR #48", "acme/checkout#48", "acme/checkout commit
+ * 3f9a2c1"), and its words are never read as the decision; a repository no listed change is in
+ * names some other change. A ref
+ * that could be more than one listed change ("PR #48" when two repositories have one listed, or a
+ * SHA prefix both share) decides nothing for any of them: the person has to name the repository.
+ * It must state the decision ("rule out commit 3f9a2c1", "PR 48 was the cause", "put PR 48 back
+ * on the list"); questions, negations and hedges ("maybe", "might", "not sure", "check") count for
  * nothing. Each change takes the words around it, so "PR 48 isn't it, commit 3f9a2c1 was the
  * cause" decides both, and a later sentence wins over an earlier one. The other way is agreeing
- * ("yes") right after the Guide named only this change and asked to confirm it or rule it out.
+ * ("yes") right after the Guide named only this change, just as plainly, and asked to confirm it
+ * or rule it out.
  */
 export function suspectDecisionStated(
   message: string,
@@ -948,11 +984,10 @@ function clauseDecision(
 ): SuspectStatus | null {
   if (clause.includes("?") || QUESTION_OPENER.test(clause) || HEDGES.test(clause)) return null;
   const mentions = mentionsIn(clause, listed, titles);
-  if (!mentions.some((mention) => mention.urls.includes(change.url))) return null;
+  // Only a mention that can't be another listed change counts for it.
+  if (!mentions.some((mention) => namesOnly(mention, change))) return null;
 
-  // The mentions blanked out, so a title word or a SHA can't read as a decision.
-  let masked = clause;
-  for (const { start, end } of mentions) masked = masked.slice(0, start) + " ".repeat(end - start) + masked.slice(end);
+  const masked = blanked(clause, mentions);
   const segments = segmentsOf(clause, mentions);
   const own = segments.map(({ start, end }) => statedIn(masked.slice(start, end)));
   const bare = segments.map(({ start, end }) => wordsOf(masked.slice(start, end)).every((word) => BARE_WORDS.has(word)));
@@ -960,7 +995,8 @@ function clauseDecision(
     wordsOf(clause.slice(mentions[i]!.end, mentions[i + 1]!.start)).every((word) => JOINERS.has(word));
 
   // A change listed with no words of its own takes its neighbour's: "rule out PR 48 and commit
-  // 3f9a2c1" (the one before), "PR 48 and commit 3f9a2c1 are unrelated" (the one after).
+  // 3f9a2c1" (the one before), "PR 48 and commit 3f9a2c1 are unrelated" (the one after). A
+  // neighbour that can't be told apart still lends its words.
   const decided = [...own];
   for (let i = 1; i < decided.length; i += 1) {
     if (decided[i] === null && bare[i] && joined(i - 1)) decided[i] = decided[i - 1] ?? null;
@@ -970,7 +1006,7 @@ function clauseDecision(
   }
   let stated: SuspectStatus | null = null;
   for (let i = 0; i < mentions.length; i += 1) {
-    if (mentions[i]!.urls.includes(change.url)) stated = decided[i] ?? stated;
+    if (namesOnly(mentions[i]!, change)) stated = decided[i] ?? stated;
   }
   return stated;
 }
@@ -1011,14 +1047,21 @@ function wordsOf(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{N}']+|[,&+/]/gu) ?? [];
 }
 
-/** Where the text names a change, in order; one change named twice in a row ("PR 48 (the timeout change)") is one mention. */
+/**
+ * Where the text names a change, in order; one change named twice in a row ("PR 48 (the timeout
+ * change)") is one mention. A listed change's link names just that change, whatever is in it.
+ * Where a title word and a ref overlap ("the pricing PR 48"), only a change both could be counts.
+ */
 function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Map<string, string[]>): Mention[] {
-  const found: Mention[] = [];
+  const links: Mention[] = [];
   for (const change of listed) {
     for (let at = text.indexOf(change.url); change.url && at >= 0; at = text.indexOf(change.url, at + 1)) {
-      found.push({ start: at, end: at + change.url.length, urls: [change.url] });
+      // Only the whole link: ".../pull/4" isn't the start of ".../pull/48".
+      if (/^\.?\w/.test(text.slice(at + change.url.length))) continue;
+      links.push({ start: at, end: at + change.url.length, urls: [change.url] });
     }
   }
+  const found: Mention[] = [];
   for (const match of text.matchAll(REF_PATTERN)) {
     found.push({ start: match.index, end: match.index + match[0].length, urls: refTargets(match.groups ?? {}, listed) });
   }
@@ -1031,10 +1074,17 @@ function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Ma
     found.push({ start: word.index, end: words[last]!.index + words[last]![0].length, urls });
   });
 
+  const outside = found.filter((mention) => !links.some((link) => mention.start < link.end && link.start < mention.end));
+
   const mentions: Mention[] = [];
-  for (const mention of found.sort((a, b) => a.start - b.start || b.end - a.end)) {
+  for (const mention of [...links, ...outside].sort((a, b) => a.start - b.start || b.end - a.end)) {
     const previous = mentions.at(-1);
-    if (previous && mention.start < previous.end) continue;
+    if (previous && mention.start < previous.end) {
+      // Two names for one stretch of text: only a change both could be.
+      previous.urls = previous.urls.filter((url) => mention.urls.includes(url));
+      previous.end = Math.max(previous.end, mention.end);
+      continue;
+    }
     const between = previous ? text.slice(previous.end, mention.start) : "";
     if (previous && sameTargets(previous, mention) && !new RegExp(SPLITTER.source, "i").test(between)) {
       previous.end = mention.end;
@@ -1049,13 +1099,18 @@ function sameTargets(a: Mention, b: Mention): boolean {
   return a.urls.length > 0 && a.urls.length === b.urls.length && a.urls.every((url) => b.urls.includes(url));
 }
 
-/** The listed changes a ref could be: a PR number, a SHA prefix or a tag. */
+/**
+ * The listed changes a ref could be: a PR number, a SHA prefix or a tag, in the repository named
+ * before it when there is one (compared without case, as findSuspect does).
+ */
 function refTargets(groups: Record<string, string | undefined>, listed: readonly SuspectedChange[]): string[] {
+  const repo = groups.repo?.toLowerCase();
   const number = groups.pr ?? groups.hash;
   const sha = groups.sha?.toLowerCase();
   const tag = groups.tag === undefined ? undefined : bareTag(groups.tag);
   return listed
     .filter((change) => {
+      if (repo !== undefined && change.where.toLowerCase() !== repo) return false;
       if (number !== undefined) return prNumber(change) === Number(number);
       if (sha !== undefined) {
         const own = changeSha(change);
@@ -1078,15 +1133,16 @@ function titleKey(word: string): string {
 
 /**
  * Words of 5 or more letters that only one listed change's title has, each with that change's
- * url. Words of its repository ("checkout" in acme/checkout) are left out: they name the service.
+ * url. Words of any listed change's repository ("checkout" in acme/checkout) are left out: they
+ * name a service, and in another repository's title they would take a verdict meant for this one.
  */
 function titleWords(listed: readonly SuspectedChange[]): Map<string, string[]> {
+  const repos = new Set(listed.flatMap((change) => (change.where.toLowerCase().match(/\p{L}+/gu) ?? []).map(titleKey)));
   const owners = new Map<string, Set<string>>();
   for (const change of listed) {
-    const repo = new Set((change.where.toLowerCase().match(/\p{L}+/gu) ?? []).map(titleKey));
     for (const word of change.title.match(/\p{L}+/gu) ?? []) {
       const key = titleKey(word);
-      if (word.length < 5 || COMMON_TITLE_WORDS.has(key) || repo.has(key)) continue;
+      if (word.length < 5 || COMMON_TITLE_WORDS.has(key) || repos.has(key)) continue;
       owners.set(key, (owners.get(key) ?? new Set()).add(change.url));
     }
   }
@@ -1098,7 +1154,10 @@ function titleWords(listed: readonly SuspectedChange[]): Map<string, string[]> {
 /**
  * A plain "yes" right after the Guide named only this change and asked one thing about it ("Should
  * I confirm PR #48 as a cause?"): what it asked. Not when the question offered a choice ("confirm
- * it or rule it out?"), or the answer hedges, negates or asks back.
+ * it or rule it out?"), named the change in a way that could be another ("PR #48" with two
+ * repositories' PR #48 listed), or the answer hedges, negates or asks back. What it asked is read
+ * with the changes blanked out, so "v1.8.0" doesn't split a sentence and a repository's words
+ * aren't read as the question.
  */
 function agreedTo(
   message: string,
@@ -1109,10 +1168,11 @@ function agreedTo(
 ): SuspectStatus | null {
   const text = plain(message);
   if (!reply.trim() || !AGREES.test(text) || text.includes("?") || HEDGES.test(text) || NEGATION.test(text)) return null;
-  const named = mentionsIn(plain(reply), listed, titles);
-  if (!named.some((mention) => mention.urls.includes(change.url))) return null;
+  const question = plain(reply);
+  const named = mentionsIn(question, listed, titles);
+  if (!named.some((mention) => namesOnly(mention, change))) return null;
   if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
-  const asked = sentences(reply)
+  const asked = sentences(blanked(question, named))
     .filter((sentence) => sentence.asks || /\blet me know\b/i.test(sentence.text))
     .map((sentence) => sentence.text)
     .join(" ");

@@ -11,6 +11,8 @@
  * - kind: a production deploy weighs most, then a release, a PR and a lone commit.
  * - service scope: a change outside the service's folder in a shared repo weighs little.
  * - content: a change that only touches docs or tests weighs little.
+ * A file list cut short (filesIncomplete) can show that a change touches the service's folder or
+ * a non-docs file, but never that it doesn't: the files left unread could say otherwise.
  */
 import type { Incident } from "../../shared/incident";
 import type { ChangeCandidate, ChangeKind, RawChanges, RepoScope } from "./types";
@@ -21,7 +23,7 @@ export const AFTER_FACTOR = 0.4;
 export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, pr: 0.8, commit: 0.7 };
 /** A path-scoped repo's change whose files all fall outside the service's path. */
 export const OUTSIDE_PATH_FACTOR = 0.25;
-/** A shared or path-scoped repo's change whose files aren't known. */
+/** A shared or path-scoped repo's change whose files aren't known, or are cut short with none in the path. */
 export const UNSURE_SCOPE_FACTOR = 0.6;
 export const DOCS_FACTOR = 0.3;
 /** The first pass, before files are fetched: the changes worth fetching files for. */
@@ -158,25 +160,34 @@ export function proximity(minutes: number): number {
   return -minutes <= AFTER_GRACE_MIN ? AFTER_FACTOR : 0;
 }
 
-/** How surely the change is the service's: by the repo's mapping and the files it touched. */
+/**
+ * How surely the change is the service's: by the repo's mapping and the files it touched. For a
+ * path-scoped repo, any listed file under the path gives 1; no file there gives OUTSIDE_PATH_FACTOR
+ * only when the list is complete, and UNSURE_SCOPE_FACTOR when it was cut short. A shared repo
+ * without a path is unsure whatever the files say.
+ */
 export function scopeFactor(change: ChangeCandidate, scope: RepoScope | undefined): number {
   const path = scope?.path?.replace(/^\.\//, "").replace(/\/+$/, "");
   const files = change.files && change.files.length > 0 ? change.files : null;
   if (path) {
     if (!files) return UNSURE_SCOPE_FACTOR;
-    return files.some((file) => file === path || file.startsWith(`${path}/`)) ? 1 : OUTSIDE_PATH_FACTOR;
+    if (files.some((file) => file === path || file.startsWith(`${path}/`))) return 1;
+    return change.filesIncomplete ? UNSURE_SCOPE_FACTOR : OUTSIDE_PATH_FACTOR;
   }
   return scope?.shared ? UNSURE_SCOPE_FACTOR : 1;
 }
 
-/** Low for a change whose every file is docs or tests; 1 when the files aren't known. */
-export function contentFactor(files: string[] | null): number {
-  return files && files.length > 0 && files.every((file) => DOCS_OR_TESTS.test(file)) ? DOCS_FACTOR : 1;
+/**
+ * Low for a change whose every file is docs or tests; 1 when the files aren't known or were cut
+ * short, since unread files may not be docs.
+ */
+export function contentFactor(files: string[] | null, incomplete = false): number {
+  return !incomplete && files && files.length > 0 && files.every((file) => DOCS_OR_TESTS.test(file)) ? DOCS_FACTOR : 1;
 }
 
 export function scoreChange(change: ChangeCandidate, { anchorMs, scope }: { anchorMs: number; scope?: RepoScope }): number {
   const score =
-    proximity(minutesBefore(change, anchorMs)) * KIND_WEIGHT[change.kind] * scopeFactor(change, scope) * contentFactor(change.files);
+    proximity(minutesBefore(change, anchorMs)) * KIND_WEIGHT[change.kind] * scopeFactor(change, scope) * contentFactor(change.files, change.filesIncomplete === true);
   return Math.round(score * 100) / 100;
 }
 

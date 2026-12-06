@@ -1,4 +1,4 @@
-import type { Incident } from "../../shared/incident";
+import type { Incident, SuspectedChange } from "../../shared/incident";
 import { changeTiming, orderForDisplay } from "../../shared/suspects";
 
 const MAX_TIMELINE_IN_PROMPT = 20;
@@ -41,6 +41,7 @@ Recent code changes (the record's changesWorthALook):
 - When changesWorthALook has a change the conversation hasn't mentioned, name the top one once, by its ref and timing, with its reason, and ask whether it lines up with what they see.
 - When someone asks what changed recently, call find_recent_changes.
 - Call mark_suspect only when someone says a listed change is or isn't a cause, using its ref. Never decide it yourself.
+- When two changes share a ref, their refs start with the repository, like "acme/checkout PR #48". If someone names one without its repository, ask which they mean.
 - After a change is confirmed as a cause while the status is investigating, ask whether to set the status to identified.
 - Never offer to revert, merge or deploy anything: rolling back is the team's call.
 
@@ -99,7 +100,7 @@ function changesForPrompt(incident: Incident, local: (iso: string) => string) {
     .slice(0, MAX_CHANGES_IN_PROMPT);
   if (shown.length === 0) return undefined;
   return shown.map((change) => ({
-    ref: change.ref,
+    ref: promptRef(change, incident.suspectedChanges),
     title: change.title,
     kind: change.kind,
     repo: change.where,
@@ -110,6 +111,17 @@ function changesForPrompt(incident: Incident, local: (iso: string) => string) {
     decidedBy: change.decidedBy,
     simulated: change.simulated,
   }));
+}
+
+/**
+ * A change's ref, with its repository in front when another change in the record has the same ref
+ * ("acme/checkout PR #48"), so the model and people can name the one they mean. The whole list
+ * counts, outdated changes included, because mark_suspect looks a ref up in all of it.
+ */
+function promptRef(change: SuspectedChange, listed: readonly SuspectedChange[]): string {
+  const ref = change.ref.toLowerCase();
+  const shared = listed.some((other) => other.url !== change.url && other.ref.toLowerCase() === ref);
+  return shared ? `${change.where} ${change.ref}` : change.ref;
 }
 
 /** Wall-clock time and UTC offset in a time zone, e.g. { local: "2026-12-01 10:55", offset: "-08:00" }. */
