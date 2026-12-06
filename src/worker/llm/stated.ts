@@ -915,11 +915,81 @@ const NOT_AN_OBJECT = new Set(
   ),
 );
 
+/**
+ * What a change may be said to have caused, or be the cause of, for it to be this incident's cause:
+ * "caused it", "the cause of the 5xx errors", "caused checkout to fail", "caused the errors we're
+ * seeing". Words of a listed change's repository or title count too (see effectWords), and so do
+ * status codes, "p99", "SEV1" and small numbers (see isEffect). Anything else ("caused a build
+ * failure", "the cause of yesterday's incident", "the culprit on canary") may be some other
+ * failure, so it decides nothing.
+ */
+const EFFECT_WORDS = new Set(
+  (
+    // Pointing words, articles and the like: "caused it", "the cause of all this".
+    "it this that these those all everything the a an our its some most much many lot lots bulk whole entire thing things what " +
+    "of in on for to at with from behind here now today today's current " +
+    // The failure: "the 5xx errors", "the elevated error rate", "the SLO breach".
+    "incident incidents outage outages issue issues problem problems error errors errored erroring failure failures failed failing " +
+    "spike spikes spiked latency slowness slow timeout timeouts regression alert alerts alarm alarms page pages degradation " +
+    "degraded downtime crash crashes crashed crashing breakage broken mess rate rates high higher elevated increase increased " +
+    "jump jumps jumped drop drops dropped decline declines declined hung hanging unavailable slo sla breach breaches " +
+    // Where it shows, and who sees it: "the payment API errors in prod", "the errors customers are seeing".
+    "prod production site app http gateway service services api apis endpoint endpoints request requests call calls check checks " +
+    "users customers everyone everybody people we we're we've are is was were been see sees saw seen seeing dealing " +
+    // "caused checkout to fail", "caused the site to go down", "caused requests to time out" (see TIMED_OUT).
+    "fail fails break breaks broke go goes going went down hang hangs stall stalled throw throwing return returning " +
+    "second seconds minute minutes " +
+    // How sure, and to whom: "caused it for sure", "caused it entirely", "was the cause all along", "caused it guys".
+    "sure entirely completely fully definitely clearly certainly really actually indeed unfortunately confirmed too also " +
+    "again alone along itself right guys folks team"
+  ).split(" "),
+);
+
+/** "time out" as one word, so "time" alone (as in "that time") isn't an effect. */
+const TIMED_OUT = /\btim(?:e|es|ed|ing)\s+out\b/gi;
+/** When, for this incident: "this time", "this morning", "at 10:02". */
+const THIS_TIME = /\b(?:this|today'?s)\s+(?:time|morning|afternoon|evening)\b|\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b|\b\d{1,2}:\d{2}\b/gi;
+
+/**
+ * Words that place a failure at another time or place, or name another failure: "yesterday", "last
+ * year", "two weeks ago", "back in March", "before", "on canary", "in the CI run", "locally", "the
+ * load test", "the build failed", "tests are failing", "lint", "the previous incident". Around a
+ * cause phrase (see namesCause), or in what a change caused, they make the cause some other one.
+ */
+const ELSEWHERE = new RegExp(
+  [
+    String.raw`\byesterday`,
+    String.raw`\b(?:last|past)\s+(?:week|night|month|year|quarter|sprint|release|time|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)`,
+    String.raw`\b(?:days?|weeks?|months?|years?)\s+ago\b`,
+    String.raw`\bback\s+(?:in|then|when)\b`,
+    String.raw`\b(?:in|since|during)\s+(?:jan(?:uary)?|feb(?:ruary)?|march|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b`,
+    String.raw`\bpreviously\b|\bin\s+the\s+past\b|\b(?:before|once)\s*[.!]?\s*$`,
+    String.raw`\b(?:staging|canary|canaries|qa|sandbox|locally|nightly|load[\s-]?test(?:s|ing)?|lint(?:er|ing)?|flak(?:y|e|es|iness))\b`,
+    String.raw`\b(?:in|on|to|into|during|from)\s+(?:the\s+|a\s+)?(?:ci|dev|test|preview|local|e2e)\b`,
+    String.raw`\b(?:build|ci|tests?)\s+(?:(?:is|was|are|were|has|went)\s+)?(?:fail\w*|break\w*|broke\w*|errors?|red)\b|\bbroke\s+(?:the\s+)?(?:build|tests?|ci)\b`,
+    String.raw`\b(?:another|different|other|separate|previous|earlier|prior|older)\s+(?:\w+\s+)?(?:incident|outage|failure|issue|problem|bug|regression|page)s?\b`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * Saying a failure isn't this incident's: "not this incident", "not these ones", "just not
+ * today's", "not the ones we're seeing". A message that says so confirms no cause.
+ */
+const EXCLUDED =
+  /\bnot\s+(?:(?:in|for|on|during|with|from)\s+)?(?:(?:this|these|today'?s|the\s+current|the\s+present|our\s+current)\s+(?:incident|outage|one|issue|problem|failure|error)s?\b|(?:these|today'?s)(?=\s*(?:[.,;:!?]|$))|(?:the\s+ones?|what)\s+(?:we|customers|users|people)(?:'re|'ve|\s+are|\s+have)?\s+(?:been\s+)?(?:see|seeing|saw|seen|getting|hitting)\b)/i;
+
+/** Where what a change caused ends: "caused the 5xx errors, rolling back", "caused it and we reverted". */
+const EFFECT_END =
+  /[,;:.!?—–\n]|\s-\s|\b(?:and|or|plus|so|then|but|which|while|whereas|because|since|when|after|before|until|starting|started)\b|\bas\s+soon\s+as\b/i;
+
 /** A change kind in how the change is named: "Deploy 3f9a2c1 confirmed" may say the deploy went out. */
 const KIND_NOUN = /\b(?:deploy(?:s|ment)?|release|tag|updates?|rollout)\b/i;
 /** A command to the Guide: "confirm the timeout deploy", "mark release v1.8.0 as confirmed". */
 const COMMANDS = new Set(["confirm", "mark", "set", "record"]);
 const LEAD_INS = new Set("yes yep yeah yup ok okay sure so and then now just please pls plz actually go ahead".split(" "));
+/** Words before "caused by" that only say so ("Yes, it was caused by PR 48"), not what was caused. */
+const SAYING_SO = new Set([...LEAD_INS, ..."no nope confirmed correct right agreed is was are were been be has have had".split(" ")]);
 
 /**
  * Saying the change just before is the cause: "PR 48 was the cause", "PR 48 is our confirmed root
@@ -1045,12 +1115,20 @@ export function suspectDecisionStated(
   let bare: boolean | undefined;
   const confirms = () =>
     (bare ??= confirmsOnly(message, change, listed, titles) && !askedElse(previousGuideReply, change, listed, titles));
+  // A message that says the failure isn't this incident's ("not these ones") confirms nothing,
+  // and what it said before the confirm doesn't stand in for it.
+  const excluded = EXCLUDED.test(plain(message));
   let stated: SuspectStatus | null = null;
+  let dropped = false;
   for (const clause of decisionClauses(message)) {
     const decision = clauseDecision(clause, change, listed, titles);
+    if (excluded && (decision === "confirmed" || decision === "said_confirm")) {
+      [stated, dropped] = [null, true];
+      continue;
+    }
     stated = (decision === "said_confirm" ? (confirms() ? "confirmed" : null) : decision) ?? stated;
   }
-  return stated ?? agreedTo(message, previousGuideReply, change, listed, titles);
+  return stated ?? (dropped ? null : agreedTo(message, previousGuideReply, change, listed, titles));
 }
 
 /** A decision read from part of a message. "said_confirm" is a bare "confirm", which counts only as confirmsOnly says. */
@@ -1093,8 +1171,18 @@ function decide(
   const mentions = mentionsIn(clause, listed, titles);
   const masked = blanked(clause, mentions);
   const segments = segmentsOf(clause, mentions);
+  const effects = effectWords(listed);
+  // For what a change caused, each change named reads as a word no effect has: "caused the failures in PR 50".
+  const marked = mentions.reduce(
+    (text, { start, end }) => text.slice(0, start) + CHANGE_MARK.padEnd(end - start) + text.slice(end),
+    clause,
+  );
   const own = segments.map(({ start, end }, i) =>
-    statedIn(masked.slice(start, end), { start: mentions[i]!.start - start, end: mentions[i]!.end - start }),
+    statedIn(
+      masked.slice(start, end),
+      { start: mentions[i]!.start - start, end: mentions[i]!.end - start },
+      { clause: marked, start, end, lead: i > 0 ? segments[i - 1]!.end : 0, effects },
+    ),
   );
   const bare = segments.map(({ start, end }) => wordsOf(masked.slice(start, end)).every((word) => BARE_WORDS.has(word)));
   const joined = (i: number) =>
@@ -1118,32 +1206,70 @@ function decide(
  * phrase counts only next to the change (see namesCause), and nothing confirms a change that has
  * "not", "rather than" or "reverting" right before it.
  */
-function statedIn(text: string, at: { start: number; end: number }): Decision | null {
+function statedIn(text: string, at: { start: number; end: number }, around: Around): Decision | null {
   if (NOT_RULED_OUT.test(text)) return "suspected";
   if (NOT_IT.test(text)) return "ruled_out";
   const said = (pattern: RegExp) => [...text.matchAll(pattern)].some((match) => !negated(text, match.index));
   if (said(RULE_OUT)) return "ruled_out";
   if (said(REOPEN)) return "suspected";
   if (NOT_THIS.test(text.slice(0, at.start))) return null;
-  if (namesCause(text, at)) return "confirmed";
+  if (namesCause(text, at, around)) return "confirmed";
   return said(CONFIRM) || said(AS_CAUSE) ? "said_confirm" : null;
 }
+
+/** What a change named in a clause stands in, for what it caused: see namesCause. */
+type Around = {
+  /** The clause, with each change named replaced by CHANGE_MARK. */
+  clause: string;
+  /** Where the change's own stretch (see segmentsOf) starts and ends in the clause. */
+  start: number;
+  end: number;
+  /** Where the words before the change start: the end of the previous change's stretch. */
+  lead: number;
+  effects: Set<string>;
+};
+
+/** A word no effect has, standing in for a change named in what a change caused. */
+const CHANGE_MARK = "Ω";
 
 /**
  * Whether the text says the change at `at` is the cause, with nothing between them: "PR 48 was
  * the cause", "#48 caused it", "the root cause is confirmed to be PR 48". Not "Root cause was the
- * provider and PR 48 just exposed it" or "Only PR 48 went out today and that's it".
+ * provider and PR 48 just exposed it" or "Only PR 48 went out today and that's it". What it caused,
+ * or is the cause of, must be able to be this incident (see isEffect): not "PR 48 caused a build
+ * failure", "PR 48 was the cause of yesterday's incident", "PR 48 is the culprit on canary" or "PR
+ * 48 caused the failures in PR 50". Neither may the words before the change, or the rest of its
+ * stretch, place it at another time or place (see ELSEWHERE): not "On canary, PR 48 caused errors"
+ * or "PR 48 caused errors when we deployed it to staging".
  */
-function namesCause(text: string, at: { start: number; end: number }): boolean {
+function namesCause(text: string, at: { start: number; end: number }, around: Around): boolean {
+  const { clause, start, end, lead, effects } = around;
+  if (ELSEWHERE.test(clause.slice(lead, end))) return false;
   const unnegated = (pattern: RegExp) => [...text.matchAll(pattern)].filter((match) => !negated(text, match.index));
   const onlyWords = (stretch: string, allowed: Set<string>) => wordsOf(stretch).every((word) => allowed.has(word));
   return (
-    unnegated(CAUSE_AFTER).some((match) => match.index >= at.end && onlyWords(text.slice(at.end, match.index), BETWEEN_AFTER)) ||
+    unnegated(CAUSE_AFTER).some((match) => {
+      if (match.index < at.end || !onlyWords(text.slice(at.end, match.index), BETWEEN_AFTER)) return false;
+      // What follows, up to where the sentence moves on: "caused [the 5xx errors] and we rolled back".
+      const caused = clause.slice(start + match.index + match[0].length).split(EFFECT_END)[0] ?? "";
+      return isEffect(caused, effects);
+    }) ||
     unnegated(CAUSE_BEFORE).some((match) => {
-      const end = match.index + match[0].length;
-      return end <= at.start && onlyWords(text.slice(end, at.start), BETWEEN_BEFORE) && onlyWords(text.slice(at.end), TRAILING);
+      const after = match.index + match[0].length;
+      if (after > at.start || !onlyWords(text.slice(after, at.start), BETWEEN_BEFORE) || !onlyWords(text.slice(at.end), TRAILING)) return false;
+      return isEffect(causedBefore(clause.slice(lead, start + match.index)), effects);
     })
   );
+}
+
+/**
+ * What was caused, from the words before "caused by": those since the last break ("the 5xx errors
+ * were"), or when they only say so, those before it ("Tests are failing, caused by PR 48", "The
+ * lint job fails, which was caused by PR 48"). Empty when nothing before says what.
+ */
+function causedBefore(stretch: string): string {
+  const pieces = stretch.split(EFFECT_END).map((piece) => wordsOf(piece).filter((word) => !SAYING_SO.has(word)));
+  return pieces.findLast((words) => words.length > 0)?.join(" ") ?? "";
 }
 
 /**
@@ -1163,6 +1289,7 @@ function confirmsOnly(
   titles: Map<string, string[]>,
 ): boolean {
   const kept: string[] = [];
+  const effects = effectWords(listed);
   let kindNamed = false;
   for (const clause of decisionClauses(message)) {
     const parts = decide(clause, listed, titles);
@@ -1178,7 +1305,7 @@ function confirmsOnly(
       kindNamed ||= KIND_NOUN.test(clause.slice(mention.start, mention.end));
       text = text.slice(0, mention.start) + "\u0000" + text.slice(mention.start + 1);
     }
-    kept.push(text.replace(CAUSE_OF, causeOf));
+    kept.push(text.replace(CAUSE_OF, causeOf(effects)));
   }
   const tokens = kept.join(" . ").replace(SLACK_EMOJI, " ").toLowerCase().match(/\u0000|[\p{L}\p{N}']+|\s-\s|[,;:.!?—–\n]/gu) ?? [];
 
@@ -1198,10 +1325,35 @@ function confirmsOnly(
   return confirmed && named;
 }
 
-/** "cause of the 5xx errors" reads as "cause", but not "cause of the outage would be premature". */
-function causeOf(phrase: string, noun: string, object: string): string {
-  const words = object.trim().toLowerCase().split(/\s+/);
-  return words.some((word) => NOT_AN_OBJECT.has(word) || word.endsWith("n't")) ? phrase : noun;
+/**
+ * "cause of the 5xx errors" reads as "cause", but not "cause of the outage would be premature" or
+ * "cause of yesterday's incident": those keep their words, which then decide nothing.
+ */
+function causeOf(effects: Set<string>): (phrase: string, noun: string, object: string) => string {
+  return (phrase, noun, object) => {
+    const words = object.trim().toLowerCase().split(/\s+/);
+    if (words.some((word) => NOT_AN_OBJECT.has(word) || word.endsWith("n't"))) return phrase;
+    return isEffect(object, effects) ? noun : phrase;
+  };
+}
+
+/** The words a change may be said to have caused: EFFECT_WORDS and the listed changes' repository and title words. */
+function effectWords(listed: readonly SuspectedChange[]): Set<string> {
+  const words = new Set(EFFECT_WORDS);
+  for (const change of listed) for (const word of wordsOf(`${change.where} ${change.title}`)) words.add(titleKey(word));
+  return words;
+}
+
+/**
+ * Whether text could be this incident's failure: "the 5xx errors", "checkout timeouts", "500s",
+ * "the p99 latency", "the SEV1", "the outage this morning", or nothing at all.
+ */
+function isEffect(text: string, effects: Set<string>): boolean {
+  if (ELSEWHERE.test(text)) return false;
+  const words = wordsOf(text.replace(TIMED_OUT, " timeout ").replace(THIS_TIME, " "));
+  return words.every(
+    (word) => /^(?:[,&+/]|\d{1,3}(?:s|ms|x)?|[45]xxs?|p\d{2,3}|sev\d)$/.test(word) || effects.has(word) || effects.has(titleKey(word)),
+  );
 }
 
 /**
@@ -1357,11 +1509,13 @@ function agreedTo(
   const named = mentionsIn(question, listed, titles);
   if (!named.some((mention) => namesOnly(mention, change))) return null;
   if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
-  const asking = askingIn(question, named, change);
+  const asking = askingIn(question, named, change, effectWords(listed));
   const asked = asking.map((sentence) => sentence.text).join(" ");
   if (/\bor\b/i.test(asked)) return null;
+  // "Was PR #48 the cause of yesterday's outage?" isn't about this incident (see askedOf for "the cause of the test failures?").
+  const confirmsCause = asking.some((sentence) => sentence.about === "cause") && !ELSEWHERE.test(asked) && !EXCLUDED.test(asked);
   const what = (Object.keys(ASKED) as SuspectStatus[]).filter(
-    (status) => ASKED[status].test(asked) && (status !== "confirmed" || asking.some((sentence) => sentence.about === "cause")),
+    (status) => ASKED[status].test(asked) && (status !== "confirmed" || confirmsCause),
   );
   return what.length === 1 ? what[0]! : null;
 }
@@ -1380,7 +1534,7 @@ function askedElse(
   const question = plain(reply);
   const named = mentionsIn(question, listed, titles);
   if (!named.some((mention) => mention.urls.includes(change.url))) return false;
-  const asking = askingIn(question, named, change);
+  const asking = askingIn(question, named, change, effectWords(listed));
   return asking.some((sentence) => sentence.about === "else") && !asking.some((sentence) => sentence.about === "cause");
 }
 
@@ -1388,13 +1542,18 @@ function askedElse(
  * The Guide's sentences that ask something ("?", or "let me know"), with the changes blanked out,
  * each with what it asks about `change` (see askedOf).
  */
-function askingIn(question: string, named: Mention[], change: SuspectedChange): { text: string; about: "cause" | "else" | null }[] {
+function askingIn(
+  question: string,
+  named: Mention[],
+  change: SuspectedChange,
+  effects: Set<string>,
+): { text: string; about: "cause" | "else" | null }[] {
   return [...blanked(question, named).matchAll(/[^.!?;\n]+[.!?;\n]*/g)]
     .filter(([text]) => text.includes("?") || /\blet me know\b/i.test(text))
     .map(({ 0: text, index }) => {
       const inside = named.filter((mention) => mention.start >= index && mention.start < index + text.length);
       const at = inside.filter((mention) => mention.urls.includes(change.url)).map((mention) => mention.start - index);
-      return { text, about: askedOf(text, at, inside.length > at.length) };
+      return { text, about: askedOf(text, at, inside.length > at.length, effects) };
     });
 }
 
@@ -1407,18 +1566,34 @@ function askingIn(question: string, named: Mention[], change: SuspectedChange): 
  * "confirm it" may point back at a statement about anything ("PR #48 went live at 10:02. Can you
  * confirm?"), so it asks about a cause only with "as a cause".
  */
-function askedOf(sentence: string, at: number[], others: boolean): "cause" | "else" | null {
+function askedOf(sentence: string, at: number[], others: boolean, effects: Set<string>): "cause" | "else" | null {
   if (at.some((index) => NOT_THIS.test(sentence.slice(0, index)))) return "else";
   const confirm = sentence.search(/\bconfirm/i);
   if (confirm >= 0) {
     // A lead-in before a comma isn't part of the request: "Given the timing, should I confirm PR #48?"
     const from = sentence.lastIndexOf(",", confirm) + 1;
     const part = sentence.slice(from);
-    const words = wordsOf(part.replace(SLACK_EMOJI, " ").replace(CAUSE_OF, causeOf).replace(CONFIRM_FORMS, " "));
+    const words = wordsOf(part.replace(SLACK_EMOJI, " ").replace(CAUSE_OF, causeOf(effects)).replace(CONFIRM_FORMS, " "));
     const only = words.every((word) => OFFER_WORDS.has(word));
     if (only && (at.some((index) => index >= from) || CAUSE_WORD.test(part))) return "cause";
     return at.length > 0 || (only && !others) ? "else" : null;
   }
-  if (CAUSE_WORD.test(sentence)) return at.length > 0 || /\b(?:it|that|this)\b/i.test(sentence) ? "cause" : null;
+  const cause = CAUSE_WORD.exec(sentence);
+  if (cause) {
+    // A cause of something else isn't this incident's: "Should I mark PR #48 as the cause of the test failures?"
+    if (!asksCauseOfThis(sentence, cause, effects)) return at.length > 0 ? "else" : null;
+    return at.length > 0 || /\b(?:it|that|this)\b/i.test(sentence) ? "cause" : null;
+  }
   return at.length > 0 && !Object.values(ASKED).some((asks) => asks.test(sentence)) ? "else" : null;
+}
+
+/**
+ * Whether what the Guide asks a change caused, or is the cause of, could be this incident, read as
+ * namesCause reads a statement: "Was PR #48 the cause of the 5xx errors?", "Was it caused by PR
+ * #48?", not "Was PR #48 the culprit on canary?".
+ */
+function asksCauseOfThis(sentence: string, cause: RegExpExecArray, effects: Set<string>): boolean {
+  const after = sentence.slice(cause.index + cause[0].length);
+  if (/^caused$/i.test(cause[0]) && /^\s+by\b/i.test(after)) return isEffect(causedBefore(sentence.slice(0, cause.index)), effects);
+  return isEffect(after.split(EFFECT_END)[0] ?? "", effects);
 }
