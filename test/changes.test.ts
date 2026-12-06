@@ -1,4 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import { agent, chat, feed, newId, record, request, scanned, settled, settleSuspect, simulatedPosts } from "./app";
@@ -82,10 +83,13 @@ async function readThrough(reader: ReadableStreamDefaultReader<string>, expected
 
 describe("the opening Workflow's look for recent changes", () => {
   it("finds the seeded change once the first turn records the service, and posts it as a lead", async () => {
+    // This project turns simulated Cloudflare off (vitest.config.ts), so no metric onset moves the start.
+    expect(env.SIMULATED_CHANNELS).toBe("slack,jira,github");
     const ai = fakeWorkersAI(SAMPLE_TURN);
     const { id, state } = await sampleIncident();
 
     expect(state.service).toBe("checkout");
+    expect(state.metrics).toMatchObject({ status: "skipped", detail: "Cloudflare isn't connected" });
     expect(state.startedAt).toBe(state.timeline[0]!.at);
     const step = state.opening.steps.find((candidate) => candidate.name === "changes");
     expect(step).toMatchObject({ status: "done", detail: "2 changes worth a look in acme/checkout (simulated); top PR #48" });
@@ -319,7 +323,7 @@ describe("find_recent_changes", () => {
     await ageLastScan(id);
     const since = new Date().toISOString();
     const asked = await chat(id, "Check GitHub again please");
-    expect(asked.body).toContain("Checking acme/checkout (simulated GitHub history) for changes since");
+    expect(asked.body).toContain("Checking acme/checkout (simulated) for changes since");
     const rescanned = await scanned(id, since);
     expect(rescanned.changeScan).toMatchObject({ status: "done", detail: "2 changes worth a look in acme/checkout (simulated); top PR #48" });
     expect(rescanned.suspectedChanges).toEqual(state.suspectedChanges);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blankIncident, type SuspectedChange } from "../../shared/incident";
-import { incidentPromptContext } from "./prompt";
+import { blankIncident, type Incident, type SuspectedChange } from "../../shared/incident";
+import { chatInstructions, incidentPromptContext } from "./prompt";
 
 describe("incidentPromptContext", () => {
   const incident = blankIncident("inc", new Date("2026-12-05T10:00:00Z"));
@@ -35,5 +35,73 @@ describe("incidentPromptContext", () => {
     const checkout48 = change("acme/checkout", "PR #48", "https://github.com/acme/checkout/pull/48");
     const outdated = change("acme/platform", "PR #48", "https://github.com/acme/platform/pull/48", { outdated: true });
     expect(refsShown([checkout48, outdated])).toEqual(["acme/checkout PR #48"]);
+  });
+});
+
+describe("the Cloudflare metrics in the prompt (#19)", () => {
+  const incident = { ...blankIncident("inc", new Date("2026-12-05T10:00:00Z")), timeZone: "America/Los_Angeles" };
+  const now = new Date("2026-12-05T10:30:00Z");
+  const metricsShown = (patch: Partial<Incident>) => {
+    const context = incidentPromptContext({ ...incident, ...patch }, now, "America/Los_Angeles");
+    return (JSON.parse(context.slice(context.indexOf("{"))) as { metrics?: unknown }).metrics;
+  };
+
+  it("gives code's numbers as percentages and times in the user's zone, so the model never computes them", () => {
+    const shown = metricsShown({
+      metrics: {
+        status: "done", at: "2026-12-05T10:28:00Z", detail: "Read acme-checkout through 02:26 PST.", checks: 4,
+        worker: "acme-checkout", simulated: true, source: "metrics", phase: "recovered",
+        onset: "2026-12-05T09:56:00Z", reportedStart: "2026-12-05T10:00:00Z", baselineRate: 1 / 900,
+        currentRate: 0, peakRate: 0.2, peakAt: "2026-12-05T09:57:00Z", recoveredAt: "2026-12-05T10:12:00Z",
+        topPaths: [{ path: "/checkout", requests: 1200, failed: 88 }],
+      },
+      impactMetrics: {
+        failedRequests: 88, requests: 480, percentAffected: 18.3, minutes: 16, from: "2026-12-05T09:56:00Z",
+        to: "2026-12-05T10:12:00Z", worker: "acme-checkout", source: "metrics", simulated: true,
+      },
+    });
+    expect(shown).toEqual({
+      worker: "acme-checkout",
+      simulated: true,
+      source: "Workers metrics",
+      phase: "recovered",
+      onset: "2026-12-05 01:56",
+      reportedStart: "2026-12-05 02:00",
+      baseline: "0.1%",
+      current: "0.0%",
+      peak: "20.0% at 2026-12-05 01:57",
+      recovered: "2026-12-05 02:12",
+      topPaths: ["/checkout: 88 of 1,200 requests failed"],
+      impact: "88 of 480 requests failed (18.3%) over 16 min, from 2026-12-05 01:56 to 2026-12-05 02:12",
+      lastRead: "2026-12-05 02:28",
+    });
+  });
+
+  it("says why nothing was read, and leaves out another Worker's impact", () => {
+    expect(metricsShown({})).toBeUndefined();
+    expect(metricsShown({
+      metrics: { status: "skipped", at: "2026-12-05T10:01:00Z", detail: "No Worker is mapped to payments (simulated Cloudflare covers checkout)", checks: 0 },
+    })).toEqual({ read: false, why: "No Worker is mapped to payments (simulated Cloudflare covers checkout)" });
+    const failed = metricsShown({
+      metrics: { status: "failed", at: "2026-12-05T10:01:00Z", detail: "Couldn't read the Cloudflare metrics: Cloudflare rejected the read token", checks: 1, worker: "acme-checkout" },
+      impactMetrics: {
+        failedRequests: 1, requests: 10, percentAffected: 10, minutes: 1, from: "2026-12-05T09:56:00Z",
+        to: "2026-12-05T09:57:00Z", worker: "acme-payments", source: "metrics",
+      },
+    });
+    expect(failed).toEqual({
+      worker: "acme-checkout",
+      lastCheck: "failed: Couldn't read the Cloudflare metrics: Cloudflare rejected the read token",
+      lastRead: "2026-12-05 02:01",
+    });
+  });
+
+  it("tells the model to quote the numbers, ask about monitoring and never treat timing as proof", () => {
+    const prompt = chatInstructions(incident, now, "America/Los_Angeles");
+    expect(prompt).toContain("call query_metrics");
+    expect(prompt).toContain("quote them exactly");
+    expect(prompt).toContain("timing alone isn't proof of cause");
+    expect(prompt).toContain("Should I set the status to monitoring?");
+    expect(prompt).not.toContain("can't see metrics");
   });
 });

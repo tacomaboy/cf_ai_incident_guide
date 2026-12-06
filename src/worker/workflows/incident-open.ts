@@ -14,9 +14,6 @@ export type IncidentOpenParams = {
   webUrl?: string;
 };
 
-/** Steps whose source isn't built yet, and the issue that builds it. */
-const NOT_CONNECTED = [{ name: "signals", issue: 19 }] as const;
-
 /**
  * Provisions a new incident across systems. Each step is idempotent (finds before it creates)
  * and retried on its own, so an outage in one system doesn't leave a half-open incident.
@@ -87,13 +84,19 @@ export class IncidentOpenWorkflow extends TrackedWorkflow<IncidentOpenParams> {
       };
     });
 
-    for (const { name, issue } of NOT_CONNECTED) {
-      await this.track(step, name, async () => ({
-        value: null,
-        skipped: true,
-        detail: `Not connected yet (#${issue})`,
-      }));
-    }
+    // A first look at the Cloudflare metrics (#19), before `changes`, so the scan is anchored at
+    // the onset it finds. The agent runs the check (it waits for the first turn to record the
+    // service), like the scan below. Cloudflare trouble never fails the opening; a later check
+    // turns a skipped step to done.
+    await this.track(step, "signals", async () => {
+      try {
+        const opening = await this.agent.signalsForOpening();
+        return { value: opening.found, detail: opening.detail, skipped: opening.skipped };
+      } catch (error) {
+        console.warn("metrics check failed", errorMessage(error));
+        return { value: 0, skipped: true, detail: "Couldn't read the Cloudflare metrics; ask the Guide to check again" };
+      }
+    });
 
     // Recent changes (#17). The agent runs the scan (it waits for the first turn to record the
     // service), so this step does almost no work of its own: Workers Free gives a step 10 ms of

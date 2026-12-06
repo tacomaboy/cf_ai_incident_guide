@@ -22,8 +22,6 @@ import type { StatedStatus } from "./stated";
  * The record tools the model may call. Each one is validated in code before it touches the
  * record (see "How the LLM updates the record" in docs/DESIGN.md), and a rejected call returns
  * the reason so the model can correct itself.
- *
- * Still to come: query_metrics (#19).
  */
 
 /** What the tools need from the agent. */
@@ -36,6 +34,12 @@ export interface RecordAccess {
    * of the same inputs made in the last two minutes, or books one and says so at once.
    */
   requestChangeScan(): ToolResult;
+  /**
+   * Asks what the Cloudflare metrics say (#19). Never reads Cloudflare inside the turn: it answers
+   * from a check made in the last two minutes, or books one now and answers with the last numbers
+   * and "checking now".
+   */
+  requestMetricsCheck(): ToolResult;
 }
 
 /**
@@ -292,10 +296,18 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
 
     find_recent_changes: tool({
       description:
-        "Check GitHub for merged pull requests, commits, releases and deployments to the affected service shortly before the incident started. Use when someone asks what changed.",
+        "Check GitHub and Cloudflare for merged pull requests, commits, releases, Worker deployments and configuration changes to the affected service shortly before the incident started. Use when someone asks what changed.",
       inputSchema: z.object({}),
       // Never scans inside the turn: it answers from a scan just made, or books one (#17).
       execute: async (): Promise<ToolResult> => record.requestChangeScan(),
+    }),
+
+    query_metrics: tool({
+      description:
+        "Read what the Cloudflare metrics say about the affected service's Worker: the error rate, when errors started (the onset), whether they recovered, and the impact, as code measured them. Use when someone asks what the metrics, the error rate or the impact look like.",
+      inputSchema: z.object({}),
+      // Never reads inside the turn: it answers from a recent check, or books one (#19).
+      execute: async (): Promise<ToolResult> => record.requestMetricsCheck(),
     }),
 
     mark_suspect: tool({
