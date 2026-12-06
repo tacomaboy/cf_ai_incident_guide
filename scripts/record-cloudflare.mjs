@@ -219,6 +219,19 @@ async function history(reads, worker, fault, rollback, end) {
   return { versions: { good, bad }, deployments: fixtureDeployments, ids };
 }
 
+/**
+ * An audit entry's uri for this Worker without the account or any id. Script uploads (the bare
+ * script path), /content, /deployments and /versions[/id] keep their shape, since the change
+ * ranking drops those (plan 1.5); anything else under the script becomes /settings.
+ */
+function scriptUri(uri, worker) {
+  const match = typeof uri === "string" && uri.split(/[?#]/, 1)[0].match(/\/workers\/scripts\/([^/]+)(.*)$/);
+  if (!match || match[1] !== worker) return undefined;
+  const rest = match[2].replace(/\/+$/, "");
+  const kept = /^(?:\/content|\/deployments|\/versions(?:\/[^/]+)?)?$/.test(rest);
+  return `/workers/scripts/${worker}${kept ? rest.replace(/^\/versions\/.+$/, "/versions") : "/settings"}`;
+}
+
 async function recordAudit(reads, worker, fault, end) {
   const since = iso(fault - 6 * 60 * MINUTE);
   const before = iso(end);
@@ -232,7 +245,7 @@ async function recordAudit(reads, worker, fault, end) {
   }).slice(0, 20).map((entry, index) => {
     const type = entry.resource?.type;
     const product = entry.resource?.product;
-    const uri = typeof entry.raw?.uri === "string" && entry.raw.uri.includes(`/workers/scripts/${worker}`);
+    const uri = scriptUri(entry.raw?.uri, worker);
     return {
       id: fixtureId(3, index + 1),
       offsetMin: minuteKey(entry.action.time) / MINUTE - fault / MINUTE,
@@ -242,7 +255,7 @@ async function recordAudit(reads, worker, fault, end) {
         ...(["secret", "script", "worker", "route", "dns_record", "ruleset", "settings"].includes(type) ? { type } : {}),
         ...(entry.resource?.id === worker ? { id: worker } : {}),
       },
-      ...(uri ? { raw: { uri: `/workers/scripts/${worker}${entry.raw.uri.match(/\/(?:content|deployments|versions)(?=\/|\?|$)/)?.[0] ?? "/settings"}` } } : {}),
+      ...(uri ? { raw: { uri } } : {}),
     };
   });
 }

@@ -245,7 +245,7 @@ export async function checkCloudflareAccess(env, { fetcher = fetch, now = Date.n
   const end = new Date(Math.floor(now / MINUTE) * MINUTE).toISOString();
   const start = new Date(Date.parse(end) - 60 * MINUTE).toISOString();
   const settings = await reads.graphql(TIME_SETTINGS_QUERY);
-  const limits = settings.data?.viewer?.accounts?.[0]?.settings?.workersInvocationsAdaptive;
+  const limits = settings.data?.data?.viewer?.accounts?.[0]?.settings?.workersInvocationsAdaptive;
   const shownLimits = ["maxDuration", "maxPageSize", "notOlderThan"]
     .map((key) => `${key} ${Number.isFinite(limits?.[key]) ? limits[key] : "unavailable"}`);
   note(Boolean(limits) && !settings.data?.errors?.length && shownLimits.every((item) => !item.endsWith("unavailable")),
@@ -316,7 +316,8 @@ async function main() {
     out("FIX", "Set CHANNELS_WORKSPACE to the workspace UUID to enable live Cloudflare reads.");
   }
   const { lines, links } = await checkCloudflareAccess(env);
-  for (const { ok, text } of lines) out(ok ? "ok" : "FIX", text);
+  // An optional field or Logs key that is missing degrades the Guide's reads; it isn't a FIX.
+  for (const { ok, text, optional } of lines) out(ok ? "ok" : optional ? "skip" : "FIX", text);
   if (links.length) {
     heading("Open in the Cloudflare dashboard");
     for (const { label, url } of links) console.log(`${label}: ${url}`);
