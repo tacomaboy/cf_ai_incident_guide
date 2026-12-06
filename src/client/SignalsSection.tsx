@@ -34,6 +34,23 @@ function SignalItem({ signal, startedAt }: { signal: Signal; startedAt: string }
   );
 }
 
+/** The Record tab's measured impact. Until the metrics find the recovery it is a running total. */
+export function MeasuredImpactFact({ metrics, impactMetrics }: Pick<Incident, "metrics" | "impactMetrics">) {
+  if (!impactMetrics) return null;
+  const ongoing = metrics?.phase === "elevated" && !metrics.recoveredAt;
+  return (
+    <div className="fact measured-impact">
+      <dt>{ongoing ? "Measured impact so far" : "Measured impact"}</dt>
+      <dd>
+        {impactMetrics.failedRequests.toLocaleString()} of {impactMetrics.requests.toLocaleString()} requests failed
+        {` (${impactMetrics.percentAffected.toFixed(1)}%) over ${impactMetrics.minutes} min.`}
+        {impactMetrics.sampled && <span className="muted"> Sampled estimate.</span>}
+        {impactMetrics.simulated && <span className="tag-simulated">Simulated</span>}
+      </dd>
+    </div>
+  );
+}
+
 export function SignalsSection({ metrics, signals, startedAt }: Pick<Incident, "metrics" | "signals" | "startedAt">) {
   const phase = metrics?.phase;
   return (

@@ -195,7 +195,9 @@ describe("findChanges", () => {
   it("says when nothing is worth a look", async () => {
     const list = async () => ({ candidates: [change({ at: new Date(T - 23 * 3_600_000).toISOString() })], partial: false });
     const result = await findChanges(env, incident, SIMULATED, { now: NOW, sourceFor: () => stubSource(list) });
-    expect(result).toEqual({ found: [], complete: true, checked: 1, detail: "Nothing worth a look in the 24 h before the start (1 checked)" });
+    expect(result).toEqual({
+      found: [], complete: true, checked: 1, where: "acme/checkout (simulated)", detail: "Nothing worth a look in the 24 h before the start (1 checked)",
+    });
   });
 
   it("marks a scan cut short by GitHub's limits as partial", async () => {
@@ -365,6 +367,8 @@ describe("findChanges with Cloudflare", () => {
       // GitHub's 5, and Cloudflare's two decoys; version 41 is outside the window and 42 folded in.
       checked: 7,
       detail: "2 changes worth a look in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48",
+      // Both sources, though each change found is GitHub's: PR #48 carries the Worker's deploy.
+      where: "acme/checkout (simulated) and acme-checkout (simulated Cloudflare)",
     });
   });
 
@@ -422,6 +426,7 @@ describe("findChanges with Cloudflare", () => {
     expect(result.detail).toBe(
       "2 changes worth a look in acme/checkout (simulated); top PR #48; Cloudflare changes couldn't be read: Cloudflare's rate limit was reached; try again in 60 s",
     );
+    expect(result.where).toBe("acme/checkout (simulated)");
 
     // A source that can't even be built fails the same way, without its message.
     const broken = await findChanges(env, measured, WITH_CLOUDFLARE, {

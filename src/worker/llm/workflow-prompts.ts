@@ -1,5 +1,6 @@
 import { generateText } from "ai";
-import type { ActionItem, Incident } from "../../shared/incident";
+import type { ActionItem, ImpactMetrics, Incident } from "../../shared/incident";
+import { impactText } from "../signals/findings";
 import { chatModel } from "./model";
 
 /**
@@ -101,8 +102,9 @@ function promptRecord(incident: Incident, times: object) {
     severity: incident.severity,
     roles: incident.roles,
     impact: incident.impact ?? "not recorded",
-    impactFromMetrics: incident.impactMetrics ?? "not measured",
+    impactFromMetrics: measuredImpact(incident.impactMetrics),
     responseTimesInMinutes: times,
+    // Cloudflare's entries are the findings code wrote (whole sentences, no status advice).
     timeline: incident.timeline.map(({ at, kind, text, source }) => ({ at, kind, text, source })),
     // Only what a person confirmed can be named as a cause; unconfirmed leads never reach the model.
     confirmedCauses: incident.suspectedChanges
@@ -111,6 +113,16 @@ function promptRecord(incident: Incident, times: object) {
     ruledOutChanges: incident.suspectedChanges.filter((change) => change.status === "ruled_out").map(({ ref, title }) => ({ ref, title })),
     actionItems: incident.actionItems.map(({ text, owner, done }) => ({ text, owner, done })),
   };
+}
+
+/**
+ * The measured impact as code wrote it, the same sentence the postmortem's Impact section shows,
+ * so the model has nothing to add up or reword.
+ */
+function measuredImpact(impact: ImpactMetrics | undefined): string {
+  if (!impact) return "not measured";
+  const flags = [impact.source === "logs" ? "Workers Logs" : "Workers metrics", impact.sampled && "sampled", impact.simulated && "simulated"];
+  return `${impactText(impact)} Source: ${flags.filter(Boolean).join(", ")}.`;
 }
 
 function normalize(text: string): string {

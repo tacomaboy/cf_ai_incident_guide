@@ -62,6 +62,10 @@ export type ToolContext = {
   statusesStated: StatedStatus[];
   /** Whether the person's latest message names follow-up work (see actionItemStated). */
   mayAddActionItem: boolean;
+  /** Whether the person's latest message is about customer impact (see impactStated). */
+  impactStated: boolean;
+  /** Whether the person's latest message gives this time as a clock time (see clockTimeStated). */
+  timeStated: (iso: string) => boolean;
 };
 
 export type ToolResult = { ok: true; message: string } | { ok: false; error: string };
@@ -69,6 +73,8 @@ export type ToolResult = { ok: true; message: string } | { ok: false; error: str
 const MAX_TEXT = 500;
 const MAX_NAME = 80;
 const FUTURE_SLACK_MS = 5 * 60_000;
+/** How far before now a resolve may be dated without the person giving that time. */
+const RESOLVE_PAST_SLACK_MS = 5 * 60_000;
 const MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 
 const timeInput = z
@@ -80,6 +86,8 @@ const timeInput = z
 
 export function recordTools(record: RecordAccess, context: ToolContext) {
   const now = () => (context.now ? context.now() : new Date());
+  /** Whether this turn has called query_metrics. */
+  let metricsRead = false;
 
   // Read, change and write happen with no await in between, so concurrent updates never interleave.
   const update = (change: (current: Incident) => Incident): Promise<void> =>
@@ -250,13 +258,22 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     }),
 
     set_impact: tool({
-      description: "Describe the customer impact in words: who is affected, what fails, how much.",
+      description:
+        "Record the customer impact people describe, in words: who is affected, what fails, how much. The measured impact from the metrics is kept separately: don't copy it here unless someone asks.",
       inputSchema: z.object({ impact: z.string() }),
       execute: async ({ impact }): Promise<ToolResult> => {
         const clean = cleanText(impact, MAX_TEXT, "impact");
         if (!clean.ok) return clean;
         if (/^(unknown|not known|n\/?a|none|tbd|unclear|not (yet )?(stated|recorded|specified))\.?$/i.test(clean.value)) {
           return { ok: false, error: "Only record an impact the user described; ask them about it instead." };
+        }
+        // Testing showed Llama 3.3 copying the metrics into the impact after query_metrics, unasked
+        // and wrong (#19). Code keeps the measured impact apart, for the postmortem.
+        if (metricsRead && !context.impactStated) {
+          return {
+            ok: false,
+            error: "The measured impact is already kept from the metrics. Only record a customer impact someone describes; nobody did here.",
+          };
         }
         await update((incident) => ({ ...incident, impact: clean.value }));
         return { ok: true, message: "Impact recorded." };
@@ -307,7 +324,10 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         "Read what the Cloudflare metrics say about the affected service's Worker: the error rate, when errors started (the onset), whether they recovered, and the impact, as code measured them. Use when someone asks what the metrics, the error rate or the impact look like.",
       inputSchema: z.object({}),
       // Never reads inside the turn: it answers from a recent check, or books one (#19).
-      execute: async (): Promise<ToolResult> => record.requestMetricsCheck(),
+      execute: async (): Promise<ToolResult> => {
+        metricsRead = true;
+        return record.requestMetricsCheck();
+      },
     }),
 
     mark_suspect: tool({
@@ -352,6 +372,14 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         }
         const time = parseTime(at, now());
         if (!time.ok) return time;
+        // Resolved is when a person says so: now, or a time they gave. Testing showed Llama 3.3
+        // dating it at the metrics' recovery minute, which put the postmortem's times wrong (#19).
+        if (Date.parse(time.value) < now().getTime() - RESOLVE_PAST_SLACK_MS && !context.timeStated(time.value)) {
+          return {
+            ok: false,
+            error: `Nobody said it was resolved at ${time.value}. Leave \`at\` out to resolve it now, or use the time they gave.`,
+          };
+        }
         const beforeStart = startsAfter(current, time.value);
         if (beforeStart) return beforeStart;
         await update((incident) =>

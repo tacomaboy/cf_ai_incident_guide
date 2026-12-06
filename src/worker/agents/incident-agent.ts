@@ -54,7 +54,7 @@ import {
 } from "../../shared/suspects";
 import { ActivityLog, type NewActivity } from "../activity";
 import { changePlan, scanInputs } from "../changes/config";
-import { findChanges, joinAnd, scanWhere, type ScanResult } from "../changes/scan";
+import { findChanges, scanWhere, type ScanResult } from "../changes/scan";
 import { scanAnchor } from "../changes/score";
 import { GitHubError } from "../changes/types";
 import { readSignals } from "../signals/check";
@@ -80,6 +80,8 @@ import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import {
   actionItemStated,
+  clockTimeStated,
+  impactStated,
   roleStated,
   severitiesStated,
   statedButUnrecorded,
@@ -464,6 +466,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         suspectDecision: (change) => suspectDecisionStated(typed, lastReplyText, change, this.state.suspectedChanges),
         statusesStated: statusesStated(typed, lastReplyText),
         mayAddActionItem: actionItemStated(typed, lastReplyText),
+        impactStated: impactStated(typed, lastReplyText),
+        timeStated: (iso) => clockTimeStated(typed, iso, zone),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -723,7 +727,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const changeScan: ChangeScan = { status: "done", at: new Date().toISOString(), detail: result.detail, ...about };
     // No origin: suspect_found goes to every channel through the outbox.
     this.setState({ ...latest, suspectedChanges: list, changeScan });
-    if (added.length > 0) this.notice(changesNotice(added, latest.startedAt));
+    if (added.length > 0) this.notice(changesNotice(added, latest.startedAt, result.where));
     this.settleOpeningChanges(result.detail);
     return changeScan;
   }
@@ -1541,6 +1545,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
       suspectDecision,
       statusesStated: statusesStated(message.text, ""),
       mayAddActionItem: actionItemStated(message.text, ""),
+      impactStated: impactStated(message.text, ""),
+      timeStated: (iso) => clockTimeStated(message.text, iso, this.state.timeZone ?? "UTC"),
     });
   }
 
@@ -2160,13 +2166,10 @@ const SAFE_LINK = /^https:\/\/[^\s()<>\\]+$/;
 /**
  * The feed notice for changes a scan added: leads, never causes. Titles and reasons come from
  * GitHub, Cloudflare and the model, so they are escaped; the timing is computed here, from the
- * start. Each source the added changes came from says whether it was a stand-in.
+ * start. It names each source the scan read, and whether it was a stand-in, as the scan's
+ * `where` does: one change can hold both (a Worker deploy folded into its pull request).
  */
-function changesNotice(added: readonly SuspectedChange[], startedAt: string): string {
-  const simulated = [
-    added.some((change) => change.simulated && change.source !== "cloudflare") ? "simulated GitHub history" : "",
-    added.some((change) => change.simulated && change.source === "cloudflare") ? "simulated Cloudflare" : "",
-  ].filter(Boolean);
+function changesNotice(added: readonly SuspectedChange[], startedAt: string, where: string): string {
   const lines = added.map((change) => {
     const title = escapeMarkdown(change.title);
     const link = SAFE_LINK.test(change.url) ? `[${title}](${change.url})` : title;
@@ -2175,7 +2178,7 @@ function changesNotice(added: readonly SuspectedChange[], startedAt: string): st
     return `- **${escapeMarkdown(change.ref)}** ${link} · ${CHANGE_KIND_WORDS[change.kind]} in ${escapeMarkdown(change.where)}${timing ? `, ${timing}` : ""}${reason}`;
   });
   return [
-    `Changes worth a look (leads to check, not confirmed causes)${simulated.length > 0 ? ` from ${joinAnd(simulated)}` : ""}:`,
+    `Changes worth a look (leads to check, not confirmed causes)${where ? ` from ${escapeMarkdown(where)}` : ""}:`,
     ...lines,
     "Confirm or rule them out under Changes worth a look.",
   ].join("\n");

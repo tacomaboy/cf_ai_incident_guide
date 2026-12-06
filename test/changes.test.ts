@@ -113,7 +113,7 @@ describe("the opening Workflow's look for recent changes", () => {
     // One notice in the feed, and each simulated channel hears about each lead with its reason.
     const notices = await changeNotices(id);
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain("leads to check, not confirmed causes) from simulated GitHub history");
+    expect(notices[0]).toContain(String.raw`leads to check, not confirmed causes) from acme/checkout \(simulated\):`);
     expect(notices[0]).toContain("**PR #48**");
     const posts = await simulatedPosts(id);
     // Channels give the landing time absolute (the web app and the prompt give it relative).

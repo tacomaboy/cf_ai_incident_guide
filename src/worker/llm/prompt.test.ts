@@ -122,4 +122,36 @@ describe("the Cloudflare metrics in the prompt (#19)", () => {
     expect(prompt).toContain("Should I set the status to monitoring?");
     expect(prompt).not.toContain("can't see metrics");
   });
+
+  it("suggests a status only as far as the metrics show, and gives the phase and the steady finding to go by", () => {
+    const metrics = {
+      status: "done" as const, at: "2026-12-05T10:28:00Z", detail: "", checks: 4, worker: "acme-checkout", source: "metrics" as const,
+      onset: "2026-12-05T09:56:00Z", recoveredAt: "2026-12-05T10:12:00Z",
+    };
+    const elevated = chatInstructions({ ...incident, metrics: { ...metrics, phase: "elevated", recoveredAt: undefined } }, now, "America/Los_Angeles");
+    expect(elevated).toContain(
+      "Suggest monitoring only when metrics.phase is recovered or someone says a fix or rollback is in place; while metrics.phase is elevated, don't.",
+    );
+    expect(elevated).toContain(
+      "While the status is monitoring and metrics.steady isn't set, don't suggest resolving: say you're waiting for the metrics to show the recovery holding.",
+    );
+    expect(elevated).toContain("Without metrics.phase, these don't apply.");
+    expect(elevated).toContain('"phase": "elevated"');
+    expect(elevated).not.toContain('"steady"');
+
+    const monitoring = { ...incident, status: "monitoring" as const };
+    expect(metricsShown({ ...monitoring, metrics: { ...metrics, phase: "recovered" } })).not.toHaveProperty("steady");
+    expect(metricsShown({ ...monitoring, metrics: { ...metrics, phase: "recovered", steadySuggestedAt: "2026-12-05T10:22:00Z" } }))
+      .toMatchObject({ phase: "recovered", recovered: "2026-12-05 02:12", steady: "2026-12-05 02:22" });
+  });
+
+  it("keeps metric numbers out of the customer impact and metric times out of status changes", () => {
+    const prompt = chatInstructions(incident, now, "America/Los_Angeles");
+    expect(prompt).toContain(
+      "don't copy metric numbers into set_impact unless someone asks you to, and then quote metrics.impact exactly.",
+    );
+    expect(prompt).toContain(
+      "Never take a time from the metrics (the onset, the peak or the recovery) for a status change, a role or an action.",
+    );
+  });
 });

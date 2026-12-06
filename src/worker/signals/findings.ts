@@ -35,33 +35,50 @@ function share(rate: number): string {
   return percent(rate).replace(/\.0%$/, "%");
 }
 
-function impactText(impact: ImpactResult): string {
+/** The measured impact in one sentence, as the findings, query_metrics and the postmortem's analysis give it. */
+export function impactText(impact: ImpactResult): string {
   return `${count.format(impact.failedRequests)} of ${count.format(impact.requests)} requests failed (${impact.percentAffected.toFixed(1)}%) over ${impact.minutes} min.`;
 }
 
-function scopeText(breakdown: Breakdown, timeZone?: string): string {
+function times(n: number): string {
+  return n === 1 ? "once" : `${count.format(n)} times`;
+}
+
+/**
+ * Where the failures are, in whole sentences. While errors are elevated the window stays open
+ * ("Elevated since 13:34 PST (read through 13:46 PST)"): its end is only where the read stopped.
+ * A closed range needs the recovery.
+ */
+function scopeText(breakdown: Breakdown, timeZone?: string, recoveredAt?: string): string {
   const parts: string[] = [];
   const path = breakdown.paths.reduce<Breakdown["paths"][number] | undefined>(
     (top, row) => row.failed > (top?.failed ?? 0) ? row : top, undefined,
   );
   if (path && path.requests > 0) {
     const total = breakdown.paths.reduce((sum, row) => sum + row.failed, 0);
-    parts.push(`${path.path}, ${share(path.failed / path.requests)} of its requests (${share(path.failed / total)} of failures)`);
+    parts.push(`Failing path: ${path.path}, ${share(path.failed / path.requests)} of its requests (${share(path.failed / total)} of failures).`);
   }
   const version = breakdown.versions.reduce<Breakdown["versions"][number] | undefined>(
     (top, row) => row.failed > (top?.failed ?? 0) ? row : top, undefined,
   );
   if (version) {
     const total = breakdown.versions.reduce((sum, row) => sum + row.failed, 0);
-    parts.push(`version ${version.id.slice(0, 7)} carries ${share(version.failed / total)} of failures`);
+    parts.push(`Version ${version.id.slice(0, 7)} carries ${share(version.failed / total)} of failures.`);
   }
 
   const summary: string[] = [];
-  if (parts.length) summary.push(`Failures from ${windowText(breakdown, timeZone)}. ${parts.join(". ")}.`);
+  if (parts.length) {
+    const window = recoveredAt
+      ? `Failures from ${clock(breakdown.from, timeZone)} to ${clock(recoveredAt, timeZone)}.`
+      : `Elevated since ${clock(breakdown.from, timeZone)} (read through ${clock(breakdown.to, timeZone)}).`;
+    summary.push(window, ...parts);
+  }
   // Redacted and capped here, but not escaped: each destination escapes for itself (Slack's
   // escapeSlack, the feed's signalNotice, React), so an entity stored here would show literally.
-  const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => `“${redactLogText(sample.message)}” (${count.format(sample.count)})`);
-  if (exceptions.length) summary.push(`Exceptions from Workers Logs. ${exceptions.join(", ")}.`);
+  const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => `“${redactLogText(sample.message)}”, ${times(sample.count)}`);
+  if (exceptions.length) {
+    summary.push(`Top exception${exceptions.length > 1 ? "s" : ""} (from Workers Logs): ${exceptions.join("; ")}.`);
+  }
   if (breakdown.missing.length) summary.push(`Unavailable: ${missingText(breakdown.missing)}.`);
   return summary.join(" ");
 }
@@ -84,17 +101,19 @@ function missingText(missing: readonly string[]): string {
 
 export function onsetSummary(
   context: SummaryContext,
-  { onset, breakdown, startMoved, statedStart }: {
+  { onset, breakdown, startMoved, statedStart, recoveredAt }: {
     onset: OnsetFound;
     breakdown: Breakdown;
     startMoved?: { from: string; to: string };
     statedStart?: string;
+    /** Set when the same read also found the recovery. */
+    recoveredAt?: string;
   },
 ): string {
   const { worker, timeZone } = context;
   const summary = [
     `Errors on ${worker} rose from ${percent(onset.baselineRate)} to ${percent(onset.rate)} at ${clock(onset.at, timeZone)} (${sourceLabel(context)}).`,
-    scopeText(breakdown, timeZone),
+    scopeText(breakdown, timeZone, recoveredAt),
   ];
   if (startMoved) {
     summary.push(`Start time moved from ${clock(startMoved.from, timeZone)} to ${clock(startMoved.to, timeZone)}.`);
@@ -106,16 +125,19 @@ export function onsetSummary(
   return summary.filter(Boolean).join(" ");
 }
 
+/**
+ * The recovery finding, as the timeline (and so the postmortem) keeps it. What to do about the
+ * status is recoveryAdvice: only the finding's posts carry it, since it holds only for a while.
+ */
 export function recoverySummary(
   context: SummaryContext,
-  { recoveredAt, baselineRate, peakRate, peakAt, impact, rollback, status }: {
+  { recoveredAt, baselineRate, peakRate, peakAt, impact, rollback }: {
     recoveredAt: string;
     baselineRate: number;
     peakRate?: number;
     peakAt?: string;
     impact?: ImpactResult;
     rollback?: RawSignalsRead["rollback"];
-    status: Status;
   },
 ): string {
   const { worker, timeZone } = context;
@@ -127,11 +149,16 @@ export function recoverySummary(
   if (rollback && Date.parse(rollback.at) <= Date.parse(recoveredAt)) {
     summary.push(`A rollback deployment at ${clock(rollback.at, timeZone)} put version ${rollback.versionNumber ?? rollback.versionId.slice(0, 7)} back.`);
   }
-  if (status === "monitoring") summary.push("Resolve once you're sure it holds.");
-  if (status === "investigating" || status === "identified") {
-    summary.push("If a fix or rollback is in place, say so and the status moves to Monitoring.");
-  }
   return summary.join(" ");
+}
+
+/** What a recovery's posts suggest for the status at the time; "" when there is nothing to suggest. */
+export function recoveryAdvice(status: Status): string {
+  if (status === "monitoring") return "Resolve once you're sure it holds.";
+  if (status === "investigating" || status === "identified") {
+    return "If a fix or rollback is in place, say so and the status moves to Monitoring.";
+  }
+  return "";
 }
 
 export function relapseSummary(

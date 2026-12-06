@@ -33,6 +33,11 @@ export type ScanResult = {
   complete: boolean;
   /** How many changes were looked at, each counted once after the fold. */
   checked: number;
+  /**
+   * The sources read, for the notice: "acme/checkout (simulated) and acme-checkout (simulated
+   * Cloudflare)". A change can carry both (a Worker deploy folded into its PR), so it is per scan.
+   */
+  where: string;
   /** One line for the record's status line, e.g. "2 changes worth a look in acme/checkout; top PR #48". */
   detail: string;
 };
@@ -99,7 +104,7 @@ export async function findChanges(
   } = deps;
   const anchor = scanAnchor(incident);
   if (!Number.isFinite(anchor)) {
-    return { found: [], complete: false, checked: 0, detail: "The incident's start time isn't readable, so no changes were checked" };
+    return { found: [], complete: false, checked: 0, where: "", detail: "The incident's start time isn't readable, so no changes were checked" };
   }
   const githubSimulated = plan.simulated || plan.source === "simulated";
   const cloudflareSimulated = plan.simulated || plan.cloudflare?.source === "simulated";
@@ -199,6 +204,7 @@ export async function findChanges(
     found,
     complete: limits.length === 0 && !githubFailed && !cloudflareFailed,
     checked: candidates.length,
+    where,
     detail: `${summary}${cut}${unread}${notes}`,
   };
 }

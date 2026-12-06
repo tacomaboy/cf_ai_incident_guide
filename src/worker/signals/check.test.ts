@@ -72,7 +72,7 @@ describe("readSignals against the simulated Cloudflare", () => {
     expect(added).toHaveLength(1);
     expect(added[0]!.summary).toContain("rose from 0.1% to 16.7%");
     expect(added[0]!.summary).toContain("/checkout");
-    expect(added[0]!.summary).toContain("version 7f3a9c1 carries 100% of failures");
+    expect(added[0]!.summary).toContain("Version 7f3a9c1 carries 100% of failures.");
     expect(added[0]!.summary).toContain("payment provider timed out after 2000 ms");
   });
 

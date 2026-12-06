@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { SuspectedChange } from "../../shared/incident";
 import {
   actionItemStated,
+  clockTimeStated,
+  impactStated,
   roleStated,
   severitiesStated,
   statedButUnrecorded,
@@ -1496,5 +1498,44 @@ describe("actionItemStated (#53)", () => {
     ["no thanks", "Should I add that as an action item?"],
   ])("takes no %j after %j", (message, reply) => {
     expect(actionItemStated(message, reply)).toBe(false);
+  });
+});
+
+describe("impactStated (#19)", () => {
+  it.each([
+    ["What do the metrics say right now?", ""],
+    ["Check the error rate again", "Errors are still elevated. Who is running the incident?"],
+  ])("finds no impact in %j", (message, reply) => {
+    expect(impactStated(message, reply)).toBe(false);
+  });
+
+  it.each([
+    ["Put the metrics in as the impact", ""],
+    ["Customers can't check out", ""],
+    ["About a fifth of checkouts fail", "What's the customer impact so far?"],
+  ])("finds impact in %j", (message, reply) => {
+    expect(impactStated(message, reply)).toBe(true);
+  });
+});
+
+describe("clockTimeStated (#19)", () => {
+  // 13:52 in Chicago (CST, UTC-6).
+  const at = "2026-12-06T19:52:00.000Z";
+
+  it.each(["We resolved it at 13:52", "resolved at 1:52 pm", "closed 01:52 PM", "fixed at 13.52."])("finds the time in %j", (message) => {
+    expect(clockTimeStated(message, at, "America/Chicago")).toBe(true);
+  });
+
+  it.each(["Errors have held at baseline since the rollback. Resolve the incident.", "resolve it, 113:52 is not a time", "at 13:520"])(
+    "finds no time in %j",
+    (message) => {
+      expect(clockTimeStated(message, at, "America/Chicago")).toBe(false);
+    },
+  );
+
+  it("reads a whole hour said with am or pm, in the person's zone", () => {
+    expect(clockTimeStated("resolved at 2 pm", "2026-12-06T20:00:00.000Z", "America/Chicago")).toBe(true);
+    expect(clockTimeStated("resolved at 2 pm", "2026-12-06T20:00:00.000Z", "UTC")).toBe(false);
+    expect(clockTimeStated("anything", "not a time", "UTC")).toBe(false);
   });
 });

@@ -188,10 +188,14 @@ describe("the opening's metrics check", () => {
     const [signal] = state.signals;
     expect(signal).toMatchObject({ kind: "onset", at: onset, worker: "acme-checkout", simulated: true, dashboardUrl: SIMULATED_FIXTURE_URL });
     expect(signal!.summary).toContain("rose from 0.1% to 16.7%");
-    expect(signal!.summary).toContain("/checkout");
-    expect(signal!.summary).toContain("version 7f3a9c1");
-    expect(signal!.summary).toContain("payment provider timed out after 2000 ms");
+    // Errors are still elevated, so the window stays open, and each part is a sentence of its own.
+    expect(signal!.summary).toContain(`Elevated since ${clock(onset, "UTC")} (read through `);
+    expect(signal!.summary).not.toContain("Failures from");
+    expect(signal!.summary).toMatch(/ Failing path: \/checkout, [\d.]+% of its requests \(100% of failures\)\. Version 7f3a9c1 carries 100% of failures\. /);
+    expect(signal!.summary).toMatch(/ Top exception \(from Workers Logs\): “payment provider timed out after 2000 ms”, \d+ times\./);
+    expect(signal!.summary).not.toMatch(/\. [a-z]/);
     expect(signal!.summary).toContain(`Start time moved from ${clock(reported, "UTC")} to ${clock(onset, "UTC")}`);
+    expect(findings[0]!.text).toBe(signal!.summary);
 
     // One post per simulated channel, and one notice in the feed, each with the simulated link.
     const posts = await metricPosts(id);
@@ -204,8 +208,15 @@ describe("the opening's metrics check", () => {
   });
 
   it("anchors the look for changes at the onset, with the Worker's deploy folded into PR #48", async () => {
-    const { state } = await openCheckout();
+    const { id, state } = await openCheckout();
     const onset = state.metrics!.onset!;
+    // PR #48 is GitHub's, but it carries Cloudflare's deploy: the notice names both sources it read.
+    const changeNotices = (await feed(id)).filter((line) => line.startsWith("notice: Changes worth a look"));
+    expect(changeNotices).toHaveLength(1);
+    expect(changeNotices[0]).toContain(
+      String.raw`(leads to check, not confirmed causes) from acme/checkout \(simulated\) and acme-checkout \(simulated Cloudflare\):`,
+    );
+    expect(changeNotices[0]).not.toContain("GitHub history");
 
     expect(state.opening.steps.map((step) => step.name).filter((name) => name === "signals" || name === "changes")).toEqual(["signals", "changes"]);
     const [top] = state.suspectedChanges;
@@ -317,18 +328,25 @@ describe("recovery", () => {
     expect(recovery!.summary).toContain("88 of 480 requests failed (18.3%) over 16 min.");
     expect(recovery!.summary).toContain(`A rollback deployment at ${clock(rollback, "UTC")} put version 41 back.`);
     expect(recovery!.summary).toContain("Resolve once you're sure it holds.");
-    expect(state.timeline.filter((entry) => entry.source === "cloudflare").map((entry) => entry.at)).toEqual([onset, recovered]);
-    // Errors have held near baseline for over 5 minutes (demo mode), so the same read says it
-    // looks steady. Resolving is still for people to say.
-    const steady = state.signals.find((signal) => signal.kind === "steady");
-    expect(steady!.summary).toMatch(new RegExp(`have held near baseline for \\d+ min since ${clock(recovered, "UTC")}`));
-    expect(steady!.summary).toContain("88 of 480 requests failed (18.3%) over 16 min.");
-    expect(state.signals.map((signal) => signal.kind)).toEqual(["onset", "recovery", "steady"]);
+    const findings = state.timeline.filter((entry) => entry.source === "cloudflare");
+    expect(findings.map((entry) => entry.at)).toEqual([onset, recovered]);
+    // The timeline, and so the postmortem, keeps the finding without the status suggestion.
+    expect(findings[1]!.text).toBe(recovery!.summary.replace(" Resolve once you're sure it holds.", ""));
+    // The read that found the recovery doesn't also call it steady: that takes 5 more minutes of
+    // data (demo mode) past the 5 it took to find the recovery, so the channels hear it once.
+    expect(state.signals.map((signal) => signal.kind)).toEqual(["onset", "recovery"]);
+    expect(state.metrics!.steadySuggestedAt).toBeUndefined();
 
     const posts = await metricPosts(id);
-    expect(posts.slack).toHaveLength(3);
-    expect(posts.jira).toHaveLength(3);
-    expect(await metricNotices(id)).toHaveLength(3);
+    expect(posts.slack).toHaveLength(2);
+    expect(posts.jira).toHaveLength(2);
+    expect(await metricNotices(id)).toHaveLength(2);
+
+    // The next poll has read too little past the recovery for steady (about 6 minutes, not 10).
+    const next = await watchPoll(id);
+    expect(next.signals.map((signal) => signal.kind)).toEqual(["onset", "recovery"]);
+    // So the watch goes on.
+    expect((await upcoming(id)).length).toBeGreaterThan(0);
   });
 
   it("books a check a minute after the move to monitoring once the watch has stopped", async () => {
@@ -399,6 +417,23 @@ describe("query_metrics", () => {
       { timeout: 5_000, interval: 50 },
     );
   });
+
+  it("keeps the metrics out of the customer impact unless the person asks for them there", async () => {
+    // After reading the metrics the model copies them into the impact, as Llama 3.3 did in the
+    // live check (#19).
+    const copied = { calls: [{ name: "set_impact", args: { impact: "71 of 390 requests to /checkout failed (18.2%) over 13 minutes" } }] };
+    const ask = { calls: [{ name: "query_metrics", args: {} }] };
+    const { id } = await openCheckout([ask, copied, { text: "Errors are still elevated." }, ask, copied, { text: "Recorded." }]);
+
+    const unasked = await chat(id, "What do the metrics say right now?");
+    const [, refused] = toolOutputs(unasked.body);
+    expect(refused).toContain("The measured impact is already kept from the metrics.");
+    expect((await record(id)).impact).toBeUndefined();
+
+    const asked = await chat(id, "What do the metrics say? Put that in as the impact.");
+    expect(toolOutputs(asked.body)[1]).toContain("Impact recorded.");
+    expect((await record(id)).impact).toBe("71 of 390 requests to /checkout failed (18.2%) over 13 minutes");
+  });
 });
 
 describe("resolving", () => {
@@ -424,11 +459,42 @@ describe("resolving", () => {
     expect(markdown).toMatch(/\| Onset \| [^|]*\(from (simulated )?Cloudflare metrics\) \|/);
     expect(markdown).toMatch(/\| Mitigated \| [^|]*\(from (simulated )?Cloudflare metrics\) \| 16 min \|/);
 
+    // The analysis gets what code wrote about the metrics: the impact sentence and whole findings,
+    // with no status advice and no fragments to mistake for a cause.
     const [analysis] = promptsStarting(ai, "You write blameless incident postmortems");
     const prompt = contentText(analysis!);
-    expect(prompt).toContain('"failedRequests":88');
-    expect(prompt).toContain('"requests":480');
-    expect(prompt).toContain('"percentAffected":18.3');
+    expect(prompt).toContain('"impactFromMetrics":"88 of 480 requests failed (18.3%) over 16 min. Source: Workers metrics, simulated."');
+    expect(prompt).toContain("Top exception (from Workers Logs): “payment provider timed out after 2000 ms”");
+    expect(prompt).not.toContain("Exceptions from Workers Logs");
+    expect(prompt).not.toContain("Resolve once");
+    expect(prompt).not.toContain('"failedRequests"');
+  });
+
+  it("resolves when the person says so, not at the recovery the metrics found", async () => {
+    const monitoring = monitoringTurns();
+    // The model dates the resolve at the recovery minute, as Llama 3.3 did in the live check (#19),
+    // and is told to leave the time out.
+    const resolveAt = { at: "" };
+    const opened = await openCheckout([
+      ...monitoring.turns,
+      { calls: [{ name: "resolve_incident", args: resolveAt }] },
+      { calls: [{ name: "resolve_incident", args: {} }] },
+      { text: "Resolved." },
+    ]);
+    const { id } = opened;
+    const onset = opened.state.metrics!.onset!;
+    monitoring.args.at = rollbackAfter(onset);
+    resolveAt.at = minutesFrom(onset, 16);
+    await chat(id, `We rolled back PR 48 at ${hhmm(monitoring.args.at)}`, { author: "Sam" });
+
+    const asked = new Date().toISOString();
+    const reply = await chat(id, "Errors have held at baseline since the rollback. Resolve the incident.", { author: "Sam" });
+    const [rejected, resolved] = toolOutputs(reply.body);
+    expect(rejected).toContain(`Nobody said it was resolved at ${new Date(resolveAt.at).toISOString()}`);
+    expect(resolved).toContain("Resolved at");
+    const done = await settled(id);
+    expect(done.status).toBe("resolved");
+    expect(Date.parse(done.resolvedAt!)).toBeGreaterThanOrEqual(Date.parse(asked));
   });
 
   it("cancels the watch's booked poll", async () => {

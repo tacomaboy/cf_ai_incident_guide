@@ -7,7 +7,7 @@ import { blankIncident } from "../../shared/incident";
 import type { Signal } from "../../shared/incident";
 import {
   alreadyElevatedSummary, clock, metricsAnswer, noSpikeSummary, onsetSummary, percent,
-  recoverySummary, redactLogText, signalNotice, steadySummary,
+  recoveryAdvice, recoverySummary, redactLogText, signalNotice, steadySummary,
 } from "./findings";
 import type { SummaryContext } from "./findings";
 import type { Breakdown, ImpactResult, OnsetFound } from "./types";
@@ -51,11 +51,35 @@ describe("metrics finding text", () => {
   it("names the onset, rates, scope, unavailable data and updated start", () => {
     const text = onsetSummary(context, { onset, breakdown, startMoved: { from: at(5), to: at(1) } });
     for (const fragment of ["acme-checkout", "0.1% to 18.2%", "14:01 PST", "14:22 PST", "Workers metrics",
-      "/checkout, 45%", "97% of failures", "version 7f3a9c1", "100% of failures", "14:05 PST to 14:01 PST",
+      "/checkout, 45%", "97% of failures", "Version 7f3a9c1", "100% of failures", "14:05 PST to 14:01 PST",
       "locations", "from Workers Logs", "[redacted]", "<script>"]) {
       expect(text).toContain(fragment);
     }
     expect(text).not.toContain("name@example.test");
+  });
+
+  it("words the scope as whole sentences, open-ended while errors are still elevated", () => {
+    const text = onsetSummary(context, { onset, breakdown });
+    expect(text).toContain(
+      "Elevated since 14:01 PST (read through 14:22 PST). Failing path: /checkout, 45% of its requests (97% of failures). " +
+        "Version 7f3a9c1 carries 100% of failures. Top exception (from Workers Logs): “failure for [redacted] <script>”, 2 times.",
+    );
+    // The end of the read isn't the end of the failures.
+    expect(text).not.toContain("Failures from");
+    expect(text).not.toMatch(/\. [a-z]/);
+  });
+
+  it("closes the window at a recovery the same read found", () => {
+    const text = onsetSummary(context, { onset, breakdown, recoveredAt: at(15) });
+    expect(text).toContain("Failures from 14:01 PST to 14:15 PST. Failing path: /checkout");
+    expect(text).not.toContain("read through");
+  });
+
+  it("lists up to three exceptions in one sentence", () => {
+    const exceptions = [{ message: "timeout", count: 12 }, { message: "reset", count: 1 }];
+    expect(onsetSummary(context, { onset, breakdown: { ...breakdown, exceptions } })).toContain(
+      "Top exceptions (from Workers Logs): “timeout”, 12 times; “reset”, once.",
+    );
   });
 
   it("names everything the parsers can report missing in words, once each", () => {
@@ -70,11 +94,11 @@ describe("metrics finding text", () => {
     const text = onsetSummary(context, {
       onset, breakdown: { ...breakdown, exceptions: [{ message: "Unexpected token < in JSON & more", count: 1 }] },
     });
-    expect(text).toContain("“Unexpected token < in JSON & more” (1)");
+    expect(text).toContain("“Unexpected token < in JSON & more”, once");
     expect(text).not.toMatch(/&(?:lt|gt|amp);/);
     expect(rendered(signalNotice({
       kind: "onset", at: at(1), metric: "error rate", baseline: 0, value: 0.1, summary: text, dashboardUrl: "https://example.test/m",
-    })).html).toContain("“Unexpected token &lt; in JSON &amp; more” (1)");
+    })).html).toContain("“Unexpected token &lt; in JSON &amp; more”, once");
   });
 
   it("reports how much earlier the stated start was and attributes Logs fallback", () => {
@@ -89,16 +113,17 @@ describe("metrics finding text", () => {
       recoveredAt: at(22), baselineRate: 0.001, peakRate: 0.182, peakAt: at(3), impact,
       rollback: { at: at(20), versionId: "good", versionNumber: 41 },
     };
-    const monitoring = recoverySummary(context, { ...input, status: "monitoring" });
+    const finding = recoverySummary(context, input);
     for (const fragment of ["0.1%", "14:22 PST", "18.2% at 14:03 PST", "1,240 of 6,880", "18.0%", "21 min", "14:20 PST", "version 41"]) {
-      expect(monitoring).toContain(fragment);
+      expect(finding).toContain(fragment);
     }
-    expect(monitoring).toContain("Resolve once you're sure it holds.");
+    // The finding itself suggests nothing: the timeline and the postmortem keep it as it is.
+    expect(finding).not.toMatch(/Resolve|Monitoring/);
+    expect(recoveryAdvice("monitoring")).toBe("Resolve once you're sure it holds.");
     for (const status of ["investigating", "identified"] as const) {
-      expect(recoverySummary(context, { ...input, status })).toContain(
-        "If a fix or rollback is in place, say so and the status moves to Monitoring.",
-      );
+      expect(recoveryAdvice(status)).toBe("If a fix or rollback is in place, say so and the status moves to Monitoring.");
     }
+    expect(recoveryAdvice("resolved")).toBe("");
   });
 
   it("states the baseline, highest minute, and already-elevated window start", () => {

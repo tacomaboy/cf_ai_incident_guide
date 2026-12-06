@@ -2061,3 +2061,37 @@ export function actionItemStated(message: string, previousGuideReply: string): b
   if ([...clauses, ...requests].some(names)) return true;
   return askedAboutFollowUp(previousGuideReply) && agrees(message);
 }
+
+// ---- What the metrics may not decide (#19) ----
+
+/**
+ * Whether the person's latest message is about customer impact, or answers the Guide's question
+ * about it. After reading the metrics, Llama 3.3 copied their numbers into the impact unasked
+ * (#19), so in a turn that called query_metrics, set_impact works only when this holds.
+ */
+export function impactStated(message: string, previousGuideReply: string): boolean {
+  return /\b(?:impact\w*|affect\w*|customers?|users?)\b/i.test(message) || /\bimpact\b/i.test(previousGuideReply);
+}
+
+/**
+ * Whether the message gives `iso` as a clock time in `timeZone`: "13:52", "1:52 pm", "01.52", or
+ * "2 pm" for a whole hour. Llama 3.3 resolved an incident at the metrics' recovery minute, ten
+ * minutes before anyone said so (#19); a time that far back must be one the person gave.
+ */
+export function clockTimeStated(message: string, iso: string, timeZone: string): boolean {
+  const at = new Date(iso);
+  if (!Number.isFinite(at.getTime())) return false;
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hourCycle: "h23" }).formatToParts(at);
+  } catch {
+    return false;
+  }
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  const minute = parts.find((part) => part.type === "minute")?.value ?? "";
+  const hours = [...new Set([hour, hour % 12 || 12])];
+  const text = plain(message);
+  const clock = hours.some((h) => new RegExp(String.raw`(?<![\d:.])0?${h}[:.]${minute}(?!\d)`).test(text));
+  const wholeHour = minute === "00" && hours.some((h) => new RegExp(String.raw`(?<![\d:.])${h}\s*(?:[ap]\.?m\b|o'clock\b)`, "i").test(text));
+  return clock || wholeHour;
+}

@@ -96,6 +96,10 @@ describe("applySignalsRead", () => {
     expect(result.added).toMatchObject([{ kind: "recovery", at: at(50), value: 0.001 }]);
     expect(result.added[0].summary).toContain("version 41");
     expect(result.added[0].summary).toContain(status === "monitoring" ? "Resolve once you're sure it holds" : "status moves to Monitoring");
+    // The timeline (and so the postmortem) keeps the finding without the status suggestion.
+    const finding = result.incident.timeline.find((entry) => entry.at === at(50));
+    expect(result.added[0].summary.startsWith(finding!.text)).toBe(true);
+    expect(finding!.text).not.toMatch(/Resolve|Monitoring/);
     expect(result.incident).toMatchObject({
       status,
       metrics: { phase: "recovered", recoveredAt: at(50), peakRate: 0.183 },
@@ -147,19 +151,45 @@ describe("applySignalsRead", () => {
     expect(result.incident.metrics).toMatchObject({ phase: "elevated", recoveredAt: undefined, relapses: 1 });
   });
 
-  it.each([[true, 5], [false, 30]] as const)("posts steady once at the threshold (demo %s)", (demo, minutes) => {
-    const initial = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 55), {
-      ...context, demo: false, now: new Date(at(57)),
-    }).incident;
-    const before = applySignalsRead(initial, read(recovered), { ...context, demo, now: new Date(Date.parse(at(50 + minutes)) - 1) });
+  it("leaves the onset's window open while elevated, and closes it at a recovery in the same read", () => {
+    const raw = read(spike);
+    raw.breakdown.paths = [{ path: "/checkout", requests: 100, failed: 40 }];
+    const elevated = applySignalsRead(incident(), raw, context);
+    expect(elevated.added[0].summary).toContain("Elevated since 13:40 PST (read through 14:04 PST)");
+    expect(elevated.added[0].summary).not.toContain("Failures from");
+
+    const both = read(recovered);
+    both.breakdown.paths = raw.breakdown.paths;
+    const result = applySignalsRead(incident(), both, context);
+    expect(result.added.map(({ kind }) => kind)).toEqual(["onset", "recovery"]);
+    expect(result.added[0].summary).toContain("Failures from 13:40 PST to 13:50 PST. Failing path: /checkout");
+    expect(result.incident.timeline.find((entry) => entry.at === at(40))?.text).toBe(result.added[0].summary);
+  });
+
+  it.each([[true, 5], [false, 30]] as const)("posts steady once the minutes read show the recovery held (demo %s)", (demo, minutes) => {
+    const watching = { ...context, demo };
+    const found = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 55), watching);
+    expect(found.added.map(({ kind }) => kind)).toEqual(["onset", "recovery"]);
+    // Finding the recovery took 5 minutes of data; it must hold `minutes` more. The clock doesn't count.
+    const held = 5 + minutes;
+    const before = applySignalsRead(found.incident, read(recovered, 0, 50 + held - 1), { ...watching, now: new Date(at(500)) });
     expect(before.added).toEqual([]);
-    const atThreshold = { ...context, demo, now: new Date(at(50 + minutes)) };
-    const steady = applySignalsRead(before.incident, read(recovered), atThreshold);
-    expect(steady.added).toMatchObject([{ kind: "steady", at: at(50 + minutes) }]);
-    expect(steady.added[0].summary).toContain(`held near baseline for ${minutes} min`);
+    const steady = applySignalsRead(before.incident, read(recovered, 0, 50 + held), watching);
+    expect(steady.added).toMatchObject([{ kind: "steady", at: at(50 + held) }]);
+    expect(steady.added[0].summary).toContain(`held near baseline for ${held} min since 13:50 PST`);
     expect(steady.incident.status).toBe("monitoring");
-    expect(steady.incident.metrics?.steadySuggestedAt).toBe(at(50 + minutes));
-    expect(applySignalsRead(steady.incident, read(recovered), atThreshold).added).toEqual([]);
+    expect(steady.incident.metrics?.steadySuggestedAt).toBe(at(50 + held));
+    expect(applySignalsRead(steady.incident, read(recovered, 0, 50 + held + 1), watching).added).toEqual([]);
+  });
+
+  it("never posts steady in the read that found the recovery, however much it read", () => {
+    const watching = { ...context, demo: true, now: new Date(at(122)) };
+    const late = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 120), watching);
+    expect(late.added.map(({ kind }) => kind)).toEqual(["onset", "recovery"]);
+    expect(late.incident.metrics?.steadySuggestedAt).toBeUndefined();
+    // The next read says it holds.
+    const next = applySignalsRead(late.incident, read(recovered, 0, 121), watching);
+    expect(next.added).toMatchObject([{ kind: "steady", at: at(121) }]);
   });
 
   it("publishes each quiet finding once on consecutive reads of the same inputs", () => {

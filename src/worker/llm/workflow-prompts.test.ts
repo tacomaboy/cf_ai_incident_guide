@@ -23,6 +23,9 @@ it.each([impact, undefined])("passes the measured impact or its absence to the a
   const { messages } = run.mock.calls[0]![1] as { messages: { role: string; content: string }[] };
   const instructions = messages.find((message) => message.role === "system")!.content;
   const prompt = messages.find((message) => message.role === "user")!.content;
-  expect(JSON.parse(prompt.slice("Incident record:\n".length)).impactFromMetrics).toEqual(impactMetrics ?? "not measured");
+  // The sentence code wrote, as the postmortem's Impact section shows it: nothing raw to add up or reword.
+  expect(JSON.parse(prompt.slice("Incident record:\n".length)).impactFromMetrics).toBe(
+    impactMetrics ? "1,240 of 6,880 requests failed (18.0%) over 21 min. Source: Workers Logs, sampled, simulated." : "not measured",
+  );
   expect(instructions).toContain("quote these numbers exactly and never compute others");
 });

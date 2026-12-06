@@ -1,10 +1,14 @@
 import type { ImpactMetrics, Incident, MetricsCheck, Signal, SignalKind, TimelineEntry } from "../../shared/incident";
 import {
-  alreadyElevatedSummary, clock, noSpikeSummary, onsetSummary, recoverySummary, relapseSummary, steadySummary,
+  alreadyElevatedSummary, clock, noSpikeSummary, onsetSummary, recoveryAdvice, recoverySummary, relapseSummary, steadySummary,
 } from "./findings";
 import { computeImpact, fillMinutes, findOnset, findRecovery, findRelapse, ONSET, rate } from "./onset";
 import type { CloudflareTarget, DashboardLinks, MinuteBucket, RawSignalsRead } from "./types";
 
+/**
+ * Minutes of data a recovery must hold past the ONSET.RECOVERY_MIN it took to find it before the
+ * steady finding: so in demo mode it comes about 5 minutes after the recovery's.
+ */
 export const STEADY_MIN = { live: 30, demo: 5 } as const;
 export const MAX_SIGNALS = 20;
 
@@ -21,7 +25,13 @@ const MINUTE_MS = 60_000;
 const BASELINE_LOOKBACK = ONSET.BASELINE_MIN + ONSET.BASELINE_GAP_MIN;
 
 type ReadContext = { now: Date; demo: boolean; inputs: string; target: CloudflareTarget; links: DashboardLinks };
-type AddSignal = (kind: SignalKind, at: string, value: number, baseline: number, summary: string) => void;
+/**
+ * Adds a finding, with what it suggests for the status (`advice`) in its posts only. The new
+ * signal and its timeline entry come back, or nothing when the record already has it.
+ */
+type AddSignal = (
+  kind: SignalKind, at: string, value: number, baseline: number, summary: string, advice?: string,
+) => { signal: Signal; finding?: TimelineEntry } | undefined;
 
 function shift(iso: string, minutes: number): string {
   return new Date(Date.parse(iso) + minutes * MINUTE_MS).toISOString();
@@ -106,7 +116,7 @@ export function applySignalsRead(
 ): { incident: Incident; added: Signal[] } {
   if (incident.status === "resolved") return { incident, added: [] };
 
-  const { now, demo, inputs, target, links } = context;
+  const { demo, inputs, target, links } = context;
   const { series, breakdown } = read;
   const { from, to: end, worker, source } = series;
   const previous = incident.metrics;
@@ -136,16 +146,26 @@ export function applySignalsRead(
   const summary = { worker, timeZone: incident.timeZone, source, simulated };
   const added: Signal[] = [];
   const findings: TimelineEntry[] = [];
-  const add: AddSignal = (kind, at, value, baseline, text) => {
+  const add: AddSignal = (kind, at, value, baseline, text, advice) => {
     if ([...incident.signals, ...added].some((signal) => signal.kind === kind && signal.at === at && signal.worker === worker)) return;
-    added.push({
-      kind, at, metric: "error rate", value, baseline, summary: text, worker,
+    const signal: Signal = {
+      kind, at, metric: "error rate", value, baseline, summary: advice ? `${text} ${advice}` : text, worker,
       dashboardUrl: links.metrics,
       links: [{ label: "Logs", url: links.logs }, { label: "Deployments", url: links.deployments }],
       ...(simulated ? { simulated: true } : {}),
-    });
-    if (kind === "onset" || kind === "recovery") findings.push({ at, kind: "finding", source: "cloudflare", text });
+    };
+    added.push(signal);
+    // The timeline, and so the postmortem, keeps the finding without the advice: a status
+    // suggestion holds only until the status changes.
+    if (kind !== "onset" && kind !== "recovery") return { signal };
+    const finding: TimelineEntry = { at, kind: "finding", source: "cloudflare", text };
+    findings.push(finding);
+    return { signal, finding };
   };
+  /** The onset this read added, so a recovery found in the same read can close its window. */
+  let onsetAdded: { signal: Signal; finding?: TimelineEntry; text: (recoveredAt: string) => string } | undefined;
+  /** The first recovery this read found. */
+  let recoveredInRead: string | undefined;
 
   let startedAt = incident.startedAt;
   let impactMetrics = sameTarget ? incident.impactMetrics : undefined;
@@ -175,9 +195,9 @@ export function applySignalsRead(
       metrics.reportedStart ??= startedAt;
       startedAt = found.at;
     }
-    add("onset", found.at, found.rate, found.baselineRate, onsetSummary(summary, {
-      onset: found, breakdown, startMoved, statedStart,
-    }));
+    const onsetText = (recoveredAt?: string) => onsetSummary(summary, { onset: found, breakdown, startMoved, statedStart, recoveredAt });
+    const posted = add("onset", found.at, found.rate, found.baselineRate, onsetText());
+    if (posted) onsetAdded = { ...posted, text: onsetText };
   }
 
   const onset = metrics.onset;
@@ -236,10 +256,11 @@ export function applySignalsRead(
         metrics.recoveredAt = recovery.at;
         updatePeak(metrics, buckets, onset, recovery.at);
         impactMetrics = measuredImpact(read, buckets, onset, recovery.at, simulated, impactMetrics);
+        recoveredInRead ??= recovery.at;
         add("recovery", recovery.at, recovery.rate, baselineRate, recoverySummary(summary, {
           recoveredAt: recovery.at, baselineRate, peakRate: metrics.peakRate,
-          peakAt: metrics.peakAt, impact: impactMetrics, rollback: read.rollback, status: incident.status,
-        }));
+          peakAt: metrics.peakAt, impact: impactMetrics, rollback: read.rollback,
+        }), recoveryAdvice(incident.status));
       }
     }
 
@@ -248,16 +269,23 @@ export function applySignalsRead(
       updatePeak(metrics, buckets, onset, end);
       impactMetrics = measuredImpact(read, buckets, onset, end, simulated, impactMetrics) ?? impactMetrics;
     }
-    if (incident.status === "monitoring" && recoveredAt && !metrics.steadySuggestedAt && baselineRate !== undefined) {
-      const minutes = Math.floor((now.getTime() - Date.parse(recoveredAt)) / MINUTE_MS);
-      if (minutes >= (demo ? STEADY_MIN.demo : STEADY_MIN.live)) {
-        const at = minute(now.getTime());
-        metrics.steadySuggestedAt = at;
-        add("steady", at, currentRate ?? baselineRate, baselineRate, steadySummary(summary, {
+    // Steady is measured on the minutes read, not the clock, and never in the read that found the
+    // recovery: finding it took RECOVERY_MIN minutes of data, and it must hold STEADY_MIN more.
+    if (incident.status === "monitoring" && recoveredAt && !recoveredInRead && !metrics.steadySuggestedAt && baselineRate !== undefined) {
+      const minutes = Math.floor((Date.parse(end) - Date.parse(recoveredAt)) / MINUTE_MS);
+      if (minutes >= ONSET.RECOVERY_MIN + (demo ? STEADY_MIN.demo : STEADY_MIN.live)) {
+        metrics.steadySuggestedAt = end;
+        add("steady", end, currentRate ?? baselineRate, baselineRate, steadySummary(summary, {
           recoveredAt, minutes, currentRate: currentRate ?? baselineRate, baselineRate, impact: impactMetrics,
         }));
       }
     }
+  }
+  // A recovery in the same read closes the onset's window.
+  if (onsetAdded && recoveredInRead) {
+    const text = onsetAdded.text(recoveredInRead);
+    onsetAdded.signal.summary = text;
+    if (onsetAdded.finding) onsetAdded.finding.text = text;
   }
 
   const detail = [`Read ${worker} through ${clock(end, incident.timeZone)}.`];

@@ -4,7 +4,7 @@ import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
-import { SignalsSection } from "./SignalsSection";
+import { MeasuredImpactFact, SignalsSection } from "./SignalsSection";
 import { STATUS_LABELS, changeTiming, httpsUrl, orderForDisplay } from "../shared/suspects";
 import { SuspectDecisionButtons, type SuspectDecider } from "./SuspectDecision";
 
@@ -198,17 +198,7 @@ export function RecordPanel({
               <dd>{formatTime(nextUpdateDue)}</dd>
             </div>
           )}
-          {impactMetrics && (
-            <div className="fact measured-impact">
-              <dt>Measured impact</dt>
-              <dd>
-                {impactMetrics.failedRequests.toLocaleString()} of {impactMetrics.requests.toLocaleString()} requests failed
-                {` (${impactMetrics.percentAffected.toFixed(1)}%) over ${impactMetrics.minutes} min.`}
-                {impactMetrics.sampled && <span className="muted"> Sampled estimate.</span>}
-                {impactMetrics.simulated && <span className="tag-simulated">Simulated</span>}
-              </dd>
-            </div>
-          )}
+          <MeasuredImpactFact metrics={metrics} impactMetrics={impactMetrics} />
         </dl>
       </section>
 
