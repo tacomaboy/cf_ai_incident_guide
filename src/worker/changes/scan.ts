@@ -17,7 +17,7 @@ import { cloudflareChanges } from "./cloudflare";
 import type { ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
 import { cutShort, githubSource, MAX_CALLS, SCAN_DEADLINE_MS } from "./github";
-import { AFTER_GRACE_MIN, cloudflareScopes, linkWorkerDeploys, MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, scanAnchor, TOP } from "./score";
+import { AFTER_GRACE_MIN, cloudflareScopes, linkWorkerDeploys, metricsFor, MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, scanAnchor, TOP } from "./score";
 import { GitHubError, type ChangeCandidate, type ChangeFiles, type ChangeSource } from "./types";
 
 /** Cloudflare requests one scan may make: deployments, versions, 2 version details and 2 audit-log pages. */
@@ -144,8 +144,7 @@ export async function findChanges(
   // First pass without files; then the best few with their files, which can lower a change to
   // docs or outside the service's folder, or raise one in a shared repository. Cloudflare
   // changes have no files. The version split is used only when it is this Worker's.
-  const versions =
-    plan.cloudflare && (!incident.metrics?.worker || incident.metrics.worker === plan.cloudflare.worker) ? incident.metrics?.versions : undefined;
+  const versions = metricsFor(incident, worker)?.versions;
   const context = { anchorMs: anchor, scopes: [...plan.scopes, ...(worker ? cloudflareScopes(worker) : [])], versions };
   const first = rankChanges(candidates, context, { min: PRE_MIN, limit: PRE_LIMIT });
   const enriched = await Promise.all(

@@ -9,6 +9,7 @@ import {
   isRollbackChange,
   KIND_WEIGHT,
   linkWorkerDeploys,
+  metricsFor,
   MIN_SCORE,
   PRE_LIMIT,
   PRE_MIN,
@@ -248,6 +249,19 @@ describe("scanAnchor", () => {
     expect(scanAnchor({ startedAt: before(-5), metrics: metrics(before(4)) })).toBe(T - 4 * 60_000);
     expect(scanAnchor({ startedAt: before(30), metrics: metrics(before(4)) })).toBe(T - 4 * 60_000);
     expect(scanAnchor({ startedAt: before(0), metrics: metrics("not a time") })).toBe(T);
+  });
+});
+
+describe("metricsFor", () => {
+  const check: MetricsCheck = { status: "done", at: before(-1), detail: "", checks: 1, worker: "acme-checkout" };
+
+  it("gives the metrics only for the Worker they describe, or when they name none", () => {
+    expect(metricsFor({ metrics: check }, "acme-checkout")).toBe(check);
+    expect(metricsFor({ metrics: check }, "acme-cart")).toBeUndefined();
+    expect(metricsFor({ metrics: check }, undefined)).toBeUndefined();
+    expect(metricsFor({}, "acme-checkout")).toBeUndefined();
+    const { worker: _worker, ...unnamed } = check;
+    expect(metricsFor({ metrics: unnamed }, "acme-cart")).toBe(unnamed);
   });
 });
 

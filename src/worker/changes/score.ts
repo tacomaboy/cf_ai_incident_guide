@@ -61,6 +61,16 @@ export function scanAnchor(incident: Pick<Incident, "startedAt" | "metrics">): n
   return Number.isFinite(onset) ? onset : Date.parse(incident.startedAt);
 }
 
+/**
+ * The metrics, when they describe `worker` (#19); undefined for another Worker's (the service
+ * changed since), whose onset and version split say nothing about this one. Metrics that name no
+ * Worker count as this one's.
+ */
+export function metricsFor(incident: Pick<Incident, "metrics">, worker: string | undefined): MetricsCheck | undefined {
+  const { metrics } = incident;
+  return worker && metrics && (!metrics.worker || metrics.worker === worker) ? metrics : undefined;
+}
+
 /** The ranking scopes of a Worker's Cloudflare changes: its own in scope, the account's unsure. */
 export function cloudflareScopes(worker: string): RepoScope[] {
   return [

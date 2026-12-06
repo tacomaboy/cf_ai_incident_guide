@@ -12,7 +12,7 @@ import { normalizeService, type Incident } from "../../shared/incident";
 import { channelSettings, simulates } from "../channels/config";
 import { metricsPlan } from "../signals/config";
 import type { CloudflareTarget } from "../signals/types";
-import { scanAnchor } from "./score";
+import { metricsFor, scanAnchor } from "./score";
 import { SIMULATED_REPOSITORY, SIMULATED_SERVICE } from "./fixture";
 import type { RepoScope } from "./types";
 
@@ -229,6 +229,17 @@ export function scanInputs(plan: ScanPlan, incident: Pick<Incident, "startedAt" 
     Number.isFinite(anchor) ? new Date(anchor).toISOString().slice(0, 16) : "",
     plan.windowHours,
     plan.scopes.map(({ repo, path }) => (path ? `${repo}:${path}` : repo)),
-    ...(plan.cloudflare ? [[plan.cloudflare.source, plan.cloudflare.worker]] : []),
+    ...(plan.cloudflare ? [cloudflareInputs(plan.cloudflare, incident)] : []),
   ]);
+}
+
+/**
+ * Cloudflare's part of the inputs: the source and Worker, then "onset" once this Worker's metric
+ * onset is known. An onset in the start's own minute leaves the anchor as it was, but the version
+ * split read with it is new to the ranking (versionFactor), so the scan looks once more. The
+ * onset is kept by later reads, so this changes once and can't loop.
+ */
+function cloudflareInputs(target: CloudflareTarget, incident: Pick<Incident, "metrics">): string[] {
+  const onset = metricsFor(incident, target.worker)?.onset;
+  return [target.source, target.worker, ...(onset && Number.isFinite(Date.parse(onset)) ? ["onset"] : [])];
 }

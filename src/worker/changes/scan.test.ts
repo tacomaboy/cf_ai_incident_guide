@@ -1,10 +1,34 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { blankIncident, type Incident, type MetricsCheck } from "../../shared/incident";
-import { CloudflareError, type SimulatedCloudflareTarget } from "../signals/types";
+import {
+  CloudflareError,
+  type CloudflareClient,
+  type DashboardLinks,
+  type LiveCloudflareTarget,
+  type SimulatedCloudflareTarget,
+} from "../signals/types";
 import type { ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
-import { defaultCloudflare, defaultSource, findChanges, scanWhere, type ScanDeps } from "./scan";
+import { SCAN_DEADLINE_MS } from "./github";
+import { CLOUDFLARE_MAX_CALLS, defaultCloudflare, defaultSource, findChanges, scanWhere, type ScanDeps } from "./scan";
 import { GitHubError, type ChangeCandidate, type ChangeSource } from "./types";
+
+// defaultCloudflare's builders, seen through these mocks; the rest of each module stays real.
+const built = vi.hoisted(() => ({
+  cloudflareChanges: vi.fn(),
+  cloudflareClient: vi.fn(),
+  dashboardLinks: vi.fn(),
+  simulatedCloudflare: vi.fn(),
+  simulatedFaultAt: vi.fn(),
+}));
+vi.mock("./cloudflare", async (importOriginal) => ({ ...(await importOriginal<object>()), cloudflareChanges: built.cloudflareChanges }));
+vi.mock("../signals/cloudflare-api", async (importOriginal) => ({ ...(await importOriginal<object>()), cloudflareClient: built.cloudflareClient }));
+vi.mock("../signals/links", async (importOriginal) => ({ ...(await importOriginal<object>()), dashboardLinks: built.dashboardLinks }));
+vi.mock("../signals/simulated", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  simulatedCloudflare: built.simulatedCloudflare,
+  simulatedFaultAt: built.simulatedFaultAt,
+}));
 
 const T = Date.parse("2026-12-05T10:00:00.000Z");
 const NOW = T + 30 * 60_000;
@@ -461,9 +485,61 @@ describe("findChanges with Cloudflare", () => {
 });
 
 describe("defaultCloudflare", () => {
+  const links = { metrics: "https://dash.cloudflare.com/m" } as DashboardLinks;
+  const client = { simulated: false } as unknown as CloudflareClient;
+  const source = cloudflareSource(async () => ({ candidates: [], partial: false }));
+  const FAULT = new Date(T - 4 * 60_000).toISOString();
+
+  beforeEach(() => {
+    for (const mock of Object.values(built)) mock.mockReset();
+    built.dashboardLinks.mockReturnValue(links);
+    built.cloudflareClient.mockReturnValue(client);
+    built.simulatedCloudflare.mockReturnValue(client);
+    built.simulatedFaultAt.mockReturnValue(FAULT);
+    built.cloudflareChanges.mockReturnValue(source);
+  });
+
   it("reads no Cloudflare when the plan has no Worker", () => {
     expect(defaultCloudflare(SIMULATED, incident, NOW)).toBeNull();
     expect(defaultCloudflare(REAL, incident, NOW)).toBeNull();
+    expect(built.cloudflareChanges).not.toHaveBeenCalled();
+  });
+
+  it("reads a live account within the scan's own budget of 6 calls and its deadline", () => {
+    const live: LiveCloudflareTarget = { source: "cloudflare", accountId: "0".repeat(32), token: "t", service: "checkout", worker: WORKER };
+    expect(defaultCloudflare({ ...REAL, cloudflare: live }, incident, NOW)).toBe(source);
+    expect(CLOUDFLARE_MAX_CALLS).toBe(6);
+    expect(built.cloudflareClient).toHaveBeenCalledWith(live, { maxCalls: CLOUDFLARE_MAX_CALLS, deadline: NOW + SCAN_DEADLINE_MS });
+    expect(built.dashboardLinks).toHaveBeenCalledWith(live);
+    expect(built.cloudflareChanges).toHaveBeenCalledWith(client, { worker: WORKER, service: "checkout" }, links);
+    expect(built.simulatedCloudflare).not.toHaveBeenCalled();
+  });
+
+  it("places the stand-in at the simulated fault, with a rollback only at a mitigation later than the fault", () => {
+    expect(defaultCloudflare(WITH_CLOUDFLARE, incident, NOW)).toBe(source);
+    expect(built.simulatedFaultAt).toHaveBeenCalledWith(incident);
+    expect(built.simulatedCloudflare).toHaveBeenLastCalledWith({ faultAt: FAULT, now: NOW });
+    expect(built.cloudflareChanges).toHaveBeenLastCalledWith(client, { worker: WORKER, service: "checkout" }, links);
+    expect(built.cloudflareClient).not.toHaveBeenCalled();
+
+    const mitigatedAt = new Date(T + 10 * 60_000).toISOString();
+    defaultCloudflare(WITH_CLOUDFLARE, { ...incident, mitigatedAt }, NOW);
+    expect(built.simulatedCloudflare).toHaveBeenLastCalledWith({ faultAt: FAULT, rollbackAt: mitigatedAt, now: NOW });
+    // A mitigation stated before the fault can't be its rollback.
+    defaultCloudflare(WITH_CLOUDFLARE, { ...incident, mitigatedAt: new Date(T - 30 * 60_000).toISOString() }, NOW);
+    expect(built.simulatedCloudflare).toHaveBeenLastCalledWith({ faultAt: FAULT, now: NOW });
+  });
+
+  it("is used by findChanges when no source is given, and a builder that throws leaves GitHub's part", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    built.cloudflareChanges.mockImplementation(() => {
+      throw new Error("not built: #19 WP3");
+    });
+    const result = await findChanges(env, measured, WITH_CLOUDFLARE, { now: NOW, writeReasons: stubReasons().writeReasons });
+    expect(built.simulatedCloudflare).toHaveBeenCalledTimes(1);
+    expect(result.found.map(({ ref }) => ref)).toEqual(["PR #48", "commit 3f9a2c1"]);
+    expect(result.complete).toBe(false);
+    warn.mockRestore();
   });
 });
 

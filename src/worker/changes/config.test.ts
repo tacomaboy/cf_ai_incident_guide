@@ -275,6 +275,35 @@ describe("scanInputs", () => {
     expect(scanInputs(plan, { startedAt: "2026-12-05T09:30:00.000Z", metrics })).toBe(withOnset);
     expect(withOnset).not.toBe(scanInputs(plan, { startedAt: "2026-12-05T10:00:00.000Z" }));
   });
+
+  it("changes once when the Worker's onset arrives in the start's own minute, for its version split", () => {
+    const withCloudflare: ScanPlan = { ...plan, cloudflare: SIMULATED_WORKER };
+    const startedAt = "2026-12-05T10:00:40.000Z";
+    const metrics: MetricsCheck = {
+      status: "done",
+      at: "2026-12-05T10:06:00.000Z",
+      detail: "",
+      checks: 1,
+      worker: "acme-checkout",
+      onset: "2026-12-05T10:00:00.000Z",
+      versions: [{ id: "7f3a9c1e", requests: 270, failed: 50 }],
+    };
+    const before = scanInputs(withCloudflare, { startedAt });
+    const after = scanInputs(withCloudflare, { startedAt, metrics });
+    // Same anchor minute, but the ranking now has the version split: the scan looks again.
+    expect(JSON.parse(after)[2]).toBe(JSON.parse(before)[2]);
+    expect(after).not.toBe(before);
+    expect(JSON.parse(after)[5]).toEqual(["simulated", "acme-checkout", "onset"]);
+    // Later reads of the same onset don't move it, so there is no loop.
+    expect(scanInputs(withCloudflare, { startedAt, metrics: { ...metrics, checks: 7, versions: [] } })).toBe(after);
+    // Another Worker's onset (the service changed since) isn't this Worker's split.
+    expect(JSON.parse(scanInputs(withCloudflare, { startedAt, metrics: { ...metrics, worker: "acme-cart" } }))[5]).toEqual([
+      "simulated",
+      "acme-checkout",
+    ]);
+    // Without Cloudflare, #17's inputs are unchanged.
+    expect(scanInputs(plan, { startedAt, metrics })).toBe(scanInputs(plan, { startedAt }));
+  });
 });
 
 describe("simulatedGitHub", () => {
