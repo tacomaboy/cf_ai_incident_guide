@@ -200,10 +200,10 @@ export type GraphQLVariables = { accountTag: string; script: string; start: stri
 
 /**
  * The optional GraphQL fields the schema accepted (1.2). The client first sends them all. When
- * the errors name unknown optional fields it retries once without just those; when they name no
- * field it retries once with the documented set (`datetime`, `sum`, `cpuTimeP50/P99`). Without
- * `datetimeMinute` it buckets by minute itself. What the schema refused stays off for the
- * isolate's life.
+ * the errors name unknown optional fields it retries once without just those, which then stay off
+ * for the isolate's life. When they name no field (the cause may not be the schema) it retries
+ * once with the documented set (`datetime`, `sum`, `cpuTimeP50/P99`) for that read only. Without
+ * `datetimeMinute` it buckets by minute itself.
  */
 export type GraphQLFeatures = { datetimeMinute: boolean; scriptVersion: boolean; coloCode: boolean; wallTime: boolean };
 

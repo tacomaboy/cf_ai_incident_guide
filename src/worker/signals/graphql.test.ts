@@ -107,17 +107,25 @@ describe("Workers invocation analytics", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it("turns every optional field off when the errors name no field and the documented query works", async () => {
+  it("retries errors naming no field once with the documented fields, for that read only", async () => {
     const { client, fetcher, sent, readInvocationSeries, readInvocationScope } = await clients(
       unnamedError(),
       data({ workersInvocationsAdaptive: [row({ datetime: window.from }, 20, 0)] }),
+      unnamedError(),
       data({ byStatus: [row({ status: "success" }, 20, 0)], overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 3000 } }] }),
+      data(fullScope),
     );
     expect((await readInvocationSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 20, failed: 0 }]);
+    expect(sent(0).query).toContain("datetimeMinute_ASC");
     expect(sent(1).query).toContain("orderBy: [datetime_ASC]");
     expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "wall time"]);
-    expect(sent(2).query).not.toMatch(/byVersion|byColo|wallTime/);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(sent(2).query).toMatch(/byVersion[\s\S]*byColo[\s\S]*wallTimeP99/);
+    expect(sent(3).query).not.toMatch(/byVersion|byColo|wallTime/);
+    // Such an error may be unrelated to the schema (a passing fault, a limit sent as a GraphQL
+    // error), so it turns nothing off for later reads: the version split comes back.
+    expect((await readInvocationScope(client, window)).missing).toEqual([]);
+    expect(sent(4).query).toBe(sent(2).query);
+    expect(fetcher).toHaveBeenCalledTimes(5);
   });
 
   it("keeps the optional fields when the documented retry fails too", async () => {

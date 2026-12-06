@@ -28,7 +28,7 @@ const OPTIONAL_FIELDS = new Map<string, Feature>([
   ["wallTimeP50", "wallTime"],
   ["wallTimeP99", "wallTime"],
 ]);
-/** What the schema accepted so far in this isolate; a refused field stays off. */
+/** What the schema accepted so far in this isolate; a field it refused by name stays off. */
 let features: GraphQLFeatures = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
 
 function analyticsQuery(operation: GraphQLOperation, nodes: string[]): string {
@@ -70,9 +70,9 @@ export function scopeQuery({ scriptVersion, coloCode, wallTime }: GraphQLFeature
 }
 
 /**
- * The optional features to turn off after `error`, or none to rethrow it. A GraphQL error naming
- * optional fields turns off just those; one naming no field turns off every optional field still
- * on; one naming only other fields, or any other error, turns off nothing.
+ * The optional features to leave out of the retry after `error`, or none to rethrow it. A GraphQL
+ * error naming optional fields leaves out just those; one naming no field leaves out every
+ * optional field still on; one naming only other fields, or any other error, leaves out nothing.
  */
 function refusedFeatures(selected: GraphQLFeatures, error: unknown): { off: Feature[]; named: boolean } {
   // `fields` is set only when Cloudflare's GraphQL answered with errors.
@@ -89,8 +89,10 @@ function without(selected: GraphQLFeatures, off: readonly Feature[]): GraphQLFea
 
 /**
  * A query with the features the schema has accepted, and at most one retry when the schema
- * refuses optional fields. Fields the errors named stay off for this isolate at once; when the
- * errors named none, every optional field stays off only if the documented query then works.
+ * refuses optional fields. Fields the errors named stay off for this isolate. Errors that name no
+ * field may have nothing to do with the schema (a passing fault, a limit sent as a GraphQL
+ * error), so that retry drops every optional field for this read only: a working documented query
+ * wouldn't show the full one was refused.
  */
 async function readAnalytics<T>(
   client: CloudflareClient,
@@ -108,9 +110,7 @@ async function readAnalytics<T>(
     // Another read may have turned other fields off meanwhile; they stay off.
     const retry = without(features, off);
     if (named) features = retry;
-    const data = await client.graphql<T>(operation, query(retry), variables);
-    if (!named) features = without(features, off);
-    return data;
+    return client.graphql<T>(operation, query(retry), variables);
   }
 }
 
