@@ -1,0 +1,210 @@
+{
+  "recorded": "hand-written in the APIs' response shapes until #20 records a run",
+  "worker": "acme-checkout",
+  "faultOffsetMin": 0,
+  "versions": {
+    "good": {
+      "id": "41a00000-0000-4000-8000-000000000041",
+      "number": 41,
+      "offsetMin": -1560,
+      "metadata": {
+        "created_on": "",
+        "source": "wrangler"
+      }
+    },
+    "bad": {
+      "id": "7f3a9c10-0000-4000-8000-000000000042",
+      "number": 42,
+      "offsetMin": -2,
+      "metadata": {
+        "created_on": "",
+        "source": "workersci"
+      },
+      "annotations": {
+        "workers/tag": "9c4e7b2",
+        "workers/message": "checkout: lower payment provider timeout to 2s (#48)"
+      }
+    }
+  },
+  "deployments": [
+    {
+      "id": "41de0000-0000-4000-8000-000000000041",
+      "offsetMin": -1560,
+      "created_on": "",
+      "source": "wrangler",
+      "strategy": "percentage",
+      "versions": [
+        {
+          "version_id": "41a00000-0000-4000-8000-000000000041",
+          "percentage": 100
+        }
+      ]
+    },
+    {
+      "id": "42de0000-0000-4000-8000-000000000042",
+      "offsetMin": -2,
+      "created_on": "",
+      "source": "workersci",
+      "strategy": "percentage",
+      "versions": [
+        {
+          "version_id": "7f3a9c10-0000-4000-8000-000000000042",
+          "percentage": 100
+        }
+      ],
+      "annotations": {
+        "workers/tag": "9c4e7b2",
+        "workers/message": "checkout: lower payment provider timeout to 2s (#48)"
+      }
+    }
+  ],
+  "audit": [
+    {
+      "id": "d05a0000-0000-4000-8000-000000000001",
+      "offsetMin": -240,
+      "action": {
+        "type": "update",
+        "result": "success",
+        "time": "",
+        "description": "Updated the checkout DNS record"
+      },
+      "resource": {
+        "product": "dns",
+        "type": "record",
+        "scope": "zone"
+      },
+      "raw": {
+        "uri": "/dns_records"
+      }
+    },
+    {
+      "id": "ca470000-0000-4000-8000-000000000002",
+      "offsetMin": -30,
+      "action": {
+        "type": "update",
+        "result": "success",
+        "time": "",
+        "description": "Updated cart Worker settings"
+      },
+      "resource": {
+        "id": "acme-cart",
+        "product": "workers",
+        "type": "worker_settings",
+        "scope": "worker"
+      },
+      "raw": {
+        "uri": "/workers/scripts/acme-cart/settings"
+      }
+    },
+    {
+      "id": "5ec00000-0000-4000-8000-000000000003",
+      "offsetMin": -300,
+      "action": {
+        "type": "update",
+        "result": "success",
+        "time": "",
+        "description": "Updated a checkout Worker secret"
+      },
+      "resource": {
+        "product": "workers",
+        "type": "worker_secret",
+        "scope": "worker"
+      },
+      "raw": {
+        "uri": "/workers/scripts/acme-checkout/secrets/example-secret"
+      }
+    },
+    {
+      "id": "a1e00000-0000-4000-8000-000000000004",
+      "offsetMin": -12,
+      "action": {
+        "type": "view",
+        "result": "success",
+        "time": "",
+        "description": "Viewed checkout Worker settings"
+      },
+      "resource": {
+        "id": "acme-checkout",
+        "product": "workers",
+        "type": "worker_settings",
+        "scope": "worker"
+      },
+      "raw": {
+        "uri": "/workers/scripts/acme-checkout/settings"
+      }
+    }
+  ],
+  "segments": {
+    "baseline": [
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]},
+      {"graphql":{"sum":{"requests":30,"errors":1},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":11},{"path":"/checkout","status":500,"outcome":"exception","count":1},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":1}]}
+    ],
+    "fault": [
+      {"graphql":{"sum":{"requests":30,"errors":5},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":2000000}},"versionKey":"bad","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":7},{"path":"/checkout","status":500,"outcome":"exception","count":5},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":5}]},
+      {"graphql":{"sum":{"requests":30,"errors":6},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":2000000}},"versionKey":"bad","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":6},{"path":"/checkout","status":500,"outcome":"exception","count":6},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":6}]}
+    ],
+    "recovered": [
+      {"graphql":{"sum":{"requests":30,"errors":0},"quantiles":{"cpuTimeP50":1800,"cpuTimeP99":4200,"wallTimeP50":96000,"wallTimeP99":380000}},"versionKey":"good","logs":[{"path":"/checkout","status":200,"outcome":"ok","count":12},{"path":"/cart","status":200,"outcome":"ok","count":10},{"path":"/health","status":200,"outcome":"ok","count":8}],"colos":[{"colo":"SJC","requests":18,"errors":0},{"colo":"IAD","requests":12,"errors":0}]}
+    ]
+  },
+  "exceptions": [
+    {
+      "timestamp": 0,
+      "dataset": "workers",
+      "$metadata": {
+        "id": "checkout-timeout",
+        "service": "acme-checkout",
+        "error": "payment provider timed out after 2000 ms",
+        "message": "payment provider timed out after 2000 ms",
+        "statusCode": 500,
+        "level": "error"
+      },
+      "$workers": {
+        "scriptName": "acme-checkout",
+        "scriptVersion": {
+          "id": "7f3a9c10-0000-4000-8000-000000000042",
+          "message": "checkout: lower payment provider timeout to 2s (#48)",
+          "tag": "9c4e7b2"
+        },
+        "outcome": "exception",
+        "event": {
+          "request": {
+            "path": "/checkout",
+            "method": "POST"
+          },
+          "response": {
+            "status": 500
+          }
+        }
+      }
+    }
+  ]
+}
