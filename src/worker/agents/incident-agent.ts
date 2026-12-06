@@ -64,7 +64,14 @@ import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
-import { roleStated, severitiesStated, statedButUnrecorded, suspectDecisionStated } from "../llm/stated";
+import {
+  actionItemStated,
+  roleStated,
+  severitiesStated,
+  statedButUnrecorded,
+  statusesStated,
+  suspectDecisionStated,
+} from "../llm/stated";
 import { parseTime, recordTools, userAskedToResolve, type RecordAccess, type ToolResult } from "../llm/tools";
 import { acknowledgeResponder, addResponderMentions, requestedResponders } from "../responder-requests";
 
@@ -383,6 +390,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         severitiesStated: severitiesStated(typed, lastReplyText),
         mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
         suspectDecision: (change) => suspectDecisionStated(typed, lastReplyText, change, this.state.suspectedChanges),
+        statusesStated: statusesStated(typed, lastReplyText),
+        mayAddActionItem: actionItemStated(typed, lastReplyText),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -1052,6 +1061,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
       severitiesStated: severitiesStated(message.text, ""),
       mayAssignRole: (role, person) => roleStated(role, person, message.text, "", message.author),
       suspectDecision,
+      statusesStated: statusesStated(message.text, ""),
+      mayAddActionItem: actionItemStated(message.text, ""),
     });
   }
 
@@ -1089,6 +1100,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
         await tools.add_timeline_event.execute({ ...operation, at: operation.at ?? message.at }, SLACK_TOOL_OPTIONS);
         break;
       case "status": {
+        // Only a status the message states (#53), checked before it counts as the latest report,
+        // so one it doesn't state can't shadow a Jira change made before it.
+        if (operation.status !== "investigating" && !statusesStated(message.text, "").includes(operation.status)) break;
         // A later web, Jira or Slack change wins over a delayed extraction.
         const time = parseTime(operation.at, new Date(message.at));
         if (!time.ok || this.state.status === "resolved" || time.value < this.state.startedAt) break;

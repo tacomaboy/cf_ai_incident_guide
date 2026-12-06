@@ -111,7 +111,7 @@ describe("Slack listening", () => {
     const older = new Date(now - 30_000).toISOString();
     const newer = new Date(now - 5_000).toISOString();
     const jira = { kind: "field", channel: "jira", source: "jira", at: newer } as const;
-    await stub.receiveInbound([{ ...slack(1, "We're monitoring checkout. This is SEV1."), at: older }]);
+    await stub.receiveInbound([{ ...slack(1, "The rollback is in and we're monitoring checkout. This is SEV1."), at: older }]);
     expect(await stub.receiveInbound([
       { ...jira, id: "newer:status", field: "status", value: "investigating" },
       { ...jira, id: "newer:severity", field: "severity", value: "SEV2" },
@@ -144,6 +144,51 @@ describe("Slack listening", () => {
       { ...jira, id: "older:severity", field: "severity", value: "SEV1" },
     ])).toEqual({ applied: 0 });
     expect(await record(id)).toMatchObject({ status: "investigating", severity: "SEV2", timeline: [] });
+  });
+
+  it("moves the status and adds action items only when a message states them (#53)", async () => {
+    fakeWorkersAI([{ text: JSON.stringify({
+      changes: [
+        { message: 0, operation: { type: "status", status: "identified", at: null } },
+        { message: 1, operation: { type: "status", status: "monitoring", at: null } },
+        { message: 1, operation: { type: "action_item", text: "Roll back PR #48", owner: null } },
+      ],
+      replies: [],
+    }) }]);
+    const { id, stub } = await setup();
+    const now = Date.now();
+    const at = (secondsAgo: number) => new Date(now - secondsAgo * 1000).toISOString();
+    await stub.receiveInbound([
+      { ...slack(1, "PR #48 lines up with when it started"), at: at(20) },
+      { ...slack(2, "Confirm PR #48 as the cause, the timeout change broke payments"), at: at(10) },
+    ]);
+    await finishSlackBatch(stub);
+    expect(await record(id)).toMatchObject({ status: "investigating", actionItems: [], timeline: [] });
+
+    // A status the message didn't state isn't the latest report, so it can't shadow an earlier Jira change.
+    expect(await stub.receiveInbound([
+      { kind: "field", channel: "jira", source: "jira", at: at(15), id: "jira:status", field: "status", value: "identified" },
+    ])).toEqual({ applied: 1 });
+    expect((await record(id)).status).toBe("identified");
+
+    fakeWorkersAI([{ text: JSON.stringify({
+      changes: [
+        { message: 0, operation: { type: "status", status: "monitoring", at: null } },
+        { message: 1, operation: { type: "action_item", text: "Raise the payment provider timeout back to 10s", owner: "Sam" } },
+      ],
+      replies: [],
+    }) }]);
+    await stub.receiveInbound([
+      slack(3, "Rolled back PR #48, errors stopped"),
+      slack(4, "Action item: raise the payment provider timeout back to 10s, Sam owns it"),
+    ]);
+    await finishSlackBatch(stub);
+    const state = await record(id);
+    expect(state.status).toBe("monitoring");
+    expect(state.mitigatedAt).toBeDefined();
+    expect(state.actionItems).toEqual([
+      expect.objectContaining({ text: "Raise the payment provider timeout back to 10s", owner: "Sam" }),
+    ]);
   });
 
   describe("changes worth a look (#17)", () => {

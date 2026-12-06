@@ -16,6 +16,7 @@ import {
 } from "../../shared/incident";
 import { proposeRole } from "../../shared/roles";
 import { decideSuspect, findSuspect, STATUS_DECISION } from "../../shared/suspects";
+import type { StatedStatus } from "./stated";
 
 /**
  * The record tools the model may call. Each one is validated in code before it touches the
@@ -53,6 +54,10 @@ export type ToolContext = {
   mayAssignRole: (role: Role, person: string) => boolean;
   /** What the person's latest message says about a change worth a look (see suspectDecisionStated). */
   suspectDecision: (change: SuspectedChange) => SuspectStatus | null;
+  /** Statuses the person's latest message moves the incident to (see statusesStated); empty means none. */
+  statusesStated: StatedStatus[];
+  /** Whether the person's latest message names follow-up work (see actionItemStated). */
+  mayAddActionItem: boolean;
 };
 
 export type ToolResult = { ok: true; message: string } | { ok: false; error: string };
@@ -179,6 +184,12 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           return { ok: false, error: "The incident is already resolved; its status can't change." };
         }
         if (current.status === status) return { ok: true, message: `Status was already ${status}.` };
+        // Identified says the cause is known, and the first move to monitoring is the mitigation
+        // time the postmortem reports, so both are only ever what a person said (#53). Moving back
+        // to investigating claims neither.
+        if (status !== "investigating" && !context.statusesStated.includes(status)) {
+          return { ok: false, error: STATUS_NOT_STATED[status] };
+        }
         const time = parseTime(when, now());
         if (!time.ok) return time;
         const beforeStart = startsAfter(current, time.value);
@@ -255,6 +266,14 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         owner: z.string().nullish().describe("Who will do it, if named."),
       }),
       execute: async ({ text, owner }): Promise<ToolResult> => {
+        // Only follow-up work a person named, never the model's own idea of what to do next (#53).
+        if (!context.mayAddActionItem) {
+          return {
+            ok: false,
+            error:
+              "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.",
+          };
+        }
         const clean = cleanText(text, MAX_TEXT, "text");
         if (!clean.ok) return clean;
         const cleanOwner = owner?.trim() ? cleanText(owner, MAX_NAME, "owner") : null;
@@ -334,6 +353,13 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     }),
   };
 }
+
+const STATUS_NOT_STATED: Record<StatedStatus, string> = {
+  identified:
+    "Nobody said the cause is known. Don't move the status yourself: ask whether to set the status to identified.",
+  monitoring:
+    "Nobody said a fix, rollback or mitigation is in place. Don't move the status yourself: ask whether it is in place and when it took effect, or whether to set the status to monitoring.",
+};
 
 const SUSPECT_STATUS_SAID: Record<SuspectStatus, string> = {
   confirmed: "is a cause",
