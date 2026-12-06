@@ -2076,14 +2076,37 @@ export function impactStated(message: string, previousGuideReply: string): boole
     askedIn(previousGuideReply).some((sentence) => /\bimpact\b/i.test(sentence));
 }
 
+/** A message that names UTC ("21:52 UTC", "21:52Z") gives its clock times in UTC. */
+const NAMES_UTC = /\b(?:utc|gmt)\b|\d\s*z\b/i;
+/** "20 minutes ago", "2 hrs ago", "an hour ago". */
+const AGO = /\b(\d+|an?)\s*(minutes?|mins?|hours?|hrs?)\s+ago\b/gi;
+/** How far a time may be from the relative one the person gave ("20 minutes ago") and still be it. */
+const AGO_SLACK_MS = 2 * 60_000;
+
 /**
- * Whether the message gives `iso` as a clock time in `timeZone`: "13:52", "1:52 pm", "01.52", or
- * "2 pm" for a whole hour. Llama 3.3 resolved an incident at the metrics' recovery minute, ten
- * minutes before anyone said so (#19); a time that far back must be one the person gave.
+ * Whether the message gives `iso` as a time: a clock time in `timeZone` ("13:52", "1:52 pm",
+ * "01.52", or "2 pm" for a whole hour), or in UTC when the message names UTC; or, given the
+ * message's `now`, a time some minutes or hours ago. Llama 3.3 resolved an incident at the
+ * metrics' recovery minute, ten minutes before anyone said so (#19); a time that far back must be
+ * one the person gave.
  */
-export function clockTimeStated(message: string, iso: string, timeZone: string): boolean {
+export function clockTimeStated(message: string, iso: string, timeZone: string, now?: Date): boolean {
   const at = new Date(iso);
   if (!Number.isFinite(at.getTime())) return false;
+  const text = plain(message);
+  const zones = NAMES_UTC.test(text) ? [timeZone, "UTC"] : [timeZone];
+  return zones.some((zone) => clockIn(text, at, zone)) || (now !== undefined && agoStated(text, at, now));
+}
+
+function agoStated(text: string, at: Date, now: Date): boolean {
+  return [...text.matchAll(AGO)].some(([, count, unit]) => {
+    const ms = (/^\d/.test(count!) ? Number(count) : 1) * (/^h/i.test(unit!) ? 3_600_000 : 60_000);
+    return Math.abs(now.getTime() - ms - at.getTime()) <= AGO_SLACK_MS;
+  });
+}
+
+/** Whether the text gives `at`'s clock time in `timeZone`. */
+function clockIn(text: string, at: Date, timeZone: string): boolean {
   let parts: Intl.DateTimeFormatPart[];
   try {
     parts = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hourCycle: "h23" }).formatToParts(at);
@@ -2093,7 +2116,6 @@ export function clockTimeStated(message: string, iso: string, timeZone: string):
   const hour = Number(parts.find((part) => part.type === "hour")?.value);
   const minute = parts.find((part) => part.type === "minute")?.value ?? "";
   const hours = [...new Set([hour, hour % 12 || 12])];
-  const text = plain(message);
   const clock = hours.some((h) => new RegExp(String.raw`(?<![\d:.])0?${h}[:.]${minute}(?!\d)`).test(text));
   const wholeHour = minute === "00" && hours.some((h) => new RegExp(String.raw`(?<![\d:.])${h}\s*(?:[ap]\.?m\b|o'clock\b)`, "i").test(text));
   return clock || wholeHour;

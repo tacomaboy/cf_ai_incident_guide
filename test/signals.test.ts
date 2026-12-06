@@ -8,7 +8,7 @@ import { incidentPromptContext } from "../src/worker/llm/prompt";
 import { clock } from "../src/worker/signals/findings";
 import { SIMULATED_FIXTURE_URL } from "../src/worker/signals/links";
 import { WATCH } from "../src/worker/signals/state";
-import { agent, chat, feed, metricsChecked, newId, record, settled, simulatedPosts } from "./app";
+import { agent, chat, feed, metricsChecked, newId, postChat, record, settled, simulatedPosts, WORKSPACE } from "./app";
 import { fakeWorkersAI, systemPrompt, type ChatRequest, type ModelReply } from "./fake-ai";
 
 /**
@@ -37,11 +37,12 @@ function inside<T>(id: string, fn: (instance: IncidentAgent) => T | Promise<T>):
 type FakeAI = ReturnType<typeof fakeWorkersAI>;
 
 /**
- * Opens a checkout incident reported as failing since 20 minutes ago, waits for the opening
- * Workflow (its metrics check and look for changes included), and leaves `later` for the next turns.
+ * Opens a checkout incident reported as failing since 20 minutes ago (or `ago`; 0 gives no time),
+ * waits for the opening Workflow (its metrics check and look for changes included), and leaves
+ * `later` for the next turns.
  */
-async function openCheckout(later: ModelReply[] = [], service = "checkout") {
-  const reported = minutesAgo(20);
+async function openCheckout(later: ModelReply[] = [], service = "checkout", ago = 20) {
+  const reported = minutesAgo(ago);
   const ai = fakeWorkersAI([
     {
       calls: [
@@ -53,7 +54,7 @@ async function openCheckout(later: ModelReply[] = [], service = "checkout") {
     ...later,
   ]);
   const id = newId();
-  await chat(id, `${service === "checkout" ? "Checkout" : "Payments"} 5xx since ${hhmm(reported)}`, { author: "Sam" });
+  await chat(id, `${service === "checkout" ? "Checkout" : "Payments"} 5xx ${ago ? `since ${hhmm(reported)}` : "right now"}`, { author: "Sam" });
   const state = await settled(id);
   return { id, state, ai, reported };
 }
@@ -207,6 +208,41 @@ describe("the opening's metrics check", () => {
     expect(notices[0]).toContain(`[Metrics \\(simulated\\)](${SIMULATED_FIXTURE_URL})`);
   });
 
+  it("finds the onset at open when the report gives no time, and never says there was no spike", async () => {
+    const { id, state, reported } = await openCheckout([], "checkout", 0);
+    // The fault starts five minutes before the minute of the first read (four before the report's
+    // minute when the read comes a minute later), so that read holds a run long enough to call.
+    const onset = state.metrics!.onset!;
+    const reportedMinute = Date.parse(floorMinute(reported));
+    expect(Date.parse(onset)).toBeGreaterThanOrEqual(reportedMinute - 5 * MINUTE);
+    expect(Date.parse(onset)).toBeLessThanOrEqual(reportedMinute - 4 * MINUTE);
+    expect(state.metrics).toMatchObject({ status: "done", phase: "elevated", simulatedFaultAt: onset });
+    expect(state.startedAt).toBe(onset);
+    expect(state.signals.map((signal) => signal.kind)).toEqual(["onset"]);
+    expect(state.opening.steps.find((step) => step.name === "signals")).toMatchObject({
+      status: "done",
+      detail: `Errors on acme-checkout (simulated) rose at ${clock(onset, "UTC")}`,
+    });
+    const posts = await metricPosts(id);
+    expect(posts.slack).toHaveLength(1);
+    expect([...posts.slack, ...posts.jira].join("\n")).not.toContain("No sustained error spike");
+    expect(await metricNotices(id)).toHaveLength(1);
+  });
+
+  it("updates the opening's signals step when a later check calls what the first one couldn't", async () => {
+    const { id, state } = await openCheckout();
+    const found = state.opening.steps.find((step) => step.name === "signals");
+    // As if the opening's read had held too few elevated minutes to call an onset.
+    await inside(id, (instance) => {
+      const { opening, metrics } = instance.state;
+      const steps = opening.steps.map((step) => step.name === "signals" ? { ...step, detail: "Errors on acme-checkout (simulated) rising; confirming" } : step);
+      instance.setState({ ...instance.state, metrics: { ...metrics!, phase: "rising" }, opening: { ...opening, steps } });
+    });
+    const after = await watchPoll(id);
+    expect(after.metrics!.phase).toBe("elevated");
+    expect(after.opening.steps.find((step) => step.name === "signals")).toEqual(found);
+  });
+
   it("anchors the look for changes at the onset, with the Worker's deploy folded into PR #48", async () => {
     const { id, state } = await openCheckout();
     const onset = state.metrics!.onset!;
@@ -223,7 +259,7 @@ describe("the opening's metrics check", () => {
     expect(top).toMatchObject({ ref: "PR #48", kind: "deploy", score: 0.98, at: minutesFrom(onset, -2) });
     // The Cloudflare deployment of version 7f3a9c1 names PR #48, so it isn't a change of its own.
     expect(state.suspectedChanges.filter((change) => change.ref.includes("7f3a9c1"))).toEqual([]);
-    expect(state.changeScan).toMatchObject({ status: "done" });
+    expect(state.changeScan).toMatchObject({ status: "done", githubSimulated: true, cloudflareSimulated: true });
     expect(state.changeScan!.detail).toContain("acme-checkout (simulated Cloudflare)");
   });
 
@@ -270,6 +306,11 @@ describe("a new service", () => {
     expect(state.startedAt).toBe(reportedStart);
     expect(state.metrics!.reportedStart).toBeUndefined();
     expect(scanAnchor(state)).toBe(Date.parse(reportedStart!));
+    // Checkout's findings go too, so the timeline, the prompts and the postmortem don't keep a
+    // "Start time moved" for a payments incident.
+    expect(opened.state.signals).toHaveLength(1);
+    expect(state.signals).toEqual([]);
+    expect(state.timeline.filter((entry) => entry.source === "cloudflare")).toEqual([]);
     // Moving the start back books no further check: the record already says why it is skipped.
     expect(await booked(id)).toEqual([]);
   });
@@ -279,14 +320,25 @@ describe("a new service", () => {
     const { onset, reportedStart } = opened.metrics!;
     // The last read was of another Worker, whose onset an hour earlier moved the start.
     const otherOnset = minutesFrom(onset!, -60);
+    const text = "Errors on acme-other rose. Start time moved.";
     await inside(id, (instance) => {
-      instance.setState({ ...instance.state, startedAt: otherOnset, metrics: { ...instance.state.metrics!, worker: "acme-other", onset: otherOnset } });
+      const { state } = instance;
+      instance.setState({
+        ...state,
+        startedAt: otherOnset,
+        metrics: { ...state.metrics!, worker: "acme-other", onset: otherOnset },
+        signals: [...state.signals, { ...state.signals[0]!, at: otherOnset, worker: "acme-other", summary: `${text} Resolve once you're sure it holds.` }],
+        timeline: [...state.timeline, { at: otherOnset, kind: "finding", source: "cloudflare", text }],
+      });
     });
 
     const state = await watchPoll(id);
     // The start went back to the reported one, so checkout's own onset moves it.
     expect(state.metrics).toMatchObject({ status: "done", worker: "acme-checkout", onset, reportedStart });
     expect(state.startedAt).toBe(onset);
+    // Only checkout's findings are left.
+    expect(state.signals.map((signal) => [signal.worker, signal.at])).toEqual([["acme-checkout", onset]]);
+    expect(state.timeline.filter((entry) => entry.source === "cloudflare").map((entry) => entry.at)).toEqual([onset]);
   });
 });
 
@@ -349,7 +401,7 @@ describe("recovery", () => {
     expect((await upcoming(id)).length).toBeGreaterThan(0);
   });
 
-  it("books a check a minute after the move to monitoring once the watch has stopped", async () => {
+  it("restarts a stopped watch at the move to monitoring, a minute later, so it can see the recovery hold", async () => {
     const monitoring = monitoringTurns();
     const opened = await openCheckout(monitoring.turns);
     const { id } = opened;
@@ -357,13 +409,20 @@ describe("recovery", () => {
     await stopWatch(id);
 
     await chat(id, `We rolled back PR 48 at ${hhmm(monitoring.args.at)}`, { author: "Sam" });
-    expect(await record(id)).toMatchObject({ status: "monitoring" });
+    expect(await record(id)).toMatchObject({ status: "monitoring", metrics: { capFrom: WATCH.MAX_CHECKS_SIMULATED } });
     const [job, ...others] = await booked(id);
     expect(others).toEqual([]);
     expect(job!.payload).toMatchObject({ reason: "watch" });
     const now = Math.floor(Date.now() / 1000);
     expect(job!.time).toBeGreaterThan(now + 50);
     expect(job!.time).toBeLessThanOrEqual(now + 60);
+
+    // That check finds the recovery; steady takes more minutes, so the watch goes on.
+    const state = await metricsChecked(id, new Date().toISOString());
+    expect(state.metrics).toMatchObject({ status: "done", phase: "recovered", checks: WATCH.MAX_CHECKS_SIMULATED + 1 });
+    expect(state.metrics!.steadySuggestedAt).toBeUndefined();
+    expect(state.metrics!.detail).not.toContain("Stopped watching");
+    expect(await upcoming(id)).toHaveLength(1);
   });
 
   it("suggests monitoring when errors recover while the status is still investigating", async () => {
@@ -416,6 +475,27 @@ describe("query_metrics", () => {
       },
       { timeout: 5_000, interval: 50 },
     );
+  });
+
+  it("says once how the check went when a second request joins the read", async () => {
+    const { id } = await openCheckout();
+    const checked = async () => (await feed(id)).filter((line) => line.startsWith("notice: Checked the Cloudflare metrics."));
+    const since = new Date().toISOString();
+    await inside(id, async (instance) => {
+      // Two query_metrics bookings fall due together: the second joins the first one's read.
+      await instance.metricsCheckDue({ reason: "asked", since: Date.now() });
+      await instance.metricsCheckDue({ reason: "asked", since: Date.now() });
+    });
+    await vi.waitFor(
+      async () => {
+        const state = await record(id);
+        if (state.metrics!.status === "running" || Date.parse(state.metrics!.at) < Date.parse(since)) throw new Error("still checking");
+        if ((await checked()).length === 0 || (await upcoming(id)).length === 0) throw new Error("not reported yet");
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await checked()).toHaveLength(1);
   });
 
   it("keeps the metrics out of the customer impact unless the person asks for them there", async () => {
@@ -490,11 +570,33 @@ describe("resolving", () => {
     const asked = new Date().toISOString();
     const reply = await chat(id, "Errors have held at baseline since the rollback. Resolve the incident.", { author: "Sam" });
     const [rejected, resolved] = toolOutputs(reply.body);
-    expect(rejected).toContain(`Nobody said it was resolved at ${new Date(resolveAt.at).toISOString()}`);
+    expect(rejected).toContain(`Nobody gave ${new Date(resolveAt.at).toISOString()} as the time it was resolved.`);
     expect(resolved).toContain("Resolved at");
     const done = await settled(id);
     expect(done.status).toBe("resolved");
     expect(Date.parse(done.resolvedAt!)).toBeGreaterThanOrEqual(Date.parse(asked));
+  });
+
+  it("resolves at a time the person gave as minutes ago, or in UTC from another zone", async () => {
+    const ago = new Date(Math.floor(Date.now() / MINUTE) * MINUTE - 10 * MINUTE).toISOString();
+    const relative = { at: ago };
+    const first = await openCheckout([{ calls: [{ name: "resolve_incident", args: relative }] }, { text: "Resolved." }]);
+    await chat(first.id, "We fixed it 10 minutes ago, please resolve the incident", { author: "Sam" });
+    const fixed = await settled(first.id);
+    expect(fixed.status).toBe("resolved");
+    expect(Date.parse(fixed.resolvedAt!)).toBe(Date.parse(ago));
+
+    const utc = { at: ago };
+    const second = await openCheckout([{ calls: [{ name: "resolve_incident", args: utc }] }, { text: "Resolved." }]);
+    await postChat(second.id, JSON.stringify({
+      message: { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: `It was resolved at ${hhmm(ago)} UTC, please resolve` }] },
+      timeZone: "America/Los_Angeles",
+      workspace: WORKSPACE,
+      author: "Sam",
+    }));
+    const resolved = await settled(second.id);
+    expect(resolved.status).toBe("resolved");
+    expect(Date.parse(resolved.resolvedAt!)).toBe(Date.parse(ago));
   });
 
   it("cancels the watch's booked poll", async () => {

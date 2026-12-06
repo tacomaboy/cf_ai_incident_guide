@@ -62,6 +62,49 @@ describe("Workers invocation analytics", () => {
     expect(query).toContain("limit: 5000");
     expect(query).toContain("orderBy: [datetimeMinute_ASC]");
     expect(query).toContain("datetime_geq: $start, datetime_lt: $end");
+    // Without it the sampled flag could never be set.
+    expect(query).toContain("avg { sampleInterval }");
+  });
+
+  it("retries without a refused avg { sampleInterval } and keeps it off", async () => {
+    const minuteRows = () => data({ workersInvocationsAdaptive: [row({ datetimeMinute: window.from }, 20, 1)] });
+    const { client, fetcher, sent, readInvocationSeries } = await clients(schemaError("avg"), minuteRows(), minuteRows());
+    expect(await readInvocationSeries(client, window)).toMatchObject({ sampled: false, buckets: [{ minute: window.from, requests: 20, failed: 1 }] });
+    expect(sent(0).query).toContain("avg { sampleInterval }");
+    expect(sent(1).query).not.toContain("avg");
+    expect(sent(1).query).toContain("datetimeMinute_ASC");
+    await readInvocationSeries(client, window);
+    expect(sent(2).query).toBe(sent(1).query);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps minute buckets on the retry after an error that names no field", async () => {
+    const { client, sent, readInvocationSeries } = await clients(
+      unnamedError(),
+      data({ workersInvocationsAdaptive: [row({ datetimeMinute: window.from }, 20, 0)] }),
+    );
+    expect((await readInvocationSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 20, failed: 0 }]);
+    expect(sent(1).query).toContain("orderBy: [datetimeMinute_ASC]");
+    expect(sent(1).query).not.toContain("avg");
+  });
+
+  it("never returns a per-second series cut short at the row limit as complete", async () => {
+    // 150 minutes at a request a second: grouped by `datetime`, 9,000 rows, oldest first.
+    const long = { ...window, from: "2026-12-06T10:00:00.000Z", to: "2026-12-06T12:30:00.000Z" };
+    const [{ cloudflareClient }, { readInvocationSeries }] = await Promise.all([import("./cloudflare-api"), import("./graphql")]);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { query, variables } = JSON.parse(String(init?.body));
+      if (query.includes("datetimeMinute")) return schemaError("datetimeMinute");
+      const limit = Number(/limit: (\d+)/.exec(query)![1]);
+      const rows = [];
+      for (let at = Date.parse(variables.start); at < Date.parse(variables.end) && rows.length < limit; at += 1000) {
+        rows.push(row({ datetime: new Date(at).toISOString() }, 1, at >= Date.parse("2026-12-06T12:00:00Z") ? 1 : 0));
+      }
+      return data({ workersInvocationsAdaptive: rows });
+    });
+    const client = cloudflareClient(target, { maxCalls: 8, deadline: 30_000, now: () => 0, fetcher });
+    await expect(readInvocationSeries(client, long)).rejects.toMatchObject({ name: "CloudflareError", kind: "bad_response" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("retries without only the refused optional field and keeps it off for both operations", async () => {
@@ -117,7 +160,9 @@ describe("Workers invocation analytics", () => {
     );
     expect((await readInvocationSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 20, failed: 0 }]);
     expect(sent(0).query).toContain("datetimeMinute_ASC");
-    expect(sent(1).query).toContain("orderBy: [datetime_ASC]");
+    // The series keeps its minute buckets: nothing says the schema refused datetimeMinute.
+    expect(sent(1).query).toContain("orderBy: [datetimeMinute_ASC]");
+    expect(sent(1).query).not.toContain("avg");
     expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "wall time"]);
     expect(sent(2).query).toMatch(/byVersion[\s\S]*byColo[\s\S]*wallTimeP99/);
     expect(sent(3).query).not.toMatch(/byVersion|byColo|wallTime/);

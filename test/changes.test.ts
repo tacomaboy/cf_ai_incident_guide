@@ -108,7 +108,9 @@ describe("the opening Workflow's look for recent changes", () => {
       simulated: true,
     });
     expect(health).toMatchObject({ ref: "commit 3f9a2c1", kind: "commit", score: 0.48, reason: HEALTH_REASON, status: "suspected" });
-    expect(state.changeScan).toMatchObject({ status: "done", repositories: ["acme/checkout"], simulated: true });
+    expect(state.changeScan).toMatchObject({ status: "done", repositories: ["acme/checkout"], githubSimulated: true });
+    // Cloudflare isn't read here, so it gets no badge of its own.
+    expect(state.changeScan).not.toHaveProperty("cloudflareSimulated");
 
     // One notice in the feed, and each simulated channel hears about each lead with its reason.
     const notices = await changeNotices(id);

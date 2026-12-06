@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { blankIncident, type Incident } from "../../shared/incident";
-import { readSignals } from "./check";
+import { IMPACT_CHUNK_MIN, readImpact, readSignals } from "./check";
 import { MAX_CALLS_PER_CHECK } from "./cloudflare-api";
 import { simulatedCloudflare, SIMULATED_WORKER } from "./simulated";
 import { applySignalsRead } from "./state";
-import { CloudflareError, type CloudflareClient, type DashboardLinks, type SimulatedCloudflareTarget } from "./types";
+import { CloudflareError, type CloudflareClient, type DashboardLinks, type SeriesData, type SimulatedCloudflareTarget } from "./types";
 
 const epoch = Date.parse("2026-12-06T21:00:00Z");
 const at = (minutes: number) => new Date(epoch + minutes * 60_000).toISOString();
@@ -40,6 +40,43 @@ function budgeted(inner: CloudflareClient, limit = MAX_CALLS_PER_CHECK): Cloudfl
 }
 
 const context = (now: number) => ({ now: new Date(now), demo: true, inputs: "inputs", target, links });
+
+describe("readImpact", () => {
+  /** A Worker with 100 requests and 20 errors a minute, whose GraphQL rows stop at the query's limit. */
+  function capped(budget = MAX_CALLS_PER_CHECK): CloudflareClient {
+    let calls = 0;
+    const fail = () => { throw new CloudflareError("budget", "The Cloudflare read reached its request limit."); };
+    return {
+      accountId: "a".repeat(32), simulated: false, get calls() { return calls; },
+      get: async () => fail(),
+      telemetry: async () => fail(),
+      async graphql<T>(_operation: string, query: string, variables: { start: string; end: string }) {
+        if (++calls > budget) fail();
+        const limit = Number(query.match(/limit: (?<n>[0-9]+)/)?.groups?.n);
+        const rows: NonNullable<SeriesData["viewer"]["accounts"][number]["workersInvocationsAdaptive"]> = [];
+        for (let time = Date.parse(variables.start); time < Date.parse(variables.end) && rows.length < limit; time += 60_000) {
+          rows.push({ sum: { requests: 100, errors: 20 }, dimensions: { datetimeMinute: new Date(time).toISOString() } });
+        }
+        return { viewer: { accounts: [{ workersInvocationsAdaptive: rows }] } } as T;
+      },
+    } as CloudflareClient;
+  }
+  const days = (n: number) => ({ worker: "acme-checkout", from: at(0), to: at(n * 24 * 60) });
+
+  it("counts a window longer than the row limit in full, chunk by chunk", async () => {
+    // 4 days is 5,760 minutes: one query would stop at 5,000.
+    const read = await readImpact(capped(), days(4), "metrics");
+    expect(read.impact).toEqual({ failedRequests: 115_200, requests: 576_000, percentAffected: 20, minutes: 5760, from: at(0), to: at(5760) });
+    expect(read).toMatchObject({ source: "metrics", partial: false });
+  });
+
+  it("stops at the last chunk read in full, marked partial, when the budget runs out", async () => {
+    const read = await readImpact(capped(1), days(4), "metrics");
+    expect(read.impact).toMatchObject({ failedRequests: 20 * IMPACT_CHUNK_MIN, minutes: IMPACT_CHUNK_MIN, to: at(IMPACT_CHUNK_MIN) });
+    expect(read.partial).toBe(true);
+    await expect(readImpact(capped(0), days(4), "metrics")).rejects.toMatchObject({ kind: "budget" });
+  });
+});
 
 describe("readSignals against the simulated Cloudflare", () => {
   it("reads the series, the scope and no deployments while errors are still elevated", async () => {
@@ -175,6 +212,48 @@ describe("readSignals against the simulated Cloudflare", () => {
     );
     // Without an onset hint, the scope covered the whole window.
     expect(read.breakdown.from).toBe(at(-116));
+  });
+
+  /** The simulated client, with GraphQL counting `errors` invocation errors in its first series minute only. */
+  function fewInvocationErrors(now: number, errors: number, telemetry?: CloudflareClient["telemetry"]): CloudflareClient {
+    const inner = simulatedCloudflare({ faultAt: at(0), now });
+    return {
+      accountId: inner.accountId, simulated: inner.simulated, calls: 0,
+      get: inner.get, telemetry: telemetry ?? inner.telemetry,
+      graphql: async <T>(...args: Parameters<CloudflareClient["graphql"]>) => {
+        const data = JSON.parse(JSON.stringify(await inner.graphql<unknown>(...args)).replace(/"errors":\d+/g, '"errors":0'));
+        const rows = data.viewer.accounts[0].workersInvocationsAdaptive;
+        if (rows?.length) rows[0].sum.errors = errors;
+        return data as T;
+      },
+    };
+  }
+
+  it("reads the series from Workers Logs when one stray invocation error is far below the Logs HTTP 5xx", async () => {
+    const now = epoch + 12 * 60_000;
+    const read = await readSignals(fewInvocationErrors(now, 1), target, incident(), { now: new Date(now) });
+    expect(read.series.source).toBe("logs");
+    expect(read.series.buckets.find((bucket) => bucket.minute === at(0))).toMatchObject({ failed: 5 });
+    expect(read.notes).toContain(
+      "Workers metrics counted far fewer invocation errors than Workers Logs show HTTP 5xx responses, so the series is from Workers Logs.",
+    );
+    // GraphQL shows no onset, so the scope (and the 5xx count) covered the whole window.
+    expect(read.breakdown.from).toBe(at(-116));
+  });
+
+  it("says so when the Logs show HTTP 5xx but their series counted none", async () => {
+    const now = epoch + 12 * 60_000;
+    const inner = simulatedCloudflare({ faultAt: at(0), now });
+    const read = await readSignals(fewInvocationErrors(now, 0, async (endpoint, body) =>
+      "queryId" in body && body.queryId === "incident-guide-series"
+        ? { success: true, errors: [], messages: [], result: { calculations: [{ calculation: "count", alias: "requests", aggregates: [], series: [] }] } } as never
+        : inner.telemetry(endpoint, body),
+    ), target, incident(), { now: new Date(now) });
+    expect(read.series.source).toBe("metrics");
+    expect(read.partial).toBe(true);
+    expect(read.notes).toContain(
+      "Workers Logs show HTTP 5xx responses but their per-minute series counted none, so the series is from Workers metrics, which count only invocation errors.",
+    );
   });
 
   it("ignores another Worker's onset and holds the window back by the extra lag", async () => {

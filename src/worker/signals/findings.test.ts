@@ -205,6 +205,20 @@ describe("untrusted findings", () => {
     expect(redactLogText("/users/ann.lee+x@example.test/orders")).toBe("/users/[redacted]/orders");
   });
 
+  it("redacts tokens, keys, card numbers and percent-encoded emails in exception text", () => {
+    expect(redactLogText("bad token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.abcDEF here")).toBe("bad token [redacted] here");
+    expect(redactLogText("GET /api/charge?key=sk_live_51HxAbCdEfGh failed")).toBe("GET /api/charge?key=[redacted] failed");
+    expect(redactLogText("Authorization: Bearer abc.DEF-ghi_jkl rejected")).toBe("Authorization: [redacted] rejected");
+    expect(redactLogText("reset /reset/3fa9c1e2b7d84a6f9e0c5b1a2d3e4f5a expired")).toBe("reset /reset/[redacted] expired");
+    expect(redactLogText("link Zx81kQpLm2RtY7vW9nB4 used")).toBe("link [redacted] used");
+    expect(redactLogText("card 4111 1111 1111 1111 declined")).toBe("card [redacted] declined");
+    expect(redactLogText("card 4111-1111-1111-1111 declined")).toBe("card [redacted] declined");
+    expect(redactLogText("no user /api/users/jason.diaz%40example.com/orders")).toBe("no user /api/users/[redacted]/orders");
+    // Words, clock times and short numbers stay readable.
+    expect(redactLogText("TypeError: Cannot read properties of undefined at 14:01, code 503"))
+      .toBe("TypeError: Cannot read properties of undefined at 14:01, code 503");
+  });
+
   it("redacts an IPv6 address printed with a port or glued to a hex word", () => {
     // Node prints connection errors as `${address}:${port}`, without brackets.
     expect(redactLogText("connect ECONNREFUSED 2606:4700:3031:1:2:3:4:5:443")).toBe("connect ECONNREFUSED [redacted]");

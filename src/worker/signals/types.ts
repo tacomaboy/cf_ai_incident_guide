@@ -21,7 +21,8 @@ export type MinuteBucket = {
   requests: number;
   /**
    * Failed requests: invocation errors (exceptions, exceeded resources) from GraphQL, or from
-   * Workers Logs an outcome other than "ok" or a response status of 500 or more.
+   * Workers Logs an outcome other than "ok", "canceled" or "responseStreamDisconnected" (a client
+   * disconnecting, which GraphQL counts as success) or a response status of 500 or more.
    */
   failed: number;
 };
@@ -56,7 +57,8 @@ export type StatusStat = { status: string; requests: number; source: "metrics" |
 
 /**
  * A distinct exception message from Workers Logs. Untrusted: already redacted by redactLogText
- * (emails, IP addresses, UUIDs and runs of 6 or more digits) and capped at 120 characters, and
+ * (emails, IP addresses, UUIDs, tokens and keys, card numbers and runs of 6 or more digits) and
+ * capped at 120 characters, and
  * labelled "from Workers Logs" wherever it is shown. At most 3 are kept.
  */
 export type ExceptionSample = { message: string; count: number; versionId?: string };
@@ -100,6 +102,8 @@ export type Baseline = {
  *   searchFrom, with the baseline held at that minute.
  * - `already_elevated`: no run, and the earliest MIN_BASELINE_ACTIVE active minutes pool at 2% or
  *   more. `at` is the earliest minute read; the start is not moved.
+ * - `rising`: a run of fewer than RUN_MIN elevated active minutes still open at the end of the
+ *   read: too few minutes to call it, so nothing is posted and the watch reads again soon.
  * - `no_spike`: no run. The finding states the baseline (null when unknown) and the highest minute.
  * - `no_data`: no active minutes at all.
  */
@@ -116,6 +120,7 @@ export type OnsetResult =
       peakAt: string;
     }
   | { kind: "already_elevated"; at: string; rate: number }
+  | { kind: "rising"; at: string; rate: number; baselineRate: number; count: number }
   | { kind: "no_spike"; baselineRate: number | null; peakRate: number; peakAt: string }
   | { kind: "no_data" };
 
@@ -202,10 +207,17 @@ export type GraphQLVariables = { accountTag: string; script: string; start: stri
  * The optional GraphQL fields the schema accepted (1.2). The client first sends them all. When
  * the errors name unknown optional fields it retries once without just those, which then stay off
  * for the isolate's life. When they name no field (the cause may not be the schema) it retries
- * once with the documented set (`datetime`, `sum`, `cpuTimeP50/P99`) for that read only. Without
- * `datetimeMinute` it buckets by minute itself.
+ * once with the documented set (`datetime`, `sum`, `cpuTimeP50/P99`) for that read only, except
+ * that the series keeps `datetimeMinute`. Without `datetimeMinute` it buckets by minute itself.
+ * `sampleInterval` is the series' `avg { sampleInterval }`, which says a row was sampled.
  */
-export type GraphQLFeatures = { datetimeMinute: boolean; scriptVersion: boolean; coloCode: boolean; wallTime: boolean };
+export type GraphQLFeatures = {
+  datetimeMinute: boolean;
+  scriptVersion: boolean;
+  coloCode: boolean;
+  wallTime: boolean;
+  sampleInterval: boolean;
+};
 
 /** Workers Logs query ids. Each ad-hoc query sends its parameters inline; the fake client answers by id. */
 export const TELEMETRY_QUERY_IDS = {
@@ -225,6 +237,8 @@ export type TelemetryQueryId = (typeof TELEMETRY_QUERY_IDS)[keyof typeof TELEMET
  */
 export const TELEMETRY_KEYS = {
   service: "$metadata.service",
+  /** The event type: "cf-worker-event" for an invocation log; console.log lines have another value. */
+  type: "$metadata.type",
   error: "$metadata.error",
   message: "$metadata.message",
   path: "$workers.event.request.path",
@@ -241,7 +255,7 @@ export type CloudflareQuery = Record<string, string | number | undefined>;
 /**
  * Read-only access to one account, within a budget of calls and a deadline. Every request is on
  * an allow-list (GET deployments, versions, a version, the audit log; POST /graphql with a body
- * starting `query`; POST the three telemetry reads), never follows a redirect, and times out
+ * starting `query`; POST the three telemetry reads, a query only as a dry run), never follows a redirect, and times out
  * after 8 s. Failures are CloudflareErrors.
  */
 export interface CloudflareClient {
@@ -324,7 +338,7 @@ export type InvocationRow = {
   sum: { requests: number; errors: number; subrequests?: number };
   /** cpuTimeP50/P99 are documented; the wall-time names are unverified. */
   quantiles?: { cpuTimeP50?: number; cpuTimeP99?: number; wallTimeP50?: number; wallTimeP99?: number };
-  /** Unverified; above 1 means the row was sampled. */
+  /** Asked for by the series (GraphQLFeatures.sampleInterval); above 1 means the row was sampled. */
   avg?: { sampleInterval?: number };
   dimensions: {
     /** Documented. Used, and bucketed by minute in code, when datetimeMinute is refused. */
@@ -420,6 +434,11 @@ export type TelemetryFilterGroup = {
 /** The body of POST …/telemetry/query. `$metadata.service eq <worker>` is always the first filter. */
 export type TelemetryQueryBody = {
   queryId: TelemetryQueryId;
+  /**
+   * Always true: Cloudflare then runs the query without persisting the run or its results on the
+   * account, so the Guide's reads change nothing there. cloudflare-api.ts refuses a query without it.
+   */
+  dry?: boolean;
   /** Unix milliseconds, from < to; at most 7 days. */
   timeframe: { from: number; to: number };
   view: "calculations" | "events";
@@ -499,7 +518,7 @@ export type TelemetryEvent = {
 };
 
 export type TelemetryQueryResponse = ApiEnvelope<{
-  run?: { id: string; granularity?: number };
+  run?: { id: string; granularity?: number; dry?: boolean };
   statistics?: { bytes_read: number; elapsed: number; rows_read: number; abr_level?: number };
   /** view "calculations". */
   calculations?: TelemetryCalculation[];

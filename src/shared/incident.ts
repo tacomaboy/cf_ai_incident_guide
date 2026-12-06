@@ -75,7 +75,13 @@ export type MetricsCheck = {
   simulated?: true;
   /** Where the per-minute series came from: GraphQL Workers analytics, or Workers Logs as the fallback. */
   source?: "metrics" | "logs";
-  phase?: "none" | "elevated" | "recovered" | "already_elevated";
+  /**
+   * "rising": errors rose in the last minutes read, too few to call it an onset yet. Unset when the
+   * read hasn't yet reached RUN_MIN minutes past the reported start, so there is nothing to call.
+   */
+  phase?: "none" | "rising" | "elevated" | "recovered" | "already_elevated";
+  /** While the phase is rising: the first elevated minute. */
+  risingSince?: string;
   /** The first minute of the first run of elevated minutes (ISO). */
   onset?: string;
   /** Failed requests over requests before the onset, as a fraction. */
@@ -87,7 +93,7 @@ export type MetricsCheck = {
   currentRate?: number;
   /** The first minute of the run of minutes back at baseline. People's mitigatedAt is separate. */
   recoveredAt?: string;
-  /** When the "steady" finding suggested Resolved; it is suggested once. */
+  /** When the "steady" finding suggested Resolved: once per recovery, and a relapse withdraws it. */
   steadySuggestedAt?: string;
   relapses?: number;
   /** The start as reported, kept the first time the onset moved startedAt earlier. */
@@ -104,6 +110,11 @@ export type MetricsCheck = {
   versions?: { id: string; number?: number; requests: number; failed: number }[];
   /** Checks made for this incident; the watch stops at a cap. */
   checks: number;
+  /**
+   * The count of checks when the move to monitoring restarted a watch that had reached its cap: the
+   * cap then counts from here, so the watch can see the recovery hold.
+   */
+  capFrom?: number;
 };
 
 /**
@@ -124,6 +135,11 @@ export type ImpactMetrics = {
   simulated?: true;
   /** Either source said its numbers were sampled, so they are estimates. */
   sampled?: true;
+  /**
+   * Only part of the window could be read (the call budget, the deadline, the data's retention),
+   * so the count stops at `to`, before the window's planned end.
+   */
+  partial?: true;
 };
 
 export const SUSPECT_STATUSES = ["suspected", "confirmed", "ruled_out"] as const;
@@ -168,6 +184,11 @@ export type ChangeScan = {
   inputs?: string;
   /** The repositories checked; never the token. */
   repositories?: string[];
+  /** GitHub's part was the recorded stand-in. */
+  githubSimulated?: true;
+  /** Cloudflare's part (the Worker's deployments and audit log) was the recorded stand-in (#19). */
+  cloudflareSimulated?: true;
+  /** Records from before githubSimulated: GitHub's stand-in. */
   simulated?: true;
 };
 

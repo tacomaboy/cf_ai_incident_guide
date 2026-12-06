@@ -9,8 +9,8 @@ export const WORKER_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
 export const MINUTE = 60_000;
 export const SETTINGS = ["CLOUDFLARE_READ_TOKEN", "CLOUDFLARE_READ_ACCOUNT_ID", "CLOUDFLARE_WORKERS"];
-export const FULL_FEATURES = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
-export const REDUCED_FEATURES = { datetimeMinute: false, scriptVersion: false, coloCode: false, wallTime: false };
+export const FULL_FEATURES = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true, sampleInterval: true };
+export const REDUCED_FEATURES = { datetimeMinute: false, scriptVersion: false, coloCode: false, wallTime: false, sampleInterval: false };
 
 const FILTER = "filter: { scriptName: $script, datetime_geq: $start, datetime_lt: $end }";
 
@@ -29,11 +29,11 @@ function analyticsQuery(operation, nodes) {
 }
 
 // As in src/worker/signals/graphql.ts
-export function seriesQuery({ datetimeMinute }) {
+export function seriesQuery({ datetimeMinute, sampleInterval }) {
   const time = datetimeMinute ? "datetimeMinute" : "datetime";
   return analyticsQuery("IncidentGuideSeries", [
     `workersInvocationsAdaptive(limit: 5000, ${FILTER}, orderBy: [${time}_ASC]) {
-        sum { requests errors }
+        sum { requests errors }${sampleInterval ? "\n        avg { sampleInterval }" : ""}
         dimensions { ${time} }
       }`,
   ]);
@@ -62,6 +62,7 @@ export const TIME_SETTINGS_QUERY = `query IncidentGuideSettings($accountTag: str
 
 export const TELEMETRY_KEYS = {
   service: "$metadata.service",
+  type: "$metadata.type",
   error: "$metadata.error",
   path: "$workers.event.request.path",
   status: "$workers.event.response.status",
@@ -78,17 +79,21 @@ function serviceFilter(worker) {
 }
 
 // As in src/worker/signals/telemetry.ts
+const INVOCATIONS = { key: TELEMETRY_KEYS.type, operation: "eq", type: "string", value: "cf-worker-event" };
+
+// As in src/worker/signals/telemetry.ts
 export function seriesBody(window) {
   const range = timeframe(window);
   return {
     queryId: "incident-guide-series",
+    dry: true,
     timeframe: range,
     view: "calculations",
     chartType: "timeseries",
     granularity: Math.max(1, Math.ceil((range.to - range.from) / MINUTE)),
     limit: 2000,
     parameters: {
-      filters: [serviceFilter(window.worker)],
+      filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: "requests" }],
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.outcome },
@@ -102,12 +107,13 @@ export function seriesBody(window) {
 export function pathsBody(window) {
   return {
     queryId: "incident-guide-paths",
+    dry: true,
     timeframe: timeframe(window),
     view: "calculations",
     chartType: "aggregate",
     limit: 2000,
     parameters: {
-      filters: [serviceFilter(window.worker)],
+      filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: "requests" }],
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.path },
@@ -122,6 +128,7 @@ export function pathsBody(window) {
 export function exceptionsBody(window) {
   return {
     queryId: "incident-guide-exceptions",
+    dry: true,
     timeframe: timeframe(window),
     view: "events",
     limit: 20,
@@ -129,6 +136,21 @@ export function exceptionsBody(window) {
       filters: [serviceFilter(window.worker), { key: TELEMETRY_KEYS.error, operation: "exists", type: "string" }],
     },
   };
+}
+
+// As in src/worker/signals/paths.ts
+/** Keep query strings, identifiers, and credentials out of request paths. */
+export function safePath(value) {
+  if (typeof value !== "string" || !/^\/(?!\/)/.test(value)) return undefined;
+  return value.split(/[?#]/, 1)[0].split("/").map((part) => {
+    let word = part;
+    try {
+      word = decodeURIComponent(part);
+    } catch {
+      // A malformed escape keeps its "%", so the segment is redacted.
+    }
+    return /^[a-z_-]{1,40}$/i.test(word) || /^v\d{1,2}$/i.test(word) ? word : part ? "[redacted]" : "";
+  }).join("/").slice(0, 120);
 }
 
 export function parseWorkers(text) {
@@ -212,13 +234,15 @@ export function cloudflareReads(env, fetcher = fetch) {
     },
     telemetry(endpoint, body) {
       if (!["query", "keys", "values"].includes(endpoint)) return { problem: "Unsupported telemetry read" };
+      // Cloudflare saves a query's run and results on the account unless it is a dry run.
+      if (endpoint === "query" && body?.dry !== true) return { problem: "Workers Logs queries must be dry runs" };
       return read(`${account}/workers/observability/telemetry/${endpoint}`, { body });
     },
   };
 }
 
 export function unknownFields(data) {
-  const fields = ["datetimeMinute", "scriptVersion", "coloCode", "wallTimeP50", "wallTimeP99"];
+  const fields = ["datetimeMinute", "scriptVersion", "coloCode", "wallTimeP50", "wallTimeP99", "avg", "sampleInterval"];
   const errors = Array.isArray(data?.errors) ? data.errors : [];
   return fields.filter((field) => errors.some((error) =>
     typeof error?.message === "string" && /unknown|cannot query|does not exist|not (?:defined|found)|doesn't exist/i.test(error.message)
@@ -261,9 +285,19 @@ export async function checkCloudflareAccess(env, { fetcher = fetch, now = Date.n
     .map((key) => `${key} ${Number.isFinite(limits?.[key]) ? limits[key] : "unavailable"}`);
   note(Boolean(limits) && !settings.data?.errors?.length && shownLimits.every((item) => !item.endsWith("unavailable")),
     `Analytics limits: ${shownLimits.join(", ")}.`, true);
-  const audit = await reads.audit({ since: start, before: end, limit: 1 });
+  // The Guide asks the audit log to leave out "view" entries, as here (src/worker/changes/cloudflare.ts).
+  const auditWindow = { since: start, before: end, limit: 25 };
+  let audit = await reads.audit({ ...auditWindow, "action_type.not": "view" });
+  const filterRefused = audit.problem === "HTTP 400";
+  if (filterRefused) {
+    note(false, "Audit log refused the action_type.not=view filter. The Guide retries without it, using one more call.");
+    audit = await reads.audit(auditWindow);
+  }
   const auditReadable = Array.isArray(audit.data?.result);
   note(auditReadable, `Audit log: ${auditReadable ? "read one page." : `${audit.problem ?? "Unexpected response"}. Check Audit Logs Read.`}`);
+  if (auditReadable && !filterRefused && audit.data.result.some((entry) => entry?.action?.type === "view")) {
+    note(false, "Audit log returned view entries despite action_type.not=view. The Guide drops them in code, but they use up its pages.");
+  }
 
   for (const worker of workers) {
     for (const endpoint of ["deployments", "versions"]) {
@@ -275,6 +309,13 @@ export async function checkCloudflareAccess(env, { fetcher = fetch, now = Date.n
       const variables = { script: worker, start, end };
       let reply = await reads.graphql(build(FULL_FEATURES), variables);
       const missing = unknownFields(reply.data);
+      const fullAccepted = !reply.problem && !reply.data?.errors?.length;
+      if (label === "series") {
+        // Without avg { sampleInterval } the Guide can't mark sampled minutes as estimates.
+        const refused = missing.includes("avg") || missing.includes("sampleInterval");
+        const verdict = fullAccepted ? "accepted, so sampled minutes are marked." : refused ? "refused, so sampled minutes aren't marked." : "not confirmed.";
+        note(fullAccepted, `${worker} Analytics avg { sampleInterval }: ${verdict}`, true);
+      }
       if (missing.length) {
         note(false, `${worker} Analytics ${label} refused ${missing.join(", ")}. Trying the documented fields.`, true);
         reply = await reads.graphql(build(REDUCED_FEATURES), variables);
@@ -283,7 +324,7 @@ export async function checkCloudflareAccess(env, { fetcher = fetch, now = Date.n
       const readable = Array.isArray(rows) && !reply.data?.errors?.length;
       note(readable, `${worker} Analytics ${label}: ${readable ? `${rows.length} rows in the last hour.` : `${reply.problem ?? "Query refused or missing data"}. Check Account Analytics Read.`}`);
     }
-    for (const key of [TELEMETRY_KEYS.path, TELEMETRY_KEYS.status, TELEMETRY_KEYS.version, TELEMETRY_KEYS.outcome]) {
+    for (const key of [TELEMETRY_KEYS.path, TELEMETRY_KEYS.status, TELEMETRY_KEYS.version, TELEMETRY_KEYS.outcome, TELEMETRY_KEYS.type]) {
       const result = await reads.telemetry("keys", {
         from: Date.parse(start),
         to: Date.parse(end),
@@ -294,6 +335,29 @@ export async function checkCloudflareAccess(env, { fetcher = fetch, now = Date.n
       const found = Array.isArray(result.data?.result) && result.data.result.some((entry) => entry?.key === key);
       note(found, `${worker} Logs ${key}: ${found ? "found." : `${result.problem ?? "missing"}. Check that the Worker has recent logs and review Workers Observability access.`}`, true);
     }
+    // The Logs series and paths count invocation logs only ($metadata.type cf-worker-event), and
+    // count every outcome but ok and a client disconnect as failed: show what the account uses.
+    const values = async (key) => {
+      const result = await reads.telemetry("values", {
+        key, type: "string", timeframe: { from: Date.parse(start), to: Date.parse(end) }, filters: [serviceFilter(worker)], limit: 50,
+      });
+      const found = Array.isArray(result.data?.result)
+        ? result.data.result.map((entry) => entry?.value).filter((value) => typeof value === "string" && /^[\w-]{1,40}$/.test(value))
+        : undefined;
+      return { problem: result.problem, found };
+    };
+    const types = await values(TELEMETRY_KEYS.type);
+    const invocations = Boolean(types.found?.includes("cf-worker-event"));
+    const seen = types.found?.length ? ` (saw ${types.found.join(", ")})` : "";
+    note(invocations, `${worker} Logs ${TELEMETRY_KEYS.type}: ${invocations ? "cf-worker-event found." : `${types.problem ?? `no cf-worker-event${seen}`}. Without invocation logs (invocation_logs = false) there is no response status, and the Logs series and paths come back empty.`}`, true);
+    const outcomes = await values(TELEMETRY_KEYS.outcome);
+    note(Boolean(outcomes.found?.length), `${worker} Logs ${TELEMETRY_KEYS.outcome} values: ${outcomes.found?.length ? outcomes.found.join(", ") : outcomes.problem ?? "none in the last hour"}.`, true);
+    // One small query as the Guide sends it, to confirm Cloudflare ran it dry and saved nothing.
+    const probe = await reads.telemetry("query", exceptionsBody({ worker, from: start, to: end }));
+    const run = probe.data?.result?.run;
+    if (run?.dry === true) note(true, `${worker} Logs query: ran dry (run.dry is true), so nothing was saved on the account.`);
+    else if (run?.dry === false) note(false, `${worker} Logs query: Cloudflare saved the query run (run.dry is false). The Guide's reads must change nothing.`);
+    else note(false, `${worker} Logs query: ${probe.problem ?? "the response has no run.dry"}, so the dry run is unconfirmed.`, true);
     links.push(...dashboardLinks(reads.accountId, worker));
   }
   links.push(

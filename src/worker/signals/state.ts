@@ -45,6 +45,11 @@ function checkCap(metrics: Pick<MetricsCheck, "simulated">): number {
   return metrics.simulated ? WATCH.MAX_CHECKS_SIMULATED : WATCH.MAX_CHECKS;
 }
 
+/** Whether the watch made all its checks, counted from where the move to monitoring restarted it (capFrom). */
+export function watchCapped(metrics: Pick<MetricsCheck, "checks" | "simulated" | "capFrom">): boolean {
+  return metrics.checks - (metrics.capFrom ?? 0) >= checkCap(metrics);
+}
+
 function knownTarget(metrics: MetricsCheck | undefined, target: CloudflareTarget): boolean {
   return (!metrics?.worker || metrics.worker === target.worker) &&
     (!metrics?.worker || !!metrics.simulated === (target.source === "simulated"));
@@ -135,6 +140,7 @@ export function applySignalsRead(
     simulated: simulated ? true : undefined,
     source,
     phase: (sameTarget ? previous?.phase : undefined) ?? "none",
+    risingSince: undefined,
     currentRate: latest ? rate(latest) : undefined,
     topPaths: [...breakdown.paths].sort((a, b) => b.failed - a.failed).slice(0, 3),
     versions: [...breakdown.versions].sort((a, b) => b.failed - a.failed).slice(0, 5),
@@ -184,6 +190,8 @@ export function applySignalsRead(
     metrics.peakRate = undefined;
     metrics.peakAt = undefined;
     metrics.recoveredAt = undefined;
+    // Steady belongs to a recovery: a new onset withdraws it.
+    metrics.steadySuggestedAt = undefined;
     metrics.relapses = 0;
     impactMetrics = undefined;
 
@@ -204,9 +212,16 @@ export function applySignalsRead(
   if (!onset) {
     const sameInputs = sameTarget && previous?.inputs === inputs;
     const posted = (kind: SignalKind) => sameInputs && incident.signals.some((signal) => signal.kind === kind && signal.worker === worker);
-    metrics.phase = found.kind === "already_elevated" ? "already_elevated" : "none";
-    metrics.baselineRate = found.kind === "no_spike" ? found.baselineRate ?? undefined : undefined;
+    // Until the read reaches RUN_MIN minutes past the reported start, those minutes can't be
+    // judged: no spike isn't a finding yet (an incident opened as the errors began).
+    const unread = Date.parse(end) < Math.floor(Date.parse(startedAt) / MINUTE_MS) * MINUTE_MS + ONSET.RUN_MIN * MINUTE_MS;
+    metrics.phase = found.kind === "already_elevated" ? "already_elevated"
+      : found.kind === "rising" ? "rising"
+      : unread ? undefined
+      : "none";
+    metrics.baselineRate = found.kind === "no_spike" || found.kind === "rising" ? found.baselineRate ?? undefined : undefined;
     metrics.baselineRequestsPerMin = undefined;
+    if (found.kind === "rising") metrics.risingSince = found.at;
     if (found.kind === "already_elevated") {
       const peak = activeMinutes.reduce((highest, bucket) => rate(bucket) > rate(highest) ? bucket : highest);
       metrics.peakAt = peak.minute;
@@ -215,7 +230,7 @@ export function applySignalsRead(
     } else {
       metrics.peakAt = found.kind === "no_spike" ? found.peakAt : undefined;
       metrics.peakRate = found.kind === "no_spike" ? found.peakRate : undefined;
-      if (found.kind === "no_spike" && !posted(found.kind)) {
+      if (found.kind === "no_spike" && !unread && !posted(found.kind)) {
         add(found.kind, found.peakAt, found.peakRate, found.baselineRate ?? 0, noSpikeSummary(summary, found, series));
       }
     }
@@ -245,6 +260,9 @@ export function applySignalsRead(
         metrics.phase = "elevated";
         metrics.relapses = (metrics.relapses ?? 0) + 1;
         metrics.recoveredAt = undefined;
+        // The steady suggestion was for the recovery that just ended: the watch goes on, and
+        // a later recovery that holds gets one of its own.
+        metrics.steadySuggestedAt = undefined;
         add("relapse", relapseAt, relapseRate, baselineRate, relapseSummary(summary, {
           at: relapseAt, rate: relapseRate, baselineRate, recoveredAt,
         }));
@@ -294,7 +312,7 @@ export function applySignalsRead(
   if (impactMetrics && onset && impactMetrics.from > onset) detail.push("Impact covers the minutes available in this read.");
   if (read.partial && !read.notes.length) detail.push("Cloudflare returned partial data.");
   detail.push(...read.notes);
-  if (metrics.checks >= checkCap(metrics)) detail.push("Stopped watching; ask the Guide to check again");
+  if (watchCapped(metrics)) detail.push("Stopped watching; ask the Guide to check again");
   metrics.detail = detail.join(" ");
 
   const signals = capSignals([...incident.signals, ...added]);
@@ -309,12 +327,19 @@ export function applySignalsRead(
   };
 }
 
-/** Seconds until the next poll, or null when the watch has ended. */
+/**
+ * Seconds until the next poll, or null when the watch has ended. Steady ends it only while the
+ * recovery holds: after a relapse the watch polls again.
+ */
 export function nextWatchDelay(incident: Incident, { now, demo }: { now: Date; demo: boolean }): number | null {
   const { metrics } = incident;
   if (!metrics || incident.status === "resolved" || metrics.status === "skipped" ||
-      metrics.steadySuggestedAt || metrics.checks >= checkCap(metrics)) return null;
-  if (metrics.phase === "elevated" || metrics.phase === "recovered") return demo ? WATCH.ACTIVE_DEMO_S : WATCH.ACTIVE_S;
+      (metrics.phase === "recovered" && metrics.steadySuggestedAt) || watchCapped(metrics)) return null;
+  // Rising errors, or reported minutes not read in full yet, are settled within a minute or so.
+  const settled = Math.floor(Date.parse(incident.startedAt) / MINUTE_MS) * MINUTE_MS + (ONSET.RUN_MIN + ONSET.LAG_MIN) * MINUTE_MS;
+  if (metrics.phase === "elevated" || metrics.phase === "recovered" || metrics.phase === "rising" || now.getTime() < settled) {
+    return demo ? WATCH.ACTIVE_DEMO_S : WATCH.ACTIVE_S;
+  }
   const opened = Date.parse(incident.detectedAt ?? metrics.reportedStart ?? incident.startedAt);
   const nextPoll = now.getTime() + WATCH.QUIET_S * 1_000;
   return nextPoll <= opened + WATCH.QUIET_FOR_MIN * MINUTE_MS ? WATCH.QUIET_S : null;

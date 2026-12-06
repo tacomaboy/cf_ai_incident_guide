@@ -46,11 +46,21 @@ test("falls back to user token verification and reduced analytics, and reports m
       const { keyNeedle } = JSON.parse(init.body);
       return v4(keyNeedle.value.endsWith(".path") ? [{ key: keyNeedle.value }] : []);
     }
+    if (url.pathname.endsWith("/telemetry/values")) {
+      const { key } = JSON.parse(init.body);
+      return v4(key === "$metadata.type" ? [{ value: "cf-worker-event" }, { value: "cf-worker" }] : [{ value: "ok" }, { value: "canceled" }]);
+    }
+    if (url.pathname.endsWith("/telemetry/query")) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.dry, true);
+      return v4({ run: { id: "run", dry: true }, events: { events: [] } });
+    }
     assert.equal(init.method, "GET");
     if (url.pathname.includes("/accounts/") && url.pathname.endsWith("/tokens/verify")) return new Response(null, { status: 403 });
     if (url.pathname.endsWith("/user/tokens/verify")) return v4({ status: "active" });
     if (url.pathname.endsWith("/logs/audit")) {
-      assert.equal(url.searchParams.get("limit"), "1");
+      assert.equal(url.searchParams.get("limit"), "25");
+      assert.equal(url.searchParams.get("action_type.not"), "view");
       assert.ok(url.searchParams.has("before"));
       return v4([]);
     }
@@ -65,6 +75,12 @@ test("falls back to user token verification and reduced analytics, and reports m
   assert.ok(result.lines.every(({ ok, optional }) => ok || optional));
   assert.ok(result.lines.some(({ ok, text }) => !ok && text.includes("refused datetimeMinute")));
   assert.ok(result.lines.some(({ ok, text }) => !ok && text.includes("scriptVersion.id")));
+  // The query the Guide sends ran dry, and the account's event types and outcomes are shown.
+  assert.ok(result.lines.some(({ ok, text }) => ok && text.includes("ran dry (run.dry is true)")));
+  assert.ok(result.lines.some(({ ok, text }) => ok && text.includes("$metadata.type: cf-worker-event found.")));
+  assert.ok(result.lines.some(({ ok, text }) => ok && text.includes("$workers.outcome values: ok, canceled.")));
+  // The full series query, with avg { sampleInterval }, was refused for datetimeMinute.
+  assert.ok(result.lines.some(({ ok, text }) => !ok && text.includes("avg { sampleInterval }: not confirmed.")));
   assert.ok(result.links.every(({ url }) => url.startsWith("https://dash.cloudflare.com/")));
 });
 
@@ -124,11 +140,38 @@ test("check:cloudflare exits 1 when the read token is the deploy token, without 
   assert.ok(!run.output.includes(env.CLOUDFLARE_READ_TOKEN));
 });
 
+test("reports a FIX when the audit log refuses the view filter or still returns views", async () => {
+  const fixes = async (audit) => {
+    const result = await checkCloudflareAccess(env, {
+      fetcher: async (url, init) => {
+        const { pathname } = url;
+        if (pathname.endsWith("/tokens/verify")) return v4({ status: "active" });
+        if (pathname.endsWith("/graphql")) return graphql({ workersInvocationsAdaptive: [], byStatus: [] });
+        if (pathname.endsWith("/logs/audit")) return audit(url.searchParams.has("action_type.not"));
+        if (pathname.endsWith("/deployments")) return v4({ deployments: [] });
+        if (pathname.endsWith("/versions")) return v4({ items: [] });
+        if (pathname.endsWith("/telemetry/query")) return v4({ run: { id: "run", dry: JSON.parse(init.body).dry } });
+        return v4([]);
+      },
+    });
+    return result.lines.filter(({ ok, optional }) => !ok && !optional).map(({ text }) => text);
+  };
+  assert.deepEqual(await fixes((filtered) => filtered ? new Response(null, { status: 400 }) : v4([])), [
+    "Audit log refused the action_type.not=view filter. The Guide retries without it, using one more call.",
+  ]);
+  assert.deepEqual(await fixes(() => v4([{ id: "a", action: { type: "view" } }])), [
+    "Audit log returned view entries despite action_type.not=view. The Guide drops them in code, but they use up its pages.",
+  ]);
+  assert.deepEqual(await fixes(() => v4([{ id: "a", action: { type: "update" } }])), []);
+});
+
 test("does not send a mutation or an unlisted request", async () => {
   const reads = cloudflareReads(env, () => assert.fail("Unexpected fetch"));
   assert.ok(reads.graphql("mutation ChangeSettings { viewer }").problem);
   assert.ok(reads.script("acme-checkout", "settings").problem);
   assert.ok(reads.telemetry("saved", {}).problem);
+  // A query that isn't a dry run would be saved on the account.
+  assert.ok(reads.telemetry("query", { queryId: "incident-guide-series" }).problem);
 });
 
 const good = "12345678-1234-1234-1234-123456789012";

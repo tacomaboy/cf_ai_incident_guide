@@ -57,16 +57,14 @@ import { changePlan, scanInputs } from "../changes/config";
 import { findChanges, scanWhere, type ScanResult } from "../changes/scan";
 import { scanAnchor } from "../changes/score";
 import { GitHubError } from "../changes/types";
-import { readSignals } from "../signals/check";
+import { readImpact, readSignals } from "../signals/check";
 import { CHECK_DEADLINE_MS, cloudflareClient, MAX_CALLS_PER_CHECK } from "../signals/cloudflare-api";
 import { metricsInputs, metricsPlan, type MetricsPlan } from "../signals/config";
 import { clock, metricsAnswer, signalMarkdown, signalNotice } from "../signals/findings";
-import { readInvocationSeries } from "../signals/graphql";
 import { dashboardLinks } from "../signals/links";
-import { computeImpact, fillMinutes, ONSET } from "../signals/onset";
+import { ONSET } from "../signals/onset";
 import { simulatedCloudflare, simulatedFaultAt } from "../signals/simulated";
-import { applySignalsRead, nextWatchDelay, WATCH } from "../signals/state";
-import { readLogSeries } from "../signals/telemetry";
+import { applySignalsRead, nextWatchDelay, watchCapped } from "../signals/state";
 import { CloudflareError, type CloudflareClient, type CloudflareTarget, type RawSignalsRead } from "../signals/types";
 import { channelSettings } from "../channels/config";
 import { eventsBetween } from "../channels/events";
@@ -204,6 +202,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private metricsRunKey: string | null = null;
   /** The inputs changed while a check ran, so it looks once more. */
   private metricsAgain = false;
+  /** The running check will say how it went (someone asked), so a second request joining it doesn't say it again. */
+  private metricsRunAsked = false;
   /** Seconds Cloudflare asked to wait (a 429's retry-after) before the next poll. */
   private metricsBackoffS = 0;
   /** The last read applied (metricsRepeatKey, and when it started), for the repeat guard. In memory: a restart reads again. */
@@ -278,11 +278,17 @@ export class IncidentAgent extends Agent<Env, Incident> {
    *
    * A new service or start time books a look for recent changes (#17), and so does a new metric
    * onset (#19), whichever path wrote it. A new service, a start a person moved (not the one the
-   * onset moved) and the move to monitoring book a metrics check. It is checked here rather than
-   * in commit() because Workflow callbacks and the metrics check write the record directly.
+   * onset moved) and the move to monitoring book a metrics check; the move to monitoring also
+   * restarts a watch that stopped at its cap. It is checked here rather than in commit() because
+   * Workflow callbacks and the metrics check write the record directly.
    */
   override setState(next: Incident, origin?: string): void {
     const previous = this.state;
+    // The move to monitoring restarts a watch that reached its cap, for one more run of checks,
+    // so it can see the recovery hold (#19).
+    if (previous.id && previous.status !== "monitoring" && next.status === "monitoring" && next.metrics && watchCapped(next.metrics)) {
+      next = { ...next, metrics: { ...next.metrics, capFrom: next.metrics.checks } };
+    }
     const pending = next.number > 0 ? JSON.stringify(requestedResponders(next)) : "[]";
     const prior = previous.number > 0 ? JSON.stringify(requestedResponders(previous)) : "[]";
     const dashboardChanged = Boolean(next.workspace) && pending !== prior;
@@ -467,7 +473,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         statusesStated: statusesStated(typed, lastReplyText),
         mayAddActionItem: actionItemStated(typed, lastReplyText),
         impactStated: impactStated(typed, lastReplyText),
-        timeStated: (iso) => clockTimeStated(typed, iso, zone),
+        timeStated: (iso) => clockTimeStated(typed, iso, zone, new Date()),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -697,7 +703,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
     // Where it looks: the repositories, and the Worker when its Cloudflare changes are read (#19).
     const repositories = [...plan.scopes.map((scope) => scope.repo), ...(plan.cloudflare ? [plan.cloudflare.worker] : [])];
-    const about = { inputs, repositories, ...(plan.simulated ? { simulated: true as const } : {}) };
+    // Each source's stand-in on its own: the Record tab badges them apart.
+    const about = {
+      inputs,
+      repositories,
+      ...(plan.source === "simulated" ? { githubSimulated: true as const } : {}),
+      ...(plan.cloudflare?.source === "simulated" ? { cloudflareSimulated: true as const } : {}),
+    };
     const checking = `Checking ${scanWhere(plan)}`;
     this.setState({ ...current, changeScan: { status: "running", at: new Date().toISOString(), detail: checking, ...about } });
     let result: ScanResult | null = null;
@@ -848,7 +860,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (this.metricsRun) {
       if (this.metricsRunKey !== this.metricsKey(this.state)) this.metricsAgain = true;
       const running = this.metricsRun;
-      if (reason === "asked") void running.then((check) => this.reportAskedCheck(check, known));
+      if (reason === "asked" && !this.metricsRunAsked) {
+        this.metricsRunAsked = true;
+        void running.then((check) => this.reportAskedCheck(check, known));
+      }
       return running;
     }
     const run = (async () => {
@@ -860,6 +875,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       return check;
     })();
     this.metricsRun = run;
+    this.metricsRunAsked = reason === "asked";
     try {
       const check = await run;
       await this.bookNextWatch().catch((error) => console.warn("booking a metrics check failed", error));
@@ -871,6 +887,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     } finally {
       this.metricsRun = null;
       this.metricsRunKey = null;
+      this.metricsRunAsked = false;
       // Still changing: leave it to a booked check rather than looking again and again.
       if (this.metricsAgain) {
         this.metricsAgain = false;
@@ -907,7 +924,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // (a quiet finding is posted once per inputs) and keeps the simulated fault's anchor. Another
     // Worker's onset, versions and phase are dropped, so neither the read window nor the change
     // scan's anchor uses them, and a start that onset moved goes back to the reported one
-    // (startWithoutOnset); the count of checks stays.
+    // (startWithoutOnset), with its findings (withoutWorkerFindings); the count of checks stays.
     const restored = sameTarget ? undefined : startWithoutOnset(current);
     const startedAt = restored?.startedAt ?? current.startedAt;
     const kept: MetricsCheck = sameTarget
@@ -928,11 +945,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
       worker: plan.worker,
       ...(simulated ? { simulated: true as const } : {}),
       // Anchored once, before anything can move the start (simulatedFaultAt keeps a stored one).
-      ...(simulated ? { simulatedFaultAt: simulatedFaultAt({ ...current, startedAt }) } : {}),
+      ...(simulated ? { simulatedFaultAt: simulatedFaultAt({ ...current, startedAt }, new Date()) } : {}),
     };
     if (!simulated) delete running.simulated;
     const impactMetrics = current.impactMetrics?.worker === plan.worker ? current.impactMetrics : undefined;
-    this.setState({ ...current, startedAt, metrics: running, impactMetrics });
+    const dropped = sameTarget ? {} : withoutWorkerFindings(current, last?.worker);
+    this.setState({ ...current, ...dropped, startedAt, metrics: running, impactMetrics });
     const started = this.state;
     const inputs = metricsInputs(plan, started);
     const key = this.metricsKey(started);
@@ -977,6 +995,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
       return failed;
     }
 
+    // What the last read of this Worker called; another Worker's call says nothing about this one.
+    const before = sameTarget ? last.phase : null;
     const { incident: next, added } = applySignalsRead(latest, read, {
       now: new Date(),
       demo: this.demo(),
@@ -988,7 +1008,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     this.setState(next);
     this.metricsLastRead = { key: repeatKey, at: now.getTime() };
     for (const signal of added) this.notice(signalNotice(signal));
-    if (next.metrics) this.settleOpeningSignals(metricsStepDetail(next.metrics, next.timeZone));
+    if (next.metrics) this.settleOpeningSignals(next.metrics, before);
     return next.metrics;
   }
 
@@ -1004,10 +1024,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   /**
-   * Records a check that has nothing to read. Another Worker's onset, versions, phase and impact
-   * go with it (the service changed), and a start that onset moved goes back to the reported one
-   * (startWithoutOnset), so the change scan's anchor falls back to that start. The start's move
-   * books no check: the record already says the plan is skipped (metricsMayChange).
+   * Records a check that has nothing to read. Another Worker's onset, versions, phase, impact and
+   * findings go with it (the service changed; withoutWorkerFindings), and a start that onset moved
+   * goes back to the reported one (startWithoutOnset), so the change scan's anchor falls back to
+   * that start. The start's move books no check: the record already says the plan is skipped
+   * (metricsMayChange).
    */
   private noteMetricsSkipped(detail: string): MetricsCheck {
     const current = this.state;
@@ -1022,7 +1043,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       ...(reportedStart ? { reportedStart } : {}),
       ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
     };
-    this.setState({ ...current, startedAt, metrics: skipped, impactMetrics: undefined });
+    this.setState({ ...current, ...withoutWorkerFindings(current, last?.worker), startedAt, metrics: skipped, impactMetrics: undefined });
     return skipped;
   }
 
@@ -1071,16 +1092,19 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   /**
    * The opening's `signals` step was skipped (no service yet, say) and a later check has now read
-   * the metrics: the step shows that it did.
+   * the metrics: the step shows that it did. A step done before the errors could be judged (no
+   * spike yet, errors rising, or the reported minutes not read) shows what a later check found.
    */
-  private settleOpeningSignals(detail: string): void {
+  private settleOpeningSignals(metrics: MetricsCheck, before: MetricsCheck["phase"] | null): void {
     const { opening } = this.state;
-    if (!opening.steps.some((step) => step.name === "signals" && step.status === "skipped")) return;
+    const tentative = before !== null && (before === undefined || before === "none" || before === "rising") && metrics.phase !== before;
+    const stale = (step: (typeof opening.steps)[number]) =>
+      step.name === "signals" && (step.status === "skipped" || (step.status === "done" && tentative));
+    if (!opening.steps.some(stale)) return;
+    const detail = metricsStepDetail(metrics, this.state.timeZone);
     this.setJob("opening", {
       ...opening,
-      steps: opening.steps.map((step) =>
-        step.name === "signals" && step.status === "skipped" ? { name: step.name, label: step.label, status: "done", detail } : step,
-      ),
+      steps: opening.steps.map((step) => stale(step) ? { name: step.name, label: step.label, status: "done", detail } : step),
     });
   }
 
@@ -1126,7 +1150,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   /**
    * The postmortem's `snapshot` step (#19): one final read of the impact over
    * [onset, recoveredAt ?? resolvedAt), written to impactMetrics, then the record. applySignalsRead
-   * leaves a resolved incident alone, so this counts with computeImpact itself. Never throws:
+   * leaves a resolved incident alone, so this counts with readImpact itself. Never throws:
    * without it the postmortem keeps the impact the watch last measured.
    */
   async impactForPostmortem(): Promise<Incident> {
@@ -1154,18 +1178,18 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const to = Math.floor(Math.min(Number.isFinite(end) ? end : now, complete) / MINUTE_MS) * MINUTE_MS;
     if (!(to > Date.parse(onset))) return;
     const window = { worker: plan.worker, from: onset, to: new Date(to).toISOString() };
-    const client = this.metricsClient(plan, current, now);
-    const series = metrics.source === "logs" ? await readLogSeries(client, window) : await readInvocationSeries(client, window);
-    const impact = computeImpact(fillMinutes(series.buckets, window.from, window.to), window);
+    // Read in chunks, so a long incident isn't cut at a row limit; a count that stops short says so.
+    const read = await readImpact(this.metricsClient(plan, current, now), window, metrics.source ?? "metrics");
 
     const latest = this.state;
     if (latest.metrics?.onset !== onset || latest.metrics.worker !== plan.worker) return;
     const impactMetrics: ImpactMetrics = {
-      ...impact,
-      source: series.source,
+      ...read.impact,
+      source: read.source,
       worker: plan.worker,
       ...(plan.source === "simulated" ? { simulated: true as const } : {}),
-      ...(series.sampled ? { sampled: true as const } : {}),
+      ...(read.sampled ? { sampled: true as const } : {}),
+      ...(read.partial ? { partial: true as const } : {}),
     };
     this.setState({ ...latest, impactMetrics });
   }
@@ -1546,7 +1570,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       statusesStated: statusesStated(message.text, ""),
       mayAddActionItem: actionItemStated(message.text, ""),
       impactStated: impactStated(message.text, ""),
-      timeStated: (iso) => clockTimeStated(message.text, iso, this.state.timeZone ?? "UTC"),
+      timeStated: (iso) => clockTimeStated(message.text, iso, this.state.timeZone ?? "UTC", Number.isFinite(at.getTime()) ? at : new Date()),
     });
   }
 
@@ -2101,9 +2125,22 @@ function startWithoutOnset(incident: Incident): { startedAt: string; reportedSta
   return { startedAt: incident.startedAt, ...(last?.reportedStart ? { reportedStart: last.reportedStart } : {}) };
 }
 
-/** Whether the watch has made as many checks as it may (failed ones count); nextWatchDelay stops there too. */
-function watchCapped(metrics: Pick<MetricsCheck, "checks" | "simulated">): boolean {
-  return metrics.checks >= (metrics.simulated ? WATCH.MAX_CHECKS_SIMULATED : WATCH.MAX_CHECKS);
+/**
+ * The record without a Worker's findings, once its onset is dropped (the service changed): its
+ * signals, and the timeline findings they wrote (the same minute, with text the signal's summary
+ * starts with: the summary less its advice), so the record, the prompts and the postmortem don't
+ * keep one service's onset for another. A later read of that Worker posts them again.
+ */
+function withoutWorkerFindings(incident: Incident, worker: string | undefined): Pick<Incident, "signals" | "timeline"> {
+  const dropped = worker ? incident.signals.filter((signal) => signal.worker === worker) : [];
+  if (!dropped.length) return { signals: incident.signals, timeline: incident.timeline };
+  const wrote = (entry: TimelineEntry) =>
+    entry.source === "cloudflare" && entry.kind === "finding" &&
+    dropped.some((signal) => signal.at === entry.at && signal.summary.startsWith(entry.text));
+  return {
+    signals: incident.signals.filter((signal) => signal.worker !== worker),
+    timeline: incident.timeline.filter((entry) => !wrote(entry)),
+  };
 }
 
 /**
@@ -2130,6 +2167,10 @@ function metricsStepDetail(metrics: MetricsCheck, timeZone?: string): string {
       return metrics.recoveredAt ? `Errors on ${worker} are back at baseline since ${clock(metrics.recoveredAt, timeZone)}` : `Errors on ${worker} recovered`;
     case "already_elevated":
       return `Errors on ${worker} were already elevated at the start of the read`;
+    case "rising":
+      return metrics.risingSince ? `Errors on ${worker} rising since ${clock(metrics.risingSince, timeZone)}; confirming` : `Errors on ${worker} rising; confirming`;
+    case undefined:
+      return `Reading ${worker}; the reported minutes aren't in yet`;
     default:
       return `No sustained error spike on ${worker}`;
   }

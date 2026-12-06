@@ -166,7 +166,11 @@ export function cloudflareClient(
       }
       return payload.data as T;
     },
-    telemetry<T>(endpoint: TelemetryEndpoint, body: TelemetryBody) {
+    async telemetry<T>(endpoint: TelemetryEndpoint, body: TelemetryBody) {
+      // Cloudflare stores a query's run and results on the account unless it is a dry run.
+      if (endpoint === "query" && !("dry" in body && body.dry === true)) {
+        throw new CloudflareError("query", "Workers Logs queries must be dry runs, so nothing is saved on the account.");
+      }
       return v4<T>("POST", `/workers/observability/telemetry/${endpoint}`, body);
     },
   };

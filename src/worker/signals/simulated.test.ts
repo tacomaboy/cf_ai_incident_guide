@@ -52,6 +52,13 @@ describe("simulated Cloudflare", () => {
     })).toBe(iso(0));
   });
 
+  it("anchors a start in the current minute early enough for the first read to call the onset", () => {
+    // Reported at 14:05:40 with no time: the read ends at 14:03, so the fault starts by 14:00.
+    expect(simulatedFaultAt({ startedAt: "2026-12-06T14:05:40.000Z" }, new Date("2026-12-06T14:05:40.000Z"))).toBe(iso(-1));
+    // A start 5 minutes back leaves the usual four minutes before it.
+    expect(simulatedFaultAt({ startedAt: "2026-12-06T14:05:40.000Z" }, new Date("2026-12-06T14:10:40.000Z"))).toBe(iso(0));
+  });
+
   it("stitches baseline, fault and recovery in a half-open GraphQL window", async () => {
     const data = await client(3).graphql<SeriesData>(GRAPHQL_OPERATIONS.series, "", variables(-30, 6));
     const rows = data.viewer.accounts[0]!.workersInvocationsAdaptive!;

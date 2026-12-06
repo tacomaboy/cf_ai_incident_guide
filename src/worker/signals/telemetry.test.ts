@@ -16,6 +16,10 @@ const keys = TELEMETRY_KEYS;
 function clientFor(...responses: Response[]) {
   const fetcher = vi.fn<typeof fetch>();
   for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  return clientWith(fetcher);
+}
+
+function clientWith(fetcher: typeof fetch) {
   return cloudflareClient({
     source: "cloudflare", accountId: "a".repeat(32), token: "fake-read-token", worker: window.worker, service: "checkout",
   }, { maxCalls: 8, deadline: 30_000, now: () => 0, fetcher });
@@ -49,19 +53,25 @@ describe("Workers Logs query bodies", () => {
     for (const body of [series, paths, exceptions]) {
       expect(body.timeframe).toEqual({ from, to });
       expect(body.parameters.filters[0]).toEqual({ key: keys.service, operation: "eq", type: "string", value: window.worker });
+      // A dry run: Cloudflare doesn't save the query's run or results on the account.
+      expect(body.dry).toBe(true);
     }
-    expect(series).toMatchObject({ queryId: "incident-guide-series", view: "calculations", granularity: 3 });
+    // Requests are invocation logs only, not every console.log line.
+    for (const body of [series, paths]) {
+      expect(body.parameters.filters[1]).toEqual({ key: keys.type, operation: "eq", type: "string", value: "cf-worker-event" });
+    }
+    expect(series).toMatchObject({ queryId: "incident-guide-series", dry: true, view: "calculations", granularity: 3 });
     expect(series.parameters.calculations).toEqual([{ operator: "count", alias: "requests" }]);
     expect(series.parameters.groupBys).toEqual([
       { type: "string", value: keys.outcome },
       { type: "number", value: keys.status },
     ]);
-    expect(paths).toMatchObject({ queryId: "incident-guide-paths", view: "calculations", chartType: "aggregate" });
+    expect(paths).toMatchObject({ queryId: "incident-guide-paths", dry: true, view: "calculations", chartType: "aggregate" });
     expect(paths.parameters.groupBys).toEqual([
       { type: "string", value: keys.path },
       { type: "number", value: keys.status },
     ]);
-    expect(exceptions).toMatchObject({ queryId: "incident-guide-exceptions", view: "events", limit: 20 });
+    expect(exceptions).toMatchObject({ queryId: "incident-guide-exceptions", dry: true, view: "events", limit: 20 });
     expect(exceptions.parameters.filters[1]).toEqual({ key: keys.error, operation: "exists", type: "string" });
   });
 });
@@ -89,6 +99,36 @@ describe("Workers Logs response parsing", () => {
         { minute: "2026-12-06T14:01:00.000Z", requests: 8, failed: 8 },
       ],
     });
+  });
+
+  it("counts a client disconnect as success unless it ended with a 5xx, as GraphQL does", async () => {
+    const client = clientFor(calculation({ series: [{ time: from, data: [
+      aggregate(5, { [keys.outcome]: "canceled", [keys.status]: 200 }),
+      aggregate(2, { [keys.outcome]: "responseStreamDisconnected" }),
+      aggregate(3, { [keys.outcome]: "canceled", [keys.status]: 503 }),
+      aggregate(1, { [keys.outcome]: "exceededCpu" }),
+      aggregate(1, { [keys.outcome]: "somethingNew" }),
+    ] }] }));
+    expect((await readLogSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 12, failed: 5 }]);
+  });
+
+  it("counts invocation logs only, so console.log lines add no requests to the series or a path", async () => {
+    // A stand-in that applies the type filter the way Workers Logs does: a log line carries the
+    // path and the outcome but no response status.
+    const rows = [
+      { type: "cf-worker-event", ...aggregate(4, { [keys.outcome]: "ok", [keys.path]: "/checkout", [keys.status]: 200 }) },
+      { type: "cf-worker-event", ...aggregate(1, { [keys.outcome]: "exception", [keys.path]: "/checkout", [keys.status]: 500 }) },
+      { type: "cf-worker", ...aggregate(15, { [keys.outcome]: "ok", [keys.path]: "/checkout" }) },
+    ];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const type = body.parameters.filters.find((filter: { key: string }) => filter.key === keys.type)?.value;
+      const kept = rows.filter((row) => !type || row.type === type).map(({ type: _type, ...row }) => row);
+      return body.view === "events" ? envelope({ events: { events: [] } }) : calculation({ aggregates: kept, series: [{ time: from, data: kept }] });
+    });
+    const client = clientWith(fetcher);
+    expect((await readLogSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 5, failed: 1 }]);
+    expect((await readLogScope(client, window)).paths).toEqual([{ path: "/checkout", requests: 5, failed: 1 }]);
   });
 
   it("sums paths and HTTP statuses and redacts the three most common distinct exceptions", async () => {
@@ -128,31 +168,33 @@ describe("Workers Logs response parsing", () => {
     expect(redactLogText).toHaveBeenCalledWith("timeout for first@example.test");
   });
 
-  it("redacts request paths and caps them at 120 characters, counting paths that differ only there as one", async () => {
-    // The real redaction: anyone can send a path, so it is treated like exception text.
-    const { redactLogText: real } = await vi.importActual<typeof import("./findings")>("./findings");
-    const stub = vi.mocked(redactLogText).getMockImplementation();
-    vi.mocked(redactLogText).mockImplementation(real);
-    try {
-      const long = `/search/${"q".repeat(200)}`;
-      const client = clientFor(
-        calculation({ aggregates: [
-          aggregate(3, { [keys.path]: "/users/ann@example.test/orders/12345678", [keys.status]: 500 }),
-          aggregate(2, { [keys.path]: "/users/bob@example.test/orders/87654321", [keys.status]: 500 }),
-          aggregate(1, { [keys.path]: "/from/192.0.2.1/ed9e99b2-5ecd-4a2e-ae82-b844c2ae0f93", [keys.status]: 200 }),
-          aggregate(1, { [keys.path]: long, [keys.status]: 200 }),
-        ] }),
-        envelope({ events: { events: [] } }),
-      );
-      const { paths } = await readLogScope(client, window);
-      expect(paths).toEqual([
-        { path: "/users/[redacted]/orders/[redacted]", requests: 5, failed: 5 },
-        { path: "/from/[redacted]/[redacted]", requests: 1, failed: 0 },
-        { path: long.slice(0, 120), requests: 1, failed: 0 },
-      ]);
-    } finally {
-      vi.mocked(redactLogText).mockImplementation(stub!);
-    }
+  it("keeps only plain words of a request path, counting paths that differ only in the rest as one", async () => {
+    // Anyone can send a path, and a segment can carry a reset token, an id or an encoded email.
+    vi.mocked(redactLogText).mockClear();
+    const client = clientFor(
+      calculation({ aggregates: [
+        aggregate(3, { [keys.path]: "/users/ann@example.test/orders/12345678", [keys.status]: 500 }),
+        aggregate(2, { [keys.path]: "/users/bob%40example.test/orders/87654321?coupon=SAVE10", [keys.status]: 500 }),
+        aggregate(1, { [keys.path]: "/from/192.0.2.1/ed9e99b2-5ecd-4a2e-ae82-b844c2ae0f93", [keys.status]: 200 }),
+        aggregate(4, { [keys.path]: "/reset/3fa9c1e2b7d84a6f9e0c5b1a2d3e4f5a", [keys.status]: 500 }),
+        aggregate(2, { [keys.path]: "/reset/0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e#done", [keys.status]: 500 }),
+        aggregate(1, { [keys.path]: "/magic-link/Zx81kQpLm2RtY7vW9nB4", [keys.status]: 200 }),
+        aggregate(1, { [keys.path]: `/search/${"q".repeat(200)}`, [keys.status]: 200 }),
+        aggregate(1, { [keys.path]: "/api/v2/Cart_items", [keys.status]: 200 }),
+        aggregate(1, { [keys.path]: "https://evil.example/login", [keys.status]: 200 }),
+      ] }),
+      envelope({ events: { events: [] } }),
+    );
+    const { paths } = await readLogScope(client, window);
+    expect(paths).toEqual([
+      { path: "/users/[redacted]/orders/[redacted]", requests: 5, failed: 5 },
+      { path: "/from/[redacted]/[redacted]", requests: 1, failed: 0 },
+      { path: "/reset/[redacted]", requests: 6, failed: 6 },
+      { path: "/magic-link/[redacted]", requests: 1, failed: 0 },
+      { path: "/search/[redacted]", requests: 1, failed: 0 },
+      { path: "/api/v2/Cart_items", requests: 1, failed: 0 },
+    ]);
+    expect(redactLogText).not.toHaveBeenCalled();
   });
 
   it("keeps exceptions when the path read fails and reports the missing breakdowns", async () => {

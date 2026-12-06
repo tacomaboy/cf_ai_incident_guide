@@ -97,9 +97,25 @@ describe("Cloudflare deployment candidates", () => {
     expect(requests).toContainEqual({
       path: `${script}/deployments`, query: { since: iso(0), until: iso(10), per_page: 100 },
     });
+    // Cloudflare leaves out "view" entries, so reads don't fill the pages.
     expect(requests).toContainEqual({
-      path: "/logs/audit", query: { since: iso(0), before: iso(10), limit: 500, direction: "desc" },
+      path: "/logs/audit", query: { since: iso(0), before: iso(10), limit: 500, direction: "desc", "action_type.not": "view" },
     });
+  });
+
+  it("reads the audit log again without the view filter when Cloudflare refuses it", async () => {
+    const { client, requests } = fakeClient((path, query) => {
+      if (path === `${script}/deployments`) return envelope({ deployments: [] });
+      if (path === `${script}/versions`) return envelope({ items: [] });
+      if (path === "/logs/audit" && query["action_type.not"]) throw new CloudflareError("http", "Cloudflare returned HTTP 400.", { status: 400 });
+      if (path === "/logs/audit") return envelope([audit("kept"), audit("viewed", { action: { type: "view", result: "success", time: iso(5) } })]);
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links).list(worker, since, Date.parse(iso(10)));
+    // The views are still dropped, in code.
+    expect(result.candidates.map(({ ref }) => ref)).toEqual(["config kept"]);
+    expect(result.partial).toBe(false);
+    expect(requests.filter(({ path }) => path === "/logs/audit").map(({ query }) => query["action_type.not"])).toEqual(["view", undefined]);
   });
 
   it("chooses the new version in a 10% split and identifies the following rollback", () => {

@@ -1,4 +1,5 @@
 import { redactLogText } from "./findings";
+import { safePath } from "./paths";
 import {
   TELEMETRY_KEYS,
   TELEMETRY_QUERY_IDS,
@@ -29,18 +30,25 @@ function serviceFilter(worker: string): TelemetryFilter {
   return { key: TELEMETRY_KEYS.service, operation: "eq", type: "string", value: worker };
 }
 
+/**
+ * Only invocation logs: a count over every row would add each console.log line as a request, and
+ * those rows carry the path but no response status.
+ */
+const INVOCATIONS: TelemetryFilter = { key: TELEMETRY_KEYS.type, operation: "eq", type: "string", value: "cf-worker-event" };
+
 /** Granularity is the number of buckets, so one bucket per minute uses the window length. */
 export function seriesBody(window: ReadWindow): TelemetryQueryBody {
   const range = timeframe(window);
   return {
     queryId: TELEMETRY_QUERY_IDS.series,
+    dry: true,
     timeframe: range,
     view: "calculations",
     chartType: "timeseries",
     granularity: Math.max(1, Math.ceil((range.to - range.from) / MINUTE_MS)),
     limit: 2000,
     parameters: {
-      filters: [serviceFilter(window.worker)],
+      filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: COUNT_ALIAS }],
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.outcome },
@@ -53,12 +61,13 @@ export function seriesBody(window: ReadWindow): TelemetryQueryBody {
 export function pathsBody(window: ReadWindow): TelemetryQueryBody {
   return {
     queryId: TELEMETRY_QUERY_IDS.paths,
+    dry: true,
     timeframe: timeframe(window),
     view: "calculations",
     chartType: "aggregate",
     limit: 2000,
     parameters: {
-      filters: [serviceFilter(window.worker)],
+      filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: COUNT_ALIAS }],
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.path },
@@ -72,6 +81,7 @@ export function pathsBody(window: ReadWindow): TelemetryQueryBody {
 export function exceptionsBody(window: ReadWindow): TelemetryQueryBody {
   return {
     queryId: TELEMETRY_QUERY_IDS.exceptions,
+    dry: true,
     timeframe: timeframe(window),
     view: "events",
     limit: 20,
@@ -109,6 +119,9 @@ function matchingEvents(row: TelemetryAggregate): number | undefined {
   if (nonnegative(row?.value)) return row.value;
 }
 
+/** Outcomes Cloudflare's metrics count as success: ok, and the client disconnecting. */
+const NOT_FAILED = new Set(["ok", "canceled", "responseStreamDisconnected"]);
+
 export async function readLogSeries(client: CloudflareClient, window: ReadWindow): Promise<MetricSeries> {
   const body = seriesBody(window);
   const response = await client.telemetry<TelemetryQueryResponse>("query", body);
@@ -129,7 +142,7 @@ export async function readLogSeries(client: CloudflareClient, window: ReadWindow
       const hasOutcome = typeof outcome === "string" && outcome.length > 0;
       if (requests === undefined || (!hasOutcome && status === undefined)) continue;
       bucket.requests += requests;
-      if ((hasOutcome && outcome !== "ok") || (status !== undefined && status >= 500)) bucket.failed += requests;
+      if ((hasOutcome && !NOT_FAILED.has(outcome)) || (status !== undefined && status >= 500)) bucket.failed += requests;
       if (nonnegative(row.sampleInterval) && row.sampleInterval > 1) sampled = true;
       minutes.set(start, bucket);
     }
@@ -146,10 +159,9 @@ function pathStats(aggregates: TelemetryAggregate[] | undefined) {
     if (requests === undefined) continue;
     const status = httpStatus(row);
     if (status !== undefined) statuses.set(status, (statuses.get(status) ?? 0) + requests);
-    // Anyone can send a request path, and it can carry an email or an id, so it is redacted and
-    // capped at 120 characters like exception text. Paths that differ only there count as one.
-    const raw = group(row, TELEMETRY_KEYS.path);
-    const path = typeof raw === "string" ? redactLogText(raw) : "";
+    // Anyone can send a request path, and it can carry an email, an id or a token, so only plain
+    // words are kept (safePath). Paths that differ only in the rest count as one.
+    const path = safePath(group(row, TELEMETRY_KEYS.path));
     if (!path) continue;
     const stat = paths.get(path) ?? { path, requests: 0, failed: 0 };
     stat.requests += requests;

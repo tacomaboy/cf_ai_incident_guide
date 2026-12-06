@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as script from "../../../scripts/check-cloudflare.mjs";
 import { scopeQuery, seriesQuery } from "./graphql";
+import { safePath } from "./paths";
 import { exceptionsBody, pathsBody, seriesBody } from "./telemetry";
 import type { GraphQLFeatures, ReadWindow } from "./types";
 
@@ -8,11 +9,12 @@ import type { GraphQLFeatures, ReadWindow } from "./types";
 // (scripts/check-cloudflare.mjs), so a check passes only for what the Guide really asks.
 
 /** Every combination of the optional fields, from all on to the documented set. */
-const combinations: GraphQLFeatures[] = Array.from({ length: 16 }, (_, bits) => ({
+const combinations: GraphQLFeatures[] = Array.from({ length: 32 }, (_, bits) => ({
   datetimeMinute: Boolean(bits & 1),
   scriptVersion: Boolean(bits & 2),
   coloCode: Boolean(bits & 4),
   wallTime: Boolean(bits & 8),
+  sampleInterval: Boolean(bits & 16),
 }));
 
 const windows: ReadWindow[] = [
@@ -22,7 +24,7 @@ const windows: ReadWindow[] = [
 
 describe("the scripts' copies of the query builders", () => {
   it("uses the same feature sets", () => {
-    expect(script.FULL_FEATURES).toEqual(combinations[15]);
+    expect(script.FULL_FEATURES).toEqual(combinations[31]);
     expect(script.REDUCED_FEATURES).toEqual(combinations[0]);
   });
 
@@ -38,6 +40,16 @@ describe("the scripts' copies of the query builders", () => {
       [script.exceptionsBody, exceptionsBody],
     ] as const) {
       expect(JSON.stringify(copy(window))).toBe(JSON.stringify(original(window)));
+    }
+  });
+
+  it("redacts request paths the same way", () => {
+    for (const path of [
+      "/checkout", "/api/v2/Cart_items?x=1#y", "/reset/3fa9c1e2b7d84a6f9e0c5b1a2d3e4f5a", "/u/a%40b.com/orders",
+      "/bad/%E0%A4%A", "/caf%C3%A9", "//evil.example", "https://evil.example/a", "/a.b/12/x-y_", "", 42, undefined,
+      `/${"long-".repeat(30)}`,
+    ]) {
+      expect(script.safePath(path)).toBe(safePath(path));
     }
   });
 });

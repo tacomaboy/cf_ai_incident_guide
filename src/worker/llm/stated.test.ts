@@ -1540,4 +1540,22 @@ describe("clockTimeStated (#19)", () => {
     expect(clockTimeStated("resolved at 2 pm", "2026-12-06T20:00:00.000Z", "UTC")).toBe(false);
     expect(clockTimeStated("anything", "not a time", "UTC")).toBe(false);
   });
+
+  it("reads a clock time in UTC when the message names UTC", () => {
+    expect(clockTimeStated("It was resolved at 19:52 UTC, please resolve", at, "America/Chicago")).toBe(true);
+    expect(clockTimeStated("fixed 19:52Z", at, "America/Chicago")).toBe(true);
+    expect(clockTimeStated("fixed at 19:52 GMT", at, "America/Chicago")).toBe(true);
+    // Without UTC named, 19:52 is Chicago's 19:52.
+    expect(clockTimeStated("fixed at 19:52", at, "America/Chicago")).toBe(false);
+  });
+
+  it("reads a time some minutes or hours before the message", () => {
+    const now = new Date("2026-12-06T20:12:30.000Z");
+    expect(clockTimeStated("We fixed it 20 minutes ago, please resolve the incident", at, "America/Chicago", now)).toBe(true);
+    expect(clockTimeStated("recovered about 21 mins ago", at, "America/Chicago", now)).toBe(true);
+    expect(clockTimeStated("fixed an hour ago", "2026-12-06T19:12:00.000Z", "America/Chicago", now)).toBe(true);
+    expect(clockTimeStated("We fixed it 5 minutes ago", at, "America/Chicago", now)).toBe(false);
+    // With no clock to count from, a relative time isn't read.
+    expect(clockTimeStated("We fixed it 20 minutes ago", at, "America/Chicago")).toBe(false);
+  });
 });

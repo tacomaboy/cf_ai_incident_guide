@@ -4,6 +4,7 @@ import { formatDateTime } from "./api";
 
 const PHASE_LABELS: Record<NonNullable<MetricsCheck["phase"]>, string> = {
   none: "No spike detected",
+  rising: "Rising",
   elevated: "Elevated",
   already_elevated: "Already elevated",
   recovered: "Recovered",
@@ -34,10 +35,13 @@ function SignalItem({ signal, startedAt }: { signal: Signal; startedAt: string }
   );
 }
 
-/** The Record tab's measured impact. Until the metrics find the recovery it is a running total. */
-export function MeasuredImpactFact({ metrics, impactMetrics }: Pick<Incident, "metrics" | "impactMetrics">) {
+/**
+ * The Record tab's measured impact. Until the metrics find the recovery, or the incident is
+ * resolved (the postmortem's final read ends it there), it is a running total.
+ */
+export function MeasuredImpactFact({ metrics, impactMetrics, status }: Pick<Incident, "metrics" | "impactMetrics" | "status">) {
   if (!impactMetrics) return null;
-  const ongoing = metrics?.phase === "elevated" && !metrics.recoveredAt;
+  const ongoing = status !== "resolved" && metrics?.phase === "elevated" && !metrics.recoveredAt;
   return (
     <div className="fact measured-impact">
       <dt>{ongoing ? "Measured impact so far" : "Measured impact"}</dt>

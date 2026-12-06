@@ -242,6 +242,7 @@ export function metricsAnswer(incident: Incident): string {
   const context = { source: metrics.source, simulated: !!metrics.simulated };
   const phase = {
     none: "No sustained spike found",
+    rising: "Errors rising, too few minutes yet to call it an onset",
     elevated: "Errors elevated",
     recovered: "Errors recovered",
     already_elevated: "Errors already elevated at the start of the read",
@@ -288,13 +289,19 @@ function redactIpv6(text: string): string {
 }
 
 /**
- * Remove identifying log text (exception messages, request paths) before storing or showing it.
- * An email's local part stops at "/", so a path keeps its segments before the address.
+ * Remove identifying log text (exception messages) before storing or showing it, best effort:
+ * emails (also percent-encoded), IP addresses, UUIDs, JWTs, bearer tokens and Stripe-style keys,
+ * long opaque tokens with a digit, card numbers and runs of 6 or more digits. An email's local part
+ * stops at "/", so a path keeps its segments before the address. Request paths use safePath.
  */
 export function redactLogText(text: string): string {
   const redacted = "[redacted]";
-  return redactIpv6(text.replace(/[\p{L}\p{N}_.!#$%&'*+=?^`{|}~-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, redacted))
+  return redactIpv6(text.replace(/[\p{L}\p{N}_.!#$%&'*+=?^`{|}~-]+(?:@|%40)[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, redacted))
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, redacted)
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, redacted)
+    .replace(/\b(?:Bearer\s+|(?:sk|pk|rk)_(?:live|test)_)[\w.-]+/gi, redacted)
+    .replace(/(?<![\w-])(?=[\w-]*\d)[\w-]{20,}/g, redacted)
+    .replace(/\b\d(?:[ -]?\d){12,18}\b/g, redacted)
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, redacted)
     .replace(/\d{6,}/g, redacted)
     .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ")

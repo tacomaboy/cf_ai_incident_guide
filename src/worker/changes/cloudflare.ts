@@ -169,7 +169,14 @@ async function readAudit(
   within: (time: string | undefined) => boolean,
   context: CloudflareChangeContext,
 ): Promise<ChangeList> {
-  const query = { since, before, limit: AUDIT_PAGE, direction: "desc" };
+  // Views are dropped below anyway; asking Cloudflare to leave them out keeps reads from filling
+  // the two pages. An API that refuses the filter (a 400) is asked once more without it.
+  let filtered = true;
+  const read = (cursor?: string) => client.get<AuditLogResponse>("/logs/audit", {
+    since, before, limit: AUDIT_PAGE, direction: "desc",
+    ...(filtered ? { "action_type.not": "view" } : {}),
+    ...(cursor ? { cursor } : {}),
+  });
   const entries = new Map<string, AuditEntry>();
   const candidates = () => auditCandidates([...entries.values()], context);
   let cursor: string | undefined;
@@ -177,7 +184,13 @@ async function readAudit(
   for (let page = 0; page < 2; page++) {
     let response: AuditLogResponse;
     try {
-      response = await client.get<AuditLogResponse>("/logs/audit", cursor ? { ...query, cursor } : query);
+      try {
+        response = await read(cursor);
+      } catch (error) {
+        if (page > 0 || !filtered || !(error instanceof CloudflareError && error.status === 400)) throw error;
+        filtered = false;
+        response = await read(cursor);
+      }
     } catch (error) {
       // A token without Audit Logs Read gets a 403 every time: that is a note, not a limit, so the
       // scan isn't partial for it. Losing a later page does cut the list short.

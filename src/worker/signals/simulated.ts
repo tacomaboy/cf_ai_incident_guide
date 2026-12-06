@@ -1,5 +1,6 @@
 import type { Incident } from "../../shared/incident";
 import fixtureJson from "./fixtures/checkout-5xx.json";
+import { ONSET } from "./onset";
 import { CloudflareError, GRAPHQL_OPERATIONS, TELEMETRY_KEYS, TELEMETRY_QUERY_IDS } from "./types";
 import type {
   ApiEnvelope,
@@ -41,9 +42,16 @@ const SCRIPT = `/workers/scripts/${SIMULATED_WORKER}`;
 type TimedMinute = { at: number; row: FixtureMinute };
 type LogRow = FixtureMinute["logs"][number];
 
-/** Keep the initial anchor when metrics or a person later move the start. */
-export function simulatedFaultAt(incident: Pick<Incident, "startedAt" | "metrics">): string {
-  return incident.metrics?.simulatedFaultAt ?? iso(Math.floor(Date.parse(incident.startedAt) / MINUTE) * MINUTE - 4 * MINUTE);
+/**
+ * Keep the initial anchor when metrics or a person later move the start. The fault starts four
+ * whole minutes before the start; with the check's `now`, no later than the first read can call an
+ * onset (LAG_MIN + RUN_MIN minutes back), so a report with no time, or the current minute, finds it.
+ */
+export function simulatedFaultAt(incident: Pick<Incident, "startedAt" | "metrics">, now?: Date): string {
+  if (incident.metrics?.simulatedFaultAt) return incident.metrics.simulatedFaultAt;
+  const anchor = Math.floor(Date.parse(incident.startedAt) / MINUTE) * MINUTE - 4 * MINUTE;
+  const readable = now ? Math.floor(now.getTime() / MINUTE) * MINUTE - (ONSET.LAG_MIN + ONSET.RUN_MIN) * MINUTE : anchor;
+  return iso(Math.min(anchor, readable));
 }
 
 /** Replay raw API responses at the incident's fault time, capped at the supplied clock. */
@@ -125,7 +133,7 @@ export function simulatedCloudflare(options: { faultAt: string; rollbackAt?: str
       action: { ...entry.action, time: iso(anchor + offsetMin * MINUTE) },
     }));
     const direction = query.direction === "asc" ? 1 : -1;
-    const matching = entries.filter(({ action }) => inRange(action.time, query, "before", options.now))
+    const matching = entries.filter(({ action }) => inRange(action.time, query, "before", options.now) && action.type !== query["action_type.not"])
       .sort((a, b) => direction * (Date.parse(a.action.time) - Date.parse(b.action.time)));
     const start = positiveInteger(query.cursor, 0);
     const items = matching.slice(start, start + positiveInteger(query.limit, 500));

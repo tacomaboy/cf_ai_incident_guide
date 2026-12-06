@@ -1,5 +1,6 @@
 import type { ActionItem, ImpactMetrics, Incident, SuspectedChange } from "../../shared/incident";
 import { escapeMarkdown, LANDED_VERB, orderForDisplay } from "../../shared/suspects";
+import { signalMarkdown } from "../signals/findings";
 
 /**
  * Response times from the record's own times, never from the model. A figure is left undefined
@@ -117,8 +118,9 @@ function impactLines(impact: ImpactMetrics | undefined, zone: string): string[] 
   const requests = impact.requests.toLocaleString("en-US");
   const source = impact.source === "logs" ? "Workers Logs" : "Workers metrics";
   const flags = [impact.simulated && "simulated", impact.sampled && "sampled"].filter(Boolean);
+  const partial = impact.partial ? " Only this much of the window could be read." : "";
   return [
-    `${failed} of ${requests} requests failed (${impact.percentAffected.toFixed(1)}%) over ${impact.minutes} min.`,
+    `${failed} of ${requests} requests failed (${impact.percentAffected.toFixed(1)}%) over ${impact.minutes} min.${partial}`,
     "",
     `Worker ${escapeMarkdown(impact.worker)} · ${formatTime(impact.from, zone)} to ${formatTime(impact.to, zone)} · ${[source, ...flags].join(" · ")}`,
   ];
@@ -241,7 +243,13 @@ export function assemblePostmortem(
     for (const entry of sortedTimeline) {
       const author = "author" in entry ? entry.author : undefined;
       const source = author ? `${entry.source} (${author})` : entry.source;
-      const escapedText = "cell" in entry ? entry.cell : entry.text.replace(/\|/g, "\\|");
+      // A Cloudflare finding quotes request paths and exception messages from Workers Logs, which
+      // anyone sending a request can shape, so it is escaped as the feed escapes it: no link or image.
+      const escapedText = "cell" in entry
+        ? entry.cell
+        : entry.source === "cloudflare"
+          ? signalMarkdown(entry.text).replace(/(?<!\\)\|/g, "\\|")
+          : entry.text.replace(/\|/g, "\\|");
       lines.push(`| ${formatTime(entry.at, zone)} | ${entry.kind} | ${escapedText} | ${source} |`);
     }
   }

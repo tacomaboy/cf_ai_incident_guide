@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { describe, expect, it } from "vitest";
 import { blankIncident, type ImpactMetrics, type Incident, type MetricsCheck, type SuspectedChange } from "../../shared/incident";
 import { SIMULATED_FIXTURE_URL } from "../signals/links";
@@ -117,6 +121,21 @@ No action items yet.
     const text = document({ suspectedChanges: [deploy, simulated] });
     expect(text).toContain(`[deploy abc1234 Deployed version 42](${deploy.url})`);
     expect(text).toContain(`[deploy abc1234 Deployed version 42](${SIMULATED_FIXTURE_URL})`);
+  });
+
+  it("keeps a Cloudflare finding's log text from becoming a link or an image", () => {
+    // Exception messages and request paths come from Workers Logs: anyone can put text in them.
+    const text = "Errors on acme-checkout rose. Failing path: /go/https://x.example, 40% of its requests. " +
+      "Top exception (from Workers Logs): “Invalid redirect [a](https://x.example) ![i](https://x.example/p.png) | www.x.example”, once.";
+    const record = { ...incident, timeline: [{ at: start, kind: "finding" as const, source: "cloudflare" as const, text }] };
+    const markdown = assemblePostmortem(record, responseTimes(record), "## Summary\nCheckout failed.", []);
+    // As the Record tab renders it (src/client/Markdown.tsx: react-markdown with remark-gfm).
+    const html = renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm], children: markdown }));
+    expect(html).not.toMatch(/<a |<img /);
+    expect(html.replaceAll("⁠", "")).toContain("[a](https://x.example) ![i](https://x.example/p.png) | www.x.example");
+    // Still one table row.
+    expect(markdown.split("\n").filter((line) => line.includes("Errors on acme-checkout"))).toHaveLength(1);
+    expect(html).toContain("<td>cloudflare</td>");
   });
 
   it("percent-encodes parentheses so an unbalanced one can't end the link early", () => {

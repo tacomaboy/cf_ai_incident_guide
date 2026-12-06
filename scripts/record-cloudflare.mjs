@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { buildEnv, fixesSoFar, parseArgs } from "./check-channels.mjs";
 import {
   MINUTE, WORKER_NAME, FULL_FEATURES, REDUCED_FEATURES, TELEMETRY_KEYS,
-  cloudflareReads, credentialProblem, exceptionsBody, seriesBody, seriesQuery, unknownFields,
+  cloudflareReads, credentialProblem, exceptionsBody, safePath, seriesBody, seriesQuery, unknownFields,
 } from "./check-cloudflare.mjs";
 
 const FIXTURE = new URL("../src/worker/signals/fixtures/checkout-5xx.json", import.meta.url);
@@ -51,14 +51,6 @@ function checkedRows({ reply, rows }, label) {
   }
   if (rows.length >= 5000) throw new Error(`${label} hit the 5,000-row limit. Record a shorter run.`);
   return rows;
-}
-
-/** Keep query strings, identifiers, and credentials out of request paths. */
-function safePath(value) {
-  if (typeof value !== "string" || !/^\/(?!\/)/.test(value)) return undefined;
-  return value.split(/[?#]/, 1)[0].split("/").map((part) =>
-    /^[a-z._-]{1,40}$/i.test(part) && !part.includes(".") ? part : part ? "[redacted]" : "",
-  ).join("/").slice(0, 120);
 }
 
 function groupsOf(row) {

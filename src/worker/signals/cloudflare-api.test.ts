@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALL_TIMEOUT_MS, CF_API, cloudflareClient, type CloudflareBudget } from "./cloudflare-api";
-import { GRAPHQL_OPERATIONS, TELEMETRY_QUERY_IDS, type LiveCloudflareTarget, type TelemetryEndpoint } from "./types";
+import { GRAPHQL_OPERATIONS, TELEMETRY_QUERY_IDS, type LiveCloudflareTarget, type TelemetryEndpoint, type TelemetryQueryBody } from "./types";
 
 const NOW = Date.parse("2026-12-06T14:30:00.000Z");
 const TOKEN = "FAKE_TOKEN_DO_NOT_USE_123";
@@ -47,7 +47,7 @@ describe("Cloudflare read transport", () => {
     }
     await expect(client.graphql(SERIES, QUERY, VARIABLES)).resolves.toEqual(data);
     await expect(
-      client.telemetry("query", { queryId: TELEMETRY_QUERY_IDS.series, timeframe, view: "calculations", parameters: { filters: [] } }),
+      client.telemetry("query", { queryId: TELEMETRY_QUERY_IDS.series, dry: true, timeframe, view: "calculations", parameters: { filters: [] } }),
     ).resolves.toEqual(ENVELOPE);
     await expect(client.telemetry("keys", { ...timeframe })).resolves.toEqual(ENVELOPE);
     await expect(client.telemetry("values", { key: "$metadata.service", type: "string", timeframe })).resolves.toEqual(ENVELOPE);
@@ -82,6 +82,10 @@ describe("Cloudflare read transport", () => {
       await expect(client.get(path)).rejects.toMatchObject({ name: "CloudflareError" });
     }
     await expect(client.telemetry("delete" as TelemetryEndpoint, {})).rejects.toMatchObject({ name: "CloudflareError" });
+    // A query that isn't a dry run would save its run and results on the account.
+    const saved: TelemetryQueryBody = { queryId: TELEMETRY_QUERY_IDS.series, timeframe: { from: NOW - 60_000, to: NOW }, view: "calculations", parameters: { filters: [] } };
+    await expect(client.telemetry("query", saved)).rejects.toMatchObject({ kind: "query" });
+    await expect(client.telemetry("query", { ...saved, dry: false })).rejects.toMatchObject({ kind: "query" });
     await expect(client.graphql(SERIES, "mutation { change }", VARIABLES)).rejects.toMatchObject({ kind: "query" });
     await expect(client.graphql(SERIES, `${QUERY}\nmutation { change }`, VARIABLES)).rejects.toMatchObject({ kind: "query" });
     expect(fetcher).not.toHaveBeenCalled();

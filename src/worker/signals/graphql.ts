@@ -18,6 +18,8 @@ import {
 type Feature = keyof GraphQLFeatures;
 
 const MINUTE_MS = 60_000;
+/** The most rows one node returns (its `limit`); a series that reaches it was cut short. */
+export const ROW_LIMIT = 5000;
 const FILTER = "filter: { scriptName: $script, datetime_geq: $start, datetime_lt: $end }";
 /** The feature each optional field name (as GraphQL errors name it) belongs to. */
 const OPTIONAL_FIELDS = new Map<string, Feature>([
@@ -27,9 +29,11 @@ const OPTIONAL_FIELDS = new Map<string, Feature>([
   ["coloCode", "coloCode"],
   ["wallTimeP50", "wallTime"],
   ["wallTimeP99", "wallTime"],
+  ["avg", "sampleInterval"],
+  ["sampleInterval", "sampleInterval"],
 ]);
 /** What the schema accepted so far in this isolate; a field it refused by name stays off. */
-let features: GraphQLFeatures = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
+let features: GraphQLFeatures = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true, sampleInterval: true };
 
 function analyticsQuery(operation: GraphQLOperation, nodes: string[]): string {
   return `query ${operation}($accountTag: string!, $script: string!, $start: Time!, $end: Time!) {
@@ -42,11 +46,11 @@ function analyticsQuery(operation: GraphQLOperation, nodes: string[]): string {
 }
 
 /** The series query's text is shared with the script drift test. */
-export function seriesQuery({ datetimeMinute }: GraphQLFeatures): string {
+export function seriesQuery({ datetimeMinute, sampleInterval }: GraphQLFeatures): string {
   const time = datetimeMinute ? "datetimeMinute" : "datetime";
   return analyticsQuery(GRAPHQL_OPERATIONS.series, [
     `workersInvocationsAdaptive(limit: 5000, ${FILTER}, orderBy: [${time}_ASC]) {
-        sum { requests errors }
+        sum { requests errors }${sampleInterval ? "\n        avg { sampleInterval }" : ""}
         dimensions { ${time} }
       }`,
   ]);
@@ -70,17 +74,23 @@ export function scopeQuery({ scriptVersion, coloCode, wallTime }: GraphQLFeature
 }
 
 /**
- * The optional features to leave out of the retry after `error`, or none to rethrow it. A GraphQL
- * error naming optional fields leaves out just those; one naming no field leaves out every
- * optional field still on; one naming only other fields, or any other error, leaves out nothing.
+ * The optional features to leave out of the retry after `error`, or undefined to rethrow it. A
+ * GraphQL error naming optional fields leaves out just those. One naming no field leaves out every
+ * optional field still on except `keep` (so the retry may be the same query). One naming only
+ * other fields, or any other error, is rethrown.
  */
-function refusedFeatures(selected: GraphQLFeatures, error: unknown): { off: Feature[]; named: boolean } {
+function refusedFeatures(
+  selected: GraphQLFeatures,
+  error: unknown,
+  keep: readonly Feature[],
+): { off: Feature[]; named: boolean } | undefined {
   // `fields` is set only when Cloudflare's GraphQL answered with errors.
-  if (!(error instanceof CloudflareError) || error.kind !== "query" || !error.fields) return { off: [], named: false };
+  if (!(error instanceof CloudflareError) || error.kind !== "query" || !error.fields) return undefined;
   const on = (Object.keys(selected) as Feature[]).filter((feature) => selected[feature]);
-  if (!error.fields.length) return { off: on, named: false };
+  if (!error.fields.length) return { off: on.filter((feature) => !keep.includes(feature)), named: false };
   const named = new Set(error.fields.flatMap((field) => OPTIONAL_FIELDS.get(field) ?? []));
-  return { off: on.filter((feature) => named.has(feature)), named: true };
+  const off = on.filter((feature) => named.has(feature));
+  return off.length ? { off, named: true } : undefined;
 }
 
 function without(selected: GraphQLFeatures, off: readonly Feature[]): GraphQLFeatures {
@@ -91,22 +101,24 @@ function without(selected: GraphQLFeatures, off: readonly Feature[]): GraphQLFea
  * A query with the features the schema has accepted, and at most one retry when the schema
  * refuses optional fields. Fields the errors named stay off for this isolate. Errors that name no
  * field may have nothing to do with the schema (a passing fault, a limit sent as a GraphQL
- * error), so that retry drops every optional field for this read only: a working documented query
- * wouldn't show the full one was refused.
+ * error), so that retry drops the optional fields other than `keep` for this read only: a working
+ * documented query wouldn't show the full one was refused.
  */
 async function readAnalytics<T>(
   client: CloudflareClient,
   { worker, from, to }: ReadWindow,
   operation: GraphQLOperation,
   query: (fields: GraphQLFeatures) => string,
+  keep: readonly Feature[] = [],
 ): Promise<T> {
   const variables = { accountTag: client.accountId, script: worker, start: from, end: to };
   const selected = features;
   try {
     return await client.graphql<T>(operation, query(selected), variables);
   } catch (error) {
-    const { off, named } = refusedFeatures(selected, error);
-    if (!off.length) throw error;
+    const refused = refusedFeatures(selected, error, keep);
+    if (!refused) throw error;
+    const { off, named } = refused;
     // Another read may have turned other fields off meanwhile; they stay off.
     const retry = without(features, off);
     if (named) features = retry;
@@ -123,9 +135,18 @@ function counts(row: InvocationRow): { requests: number; failed: number } | unde
   if (nonnegative(requests) && nonnegative(errors)) return { requests, failed: errors };
 }
 
+/**
+ * The per-minute series. An error naming no field keeps `datetimeMinute` on the retry: nothing
+ * says the schema refused it, and `datetime` rows are per second, so the row limit would cut the
+ * window short. A series that reaches the row limit (oldest first, so its newest minutes are
+ * missing) is thrown, never returned as complete: check.ts then reads Workers Logs.
+ */
 export async function readInvocationSeries(client: CloudflareClient, window: ReadWindow): Promise<MetricSeries> {
-  const data = await readAnalytics<SeriesData>(client, window, GRAPHQL_OPERATIONS.series, seriesQuery);
+  const data = await readAnalytics<SeriesData>(client, window, GRAPHQL_OPERATIONS.series, seriesQuery, ["datetimeMinute"]);
   const rows = data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
+  if (Array.isArray(rows) && rows.length >= ROW_LIMIT) {
+    throw new CloudflareError("bad_response", "Cloudflare returned its 5,000-row limit, so the newest minutes were cut off.");
+  }
   const from = Date.parse(window.from);
   const to = Date.parse(window.to);
   const minutes = new Map<number, MinuteBucket>();

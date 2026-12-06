@@ -105,6 +105,10 @@ export function findOnset(buckets: readonly MinuteBucket[], { searchFrom, end }:
     }
   }
 
+  // A run still open at the end of the read: errors are rising, but too few minutes were read to
+  // call it an onset yet (an incident opened within minutes of the first errors).
+  if (run) return { kind: "rising", at: run.first.minute, rate: rate(run.first), baselineRate: run.baseline.rate, count: run.count };
+
   const initial = totals(activeMinutes.slice(0, ONSET.MIN_BASELINE_ACTIVE));
   const initialRate = initial.failed / initial.requests;
   if (activeMinutes.length >= ONSET.MIN_BASELINE_ACTIVE && initialRate >= ONSET.ABS_RISE) {

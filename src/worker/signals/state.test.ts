@@ -182,6 +182,49 @@ describe("applySignalsRead", () => {
     expect(applySignalsRead(steady.incident, read(recovered, 0, 50 + held + 1), watching).added).toEqual([]);
   });
 
+  it("withdraws steady at a relapse and watches again, so a recovery that holds again gets its own", () => {
+    const watching = { ...context, demo: true };
+    const found = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 55), watching);
+    const steady = applySignalsRead(found.incident, read(recovered, 0, 60), watching);
+    expect(steady.added).toMatchObject([{ kind: "steady", at: at(60) }]);
+    expect(nextWatchDelay(steady.incident, { now: new Date(at(62)), demo: true })).toBeNull();
+
+    // Errors come back at 62 and are back at baseline from 70.
+    const back = (i: number) => i >= 62 && i < 70 ? 220 : recovered(i);
+    const relapsed = applySignalsRead(steady.incident, read(back, 0, 68), { ...watching, now: new Date(at(70)) });
+    expect(relapsed.added).toMatchObject([{ kind: "relapse", at: at(62) }]);
+    expect(relapsed.incident.metrics).toMatchObject({ phase: "elevated", relapses: 1, steadySuggestedAt: undefined });
+    expect(nextWatchDelay(relapsed.incident, { now: new Date(at(70)), demo: true })).toBe(30);
+
+    const again = applySignalsRead(relapsed.incident, read(back, 0, 75), { ...watching, now: new Date(at(77)) });
+    expect(again.added).toMatchObject([{ kind: "recovery", at: at(70) }]);
+    const holds = applySignalsRead(again.incident, read(back, 0, 80), { ...watching, now: new Date(at(82)) });
+    expect(holds.added).toMatchObject([{ kind: "steady", at: at(80) }]);
+    expect(holds.incident.metrics?.steadySuggestedAt).toBe(at(80));
+    expect(nextWatchDelay(holds.incident, { now: new Date(at(82)), demo: true })).toBeNull();
+  });
+
+  it("posts nothing while errors are rising or the reported minutes aren't read yet, and reads again soon", () => {
+    // Opened at 14:04 as errors began at 14:02: the read through 14:03 holds two elevated minutes.
+    const opened = incident({ startedAt: at(64), detectedAt: at(64) });
+    const early = (i: number) => i >= 62 ? 183 : 1;
+    const rising = applySignalsRead(opened, read(early), context);
+    expect(rising.added).toEqual([]);
+    expect(rising.incident.metrics).toMatchObject({ phase: "rising", risingSince: at(62) });
+    expect(nextWatchDelay(rising.incident, { now: new Date(at(66)), demo: true })).toBe(30);
+
+    // Nothing elevated yet, but the reported minutes aren't read: too soon to say there's no spike.
+    const quiet = applySignalsRead(opened, read(() => 1), context);
+    expect(quiet.added).toEqual([]);
+    expect(quiet.incident.metrics?.phase).toBeUndefined();
+    expect(nextWatchDelay(quiet.incident, { now: new Date(at(66)), demo: false })).toBe(60);
+
+    // A minute more makes a run long enough to call.
+    const onset = applySignalsRead(rising.incident, read(early, 0, 65), { ...context, now: new Date(at(67)) });
+    expect(onset.added).toMatchObject([{ kind: "onset", at: at(62) }]);
+    expect(onset.incident.metrics).toMatchObject({ phase: "elevated", risingSince: undefined });
+  });
+
   it("never posts steady in the read that found the recovery, however much it read", () => {
     const watching = { ...context, demo: true, now: new Date(at(122)) };
     const late = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 120), watching);
@@ -297,5 +340,15 @@ describe("nextWatchDelay", () => {
     const capped = applySignalsRead(beforeCap, read(spike), context).incident;
     expect(nextWatchDelay(capped, options)).toBeNull();
     expect(capped.metrics?.detail).toContain("Stopped watching; ask the Guide to check again");
+  });
+
+  it("counts the cap from where the move to monitoring restarted the watch", () => {
+    expect(nextWatchDelay(watch("elevated", { checks: 240, capFrom: 240 }), options)).toBe(60);
+    expect(nextWatchDelay(watch("elevated", { checks: 479, capFrom: 240 }), options)).toBe(60);
+    expect(nextWatchDelay(watch("elevated", { checks: 480, capFrom: 240 }), options)).toBeNull();
+    const restarted = watch("elevated", { checks: 120, capFrom: 120, simulated: true });
+    const read1 = applySignalsRead(restarted, read(spike), context).incident;
+    expect(read1.metrics?.detail).not.toContain("Stopped watching");
+    expect(nextWatchDelay(read1, options)).toBe(60);
   });
 });

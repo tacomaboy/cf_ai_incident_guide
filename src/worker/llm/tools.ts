@@ -64,7 +64,7 @@ export type ToolContext = {
   mayAddActionItem: boolean;
   /** Whether the person's latest message is about customer impact (see impactStated). */
   impactStated: boolean;
-  /** Whether the person's latest message gives this time as a clock time (see clockTimeStated). */
+  /** Whether the person's latest message gives this time: a clock time, or minutes or hours ago (see clockTimeStated). */
   timeStated: (iso: string) => boolean;
 };
 
@@ -377,7 +377,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (Date.parse(time.value) < now().getTime() - RESOLVE_PAST_SLACK_MS && !context.timeStated(time.value)) {
           return {
             ok: false,
-            error: `Nobody said it was resolved at ${time.value}. Leave \`at\` out to resolve it now, or use the time they gave.`,
+            error: `Nobody gave ${time.value} as the time it was resolved. If they gave a time, ask them for it as a clock time (e.g. 13:52) instead of resolving; if they gave none, leave \`at\` out to resolve it now.`,
           };
         }
         const beforeStart = startsAfter(current, time.value);

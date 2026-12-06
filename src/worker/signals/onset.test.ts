@@ -65,9 +65,17 @@ describe("onset", () => {
 
   it("ignores a blip and excludes the freshest minute", () => {
     const buckets = series([bucket(40, 180), bucket(41, 180), bucket(43, 180), bucket(44, 180), bucket(45, 180)]);
-    expect(onset(buckets, 45).kind).toBe("no_spike");
+    expect(onset(buckets, 45)).toMatchObject({ kind: "rising", at: at(43), count: 2 });
     expect(onset(buckets, 46)).toMatchObject({ kind: "onset", at: at(43) });
-    expect(onset(buckets, 46, 44).kind).toBe("no_spike");
+    expect(onset(buckets, 46, 44)).toMatchObject({ kind: "rising", at: at(44), count: 2 });
+  });
+
+  it("calls errors rising, not a missing spike, while the run reaching the end of the read is too short", () => {
+    // An incident opened within minutes of the first errors: two elevated minutes read so far.
+    const buckets = series([bucket(43, 180), bucket(44, 180)]);
+    expect(onset(buckets, 45)).toEqual({ kind: "rising", at: at(43), rate: 0.18, baselineRate: 0.001, count: 2 });
+    // A run that ended before the end of the read was a blip.
+    expect(onset(series([bucket(42, 180), bucket(43, 180)]), 45).kind).toBe("no_spike");
   });
 
   it("requires sufficient baseline traffic to start a run", () => {

@@ -19,16 +19,28 @@ function unlinked(channels: ChannelHealth[], id: string): string {
     : "Not connected";
 }
 
-/** What the last look for changes did, in a line. */
-function scanLine(incident: Incident): string {
-  const scan = incident.changeScan;
+/** What the last look for changes did, in a line. A running scan's detail names the sources it reads. */
+function scanLine(scan: Incident["changeScan"]): string {
   if (!scan) return "Not checked yet.";
-  if (scan.status === "running") return "Checking GitHub…";
+  if (scan.status === "running") return `${scan.detail.replace(/[.…]$/, "")}…`;
   if (scan.status === "done") {
     const where = scan.repositories?.length ? scan.repositories.join(", ") : "GitHub";
     return `Checked ${where} at ${formatTime(scan.at)}.`;
   }
   return scan.detail;
+}
+
+/** The last look for changes, with a badge for each source that was a stand-in. */
+export function ChangeScanStatus({ scan }: { scan: Incident["changeScan"] }) {
+  // Records from before the two flags carry `simulated`, which meant GitHub's stand-in.
+  const github = scan?.githubSimulated ?? (scan?.simulated && !scan.cloudflareSimulated);
+  return (
+    <p className="muted change-scan">
+      {scanLine(scan)}
+      {github && <span className="tag-simulated">Simulated GitHub history</span>}
+      {scan?.cloudflareSimulated && <span className="tag-simulated">Simulated Cloudflare changes</span>}
+    </p>
+  );
 }
 
 export function JobSteps({ job }: { job: Job }) {
@@ -198,7 +210,7 @@ export function RecordPanel({
               <dd>{formatTime(nextUpdateDue)}</dd>
             </div>
           )}
-          <MeasuredImpactFact metrics={metrics} impactMetrics={impactMetrics} />
+          <MeasuredImpactFact metrics={metrics} impactMetrics={impactMetrics} status={status} />
         </dl>
       </section>
 
@@ -265,10 +277,7 @@ export function RecordPanel({
       <section className="panel-section">
         <h2 className="section-title">Changes worth a look</h2>
         <p className="muted">Leads to check, not confirmed causes.</p>
-        <p className="muted change-scan">
-          {scanLine(incident)}
-          {incident.changeScan?.simulated && <span className="tag-simulated">Simulated GitHub history</span>}
-        </p>
+        <ChangeScanStatus scan={incident.changeScan} />
         {incident.suspectedChanges.length === 0 ? (
           <p className="empty">None yet. The Guide checks GitHub once it knows the affected service.</p>
         ) : (
