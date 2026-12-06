@@ -858,7 +858,7 @@ const NOT_RULED_OUT = /\b(?:not|never)\s+(?:been\s+|yet\s+)?ruled\s+out\b|n't\s+
 
 /** Saying a change isn't the cause, in words that carry their own "not": "isn't it", "not the cause". */
 const NOT_IT =
-  /\b(?:not|never|isn't|wasn't|aren't|weren't)\s+(?:it|the one|(?:the |a )?(?:root )?(?:cause|culprit|problem|issue)|related|relevant|involved|to blame)\b|\b(?:didn't|did not|doesn't|does not|couldn't|could not|can't|cannot)\s+(?:have\s+)?caused?\b|\bnothing to do with\b/i;
+  /\b(?:not|never|isn't|wasn't|aren't|weren't)\s+(?:it|the one|(?:the |a )?(?:root )?(?:cause|culprit|problem|issue)|related|relevant|involved|to blame)\b|\b(?:didn't|did not|doesn't|does not|couldn't|could not|can't|cannot)\s+(?:have\s+)?caused?\b|\bnothing to do with\b/gi;
 
 /** Ruling a change out: "rule out", "unrelated". Counts only when not negated ("can't rule it out"). */
 const RULE_OUT = /\brul(?:e|ed|es|ing)\s+(?:(?:it|that|this|them|those|these|both)\s+)?out\b|\bunrelated\b|\birrelevant\b|\bred herring\b/gi;
@@ -925,23 +925,26 @@ const NOT_AN_OBJECT = new Set(
  */
 const EFFECT_WORDS = new Set(
   (
-    // Pointing words, articles and the like: "caused it", "the cause of all this".
-    "it this that these those all everything the a an our its some most much many lot lots bulk whole entire thing things what " +
+    // Pointing words, articles and the like: "caused it", "the cause of all this", "the issue at hand", "in this case".
+    "it this that these those all everything anything any the a an our its some most much many lot lots bulk whole entire thing things what " +
+    "one case situation hand root cause " +
     "of in on for to at with from behind here now today today's current " +
-    // The failure: "the 5xx errors", "the elevated error rate", "the SLO breach".
+    // The failure: "the 5xx errors", "the elevated error rate", "the SLO breach", "the 502 Bad Gateway errors".
     "incident incidents outage outages issue issues problem problems error errors errored erroring failure failures failed failing " +
-    "spike spikes spiked latency slowness slow timeout timeouts regression alert alerts alarm alarms page pages degradation " +
-    "degraded downtime crash crashes crashed crashing breakage broken mess rate rates high higher elevated increase increased " +
-    "jump jumps jumped drop drops dropped decline declines declined hung hanging unavailable slo sla breach breaches " +
-    // Where it shows, and who sees it: "the payment API errors in prod", "the errors customers are seeing".
+    "spike spikes spiked latency slowness slow slowdown slowdowns timeout timeouts regression alert alerts alarm alarms page pages " +
+    "degradation degraded downtime crash crashes crashed crashing breakage broken mess bad rate rates high higher elevated increase " +
+    "increased jump jumps jumped drop drops dropped decline declines declined hung hanging unavailable slo sla breach breaches " +
+    // Where it shows, and who sees it: "the payment API errors in prod", "the errors customers are seeing",
+    // "what's happening", "the issue we're investigating", "checkout being down".
     "prod production site app http gateway service services api apis endpoint endpoints request requests call calls check checks " +
     "users customers everyone everybody people we we're we've are is was were been see sees saw seen seeing dealing " +
+    "has have had being having happening getting hitting reporting reported noticed firing breaking working investigating investigation " +
     // "caused checkout to fail", "caused the site to go down", "caused requests to time out" (see TIMED_OUT).
     "fail fails break breaks broke go goes going went down hang hangs stall stalled throw throwing return returning " +
     "second seconds minute minutes " +
     // How sure, and to whom: "caused it for sure", "caused it entirely", "was the cause all along", "caused it guys".
     "sure entirely completely fully definitely clearly certainly really actually indeed unfortunately confirmed too also " +
-    "again alone along itself right guys folks team"
+    "again alone along itself right guys folks team either anymore though"
   ).split(" "),
 );
 
@@ -1208,13 +1211,100 @@ function decide(
  */
 function statedIn(text: string, at: { start: number; end: number }, around: Around): Decision | null {
   if (NOT_RULED_OUT.test(text)) return "suspected";
-  if (NOT_IT.test(text)) return "ruled_out";
+  // A rule-out said of something else ("Confirm PR 48 and rule out the provider") is passed over.
+  // Said of this change but about another failure, time or place, it decides nothing.
+  const rulings = [...text.matchAll(NOT_IT), ...[...text.matchAll(RULE_OUT)].filter((match) => !negated(text, match.index))];
+  const ofThis = rulings.filter((match) => saidOf(text, match, at, around.effects));
+  if (ofThis.length > 0) return ofThis.some((match) => ruledOutHere(match, at, around)) ? "ruled_out" : null;
   const said = (pattern: RegExp) => [...text.matchAll(pattern)].some((match) => !negated(text, match.index));
-  if (said(RULE_OUT)) return "ruled_out";
   if (said(REOPEN)) return "suspected";
   if (NOT_THIS.test(text.slice(0, at.start))) return null;
   if (namesCause(text, at, around)) return "confirmed";
   return said(CONFIRM) || said(AS_CAUSE) ? "said_confirm" : null;
+}
+
+/** Words that may stand between a change and a rule-out said of it: "PR 48 is definitely unrelated", "PR 48 can be ruled out". */
+const RULED_BETWEEN = new Set(
+  (
+    "is was are were be been has have had can it it's itself alone also too both definitely clearly certainly really " +
+    "actually indeed totally completely entirely absolutely obviously just simply now officially safely already honestly " +
+    "pretty a an the total complete as safe fine ok okay to"
+  ).split(" "),
+);
+/** Words that may come before "rule out" with the change after it: "we can rule out PR 48", "let's rule out PR 48". */
+const RULING_LEAD = new Set([...LEAD_INS, ..."i we i've we've i'm we're let's can have has already also both safely definitely officially".split(" ")]);
+/** Words that say a rule-out has a subject of its own after a break: "so it's not it", "and is unrelated". */
+const PREDICATE = new Set("is was are were be been has have had can it it's".split(" "));
+/** Breaks after which a rule-out may stand with no words of its own: "PR 48 — unrelated", "PR 48 shipped after, so not it". */
+const LABEL_BREAK = /^(?:so|[:—–]|\s-\s)$/i;
+const EFFECT_ENDS = new RegExp(EFFECT_END.source, "gi");
+
+/**
+ * Whether a rule-out in the stretch `text` is said of the change at `at`. After the change, with
+ * only small words between: "PR 48 is definitely unrelated", "PR 48 can be ruled out", "PR 48 is
+ * safe to rule out"; or after a break, of "it" or with no subject of its own: "PR 48 shipped last
+ * week so it's not it", "PR 48 went out last night so rule it out", "PR 48 merged after the errors
+ * started and is unrelated". Before the change, as a command or by "I" or "we": "rule out PR 48",
+ * "we've ruled out PR 48", "the timeline rules out PR 48"; or of this incident's failure: "the
+ * outage has nothing to do with PR 48". Not "Confirm PR 48 and rule out the provider", "PR 48 fixed
+ * an unrelated bug", "PR 48 will be ruled out", "Sam ruled out PR 48" or "Let me rule out PR 48".
+ */
+function saidOf(text: string, match: RegExpMatchArray, at: { start: number; end: number }, effects: Set<string>): boolean {
+  const index = match.index ?? 0;
+  const end = index + match[0].length;
+  const ruling = /^rul/i.test(match[0]);
+  const it = /\bit\b/i.test(match[0]);
+  if (index < at.start) {
+    const gap = end <= at.start ? wordsOf(text.slice(end, at.start)) : [];
+    const lead = text.slice(0, index);
+    if (ruling) {
+      return (
+        gap.every((word) => word === "the" || word === "both") &&
+        (/^rules/i.test(match[0]) || wordsOf(lead).every((word) => RULING_LEAD.has(word)))
+      );
+    }
+    return gap.every((word) => ["to", "with", "from", "of", "the", "both"].includes(word)) && isEffect(lead, effects);
+  }
+  const between = text.slice(at.end, index);
+  const last = [...between.matchAll(EFFECT_ENDS)].at(-1);
+  const words = wordsOf(last ? between.slice(last.index + last[0].length) : between);
+  if (!words.every((word) => RULED_BETWEEN.has(word) || (ruling && it && RULING_LEAD.has(word)))) return false;
+  // After "and" and the like, a new subject or verb: not "PR 48 caused the outage and unrelated alerts".
+  if (last && !it && !words.some((word) => PREDICATE.has(word)) && !(words.length === 0 && LABEL_BREAK.test(last[0]))) return false;
+  // "rule out" after the change, with no "it", has an object of its own unless nothing follows: "so rule out the provider".
+  return !ruling || it || /^ruled/i.test(match[0]) || wordsOf(text.slice(end).split(EFFECT_END)[0] ?? "").length === 0;
+}
+
+/** "Rule out PR 48 as a cause" or "PR 48 is unrelated when it comes to ...": what is left says what it is about. */
+const RULED_AS = /^\s*(?:as\s+(?:(?:the|a|an|one|our)\s+)?(?:(?:root|main|real|actual|possible)\s+)?(?:cause|culprit|suspect)s?|when\s+it\s+comes)\b/i;
+/** Asides after a rule-out that don't say what it is about: "for the time being", "imo", "please"; or a reason after "given". */
+const RULED_ASIDES =
+  /\b(?:as well|for good|for the time being|for the moment|in the end|in my (?:view|opinion)|imo|imho|afaict|afaik|tbh|anyway|please|pls|plz|thanks|thx|ty|asap|as far as (?:i|we) (?:can )?(?:tell|know|see)|(?:from|off) (?:the |our )?(?:suspect )?list|on (?:the )?timing)\b|\b(?:in favou?r of|based on|given|judging by)\b.*$/gi;
+/** After a comma, a qualifier that says what a rule-out is about: "PR 48 is unrelated, at least on canary". */
+const QUALIFIER = /^,\s*(?:at\s+least|as\s+far\s+as)\s+(?!(?:i|we)\b)/i;
+
+/**
+ * Whether a rule-out said of the change at `at` is about this incident. The words before the
+ * change, or before the rule-out when it comes first, must not place it at another time or place
+ * (see ELSEWHERE): not "On canary, PR 48 is unrelated" or "Yesterday we ruled out PR 48". And what
+ * follows the rule-out (past the changes, for "rule out PR 48 and commit 3f9a2c1 ...") must be able
+ * to be this incident's failure, as for a cause (see isEffect): "PR 48 didn't cause it", "PR 48 is
+ * unrelated to the 5xx errors", "rule out PR 48 for now", but not "PR 48 didn't cause the build
+ * failure", "PR 48 was a red herring that time", "Rule out PR 48 as the cause of the memory leak"
+ * or "Ruling out PR 48 would be premature". A reason after a break is not read ("Rule out PR 48 —
+ * it shipped last week"), except a qualifier after a comma ("PR 48 is unrelated, at least on canary").
+ */
+function ruledOutHere(match: RegExpMatchArray, at: { start: number; end: number }, around: Around): boolean {
+  const { clause, start, lead, effects } = around;
+  const index = match.index ?? 0;
+  if (ELSEWHERE.test(clause.slice(lead, start + Math.min(index, at.start)))) return false;
+  let rest = clause.slice(start + index + match[0].length);
+  if (index < at.start) rest = rest.replace(CHANGES_NEXT, "");
+  rest = rest.replace(RULED_AS, "").replace(SLACK_EMOJI, " ").replace(RULED_ASIDES, " ");
+  const cut = EFFECT_END.exec(rest)?.index ?? rest.length;
+  const qualifier = QUALIFIER.exec(rest.slice(cut));
+  const qualified = qualifier ? rest.slice(cut + qualifier[0].length).split(EFFECT_END)[0] ?? "" : "";
+  return isEffect(rest.slice(0, cut), effects) && isEffect(qualified, effects);
 }
 
 /** What a change named in a clause stands in, for what it caused: see namesCause. */
@@ -1231,6 +1321,12 @@ type Around = {
 
 /** A word no effect has, standing in for a change named in what a change caused. */
 const CHANGE_MARK = "Ω";
+
+/** After a rule-out, the changes it names: "rule out [PR 48 and commit 3f9a2c1] for now", "unrelated [to PR 48]". */
+const CHANGES_NEXT = new RegExp(
+  String.raw`^\s*(?:(?:to|with|from|of)\s+)?(?:(?:both|the)\s+)*${CHANGE_MARK}(?:(?:\s|[,&+/]|\b(?:and|plus|the|both)\b)*${CHANGE_MARK})*`,
+  "i",
+);
 
 /**
  * Whether the text says the change at `at` is the cause, with nothing between them: "PR 48 was

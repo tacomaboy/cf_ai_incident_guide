@@ -730,6 +730,56 @@ describe("suspectDecisionStated", () => {
     ["v1.8.0 is a red herring", release],
     ["Rule out commit 3f9a2c1, it's unrelated", health],
     ["pr#48 is not related", pr48],
+    ["PR 48 didn't cause it", pr48],
+    ["PR 48 didn't cause the 5xx errors", pr48],
+    ["PR 48 is unrelated to the timeouts", pr48],
+    ["PR 48 has nothing to do with the outage", pr48],
+    ["PR 48 didn't cause anything", pr48],
+    ["Rule out PR 48 for now", pr48],
+    ["Rule out PR 48 as a cause", pr48],
+    ["Rule out PR 48 please", pr48],
+    ["Mark PR 48 as ruled out", pr48],
+    ["We can safely rule out PR 48", pr48],
+    ["The outage has nothing to do with PR 48", pr48],
+    // A reason after a break, even one naming another time or place, is not what it is about.
+    ["PR 48 isn't it — it shipped last week", pr48],
+    ["PR 48 isn't it since it shipped last week", pr48],
+    ["PR 48 didn't cause the outage — it went out last week", pr48],
+    ["rule out PR 48 since it went out last Tuesday", pr48],
+    ["Rule out PR 48: the errors started 2 days ago and it merged this morning", pr48],
+    ["PR 48 went out last night so rule it out", pr48],
+    ["PR 48 is unrelated because it was merged last week", pr48],
+    ["rule out PR 48 — it's only in staging", pr48],
+    ["PR 48 has nothing to do with it since it never left staging", pr48],
+    ["rule out v1.8.0 since it was released last week", release],
+    ["the health change isn't it — it merged last week", health],
+    ["PR 48 isn't it — we've seen this error before", pr48],
+    ["PR 48 is unrelated to the errors on checkout since yesterday", pr48],
+    ["PR 48 shipped last week and is unrelated", pr48],
+    // Words people add, and everyday ways of pointing at this incident.
+    ["PR 48 didn't cause it either", pr48],
+    ["PR 48 is not the cause either", pr48],
+    ["PR 48 is not the cause anymore", pr48],
+    ["PR 48 wasn't the cause though", pr48],
+    ["PR 48 is not the root cause imo", pr48],
+    ["PR 48 didn't cause it in the end", pr48],
+    ["PR 48 didn't cause the outage as far as I can tell", pr48],
+    ["PR 48 is ruled out on timing", pr48],
+    ["PR 48 is ruled out from the suspect list", pr48],
+    ["Rule out PR 48 for the time being", pr48],
+    ["PR 48 didn't cause any errors", pr48],
+    ["PR 48 has nothing to do with any of this", pr48],
+    ["PR 48 has nothing to do with what's happening", pr48],
+    ["PR 48 didn't cause the problem we're having", pr48],
+    ["PR 48 didn't cause the issue we're investigating", pr48],
+    ["PR 48 isn't related to the issue at hand", pr48],
+    ["PR 48 is a red herring for this one", pr48],
+    ["PR 48 is a red herring in this case", pr48],
+    ["PR 48 is unrelated to the root cause", pr48],
+    ["PR 48 is not related to checkout being down", pr48],
+    ["PR 48 is unrelated to the errors users are reporting", pr48],
+    ["PR 48 didn't cause the slowdown", pr48],
+    ["PR 48 is unrelated to the 502 Bad Gateway errors", pr48],
   ])("reads %j as ruling out", (message, change) => {
     expect(stated(message, change)).toBe("ruled_out");
   });
@@ -799,6 +849,14 @@ describe("suspectDecisionStated", () => {
     ["Confirm PR 48 pls", pr48],
     ["confirm PR 48 thanks", pr48],
     ["PR 48 is confirmed as well", pr48],
+    // A rule-out of something else in the same sentence leaves the confirm standing.
+    ["PR 48 caused the 5xx errors and the provider was a red herring", pr48],
+    ["The provider is a red herring and PR 48 caused it", pr48],
+    ["The provider is unrelated and PR 48 is the cause", pr48],
+    ["PR 48 is the cause so rule out the provider", pr48],
+    ["PR 48 caused it and the provider wasn't involved", pr48],
+    ["PR 48 caused it and the cart change is unrelated", pr48],
+    ["PR 48 caused the outage and an unrelated alert", pr48],
   ])("reads %j as confirming", (message, change) => {
     expect(stated(message, change)).toBe("confirmed");
   });
@@ -808,6 +866,14 @@ describe("suspectDecisionStated", () => {
     ["reopen commit 3f9a2c1", health],
     ["PR 48 isn't ruled out yet", pr48],
     ["3f9a2c1 is still a suspect", health],
+    // Another place or time in the reason doesn't stop a reopen.
+    ["PR 48 is still a suspect though it broke staging too", pr48],
+    ["Put PR 48 back on the list since yesterday's rule-out was wrong", pr48],
+    ["Put PR 48 back on the list since the canary result was bogus", pr48],
+    ["Reopen PR 48 since it was deployed last night", pr48],
+    ["PR 48 is still a suspect — it went out yesterday right before the errors", pr48],
+    ["PR 48 hasn't been ruled out since it shipped yesterday", pr48],
+    ["PR 48 is still suspected — we saw the same errors on canary", pr48],
   ])("reads %j as putting it back", (message, change) => {
     expect(stated(message, change)).toBe("suspected");
   });
@@ -841,6 +907,57 @@ describe("suspectDecisionStated", () => {
     "The build failure was caused by PR 48",
     "PR 48 is to blame for the build break",
     "confirm PR 48 as the cause of yesterday's outage",
+    // Ruling a change out of some other failure isn't ruling it out here.
+    "PR48 didn't cause the build failure",
+    "PR48 is unrelated to yesterday's incident",
+    "PR 48 has nothing to do with the flaky tests",
+    "PR 48 is not the cause of the lint errors",
+    "PR 48 wasn't to blame for the staging outage",
+    "PR 48 isn't related to the CI failures",
+    "PR 48 was ruled out for the staging failure",
+    "PR 48 is unrelated to PR 50",
+    "PR 48 was ruled out during the last outage",
+    "PR 48 was a red herring during the drill",
+    "PR 48 wasn't the culprit that time",
+    "PR 48 wasn't involved the first time",
+    "PR 48 was unrelated the other day",
+    "PR 48 was irrelevant at the time",
+    "PR 48 was a red herring last incident",
+    "PR 48 was ruled out by the last postmortem",
+    "PR 48 wasn't involved at all in the memory leak",
+    "PR 48 isn't related at all to the memory leak",
+    "PR 48 is unrelated as far as the build goes",
+    "PR 48 is irrelevant when it comes to the memory leak",
+    "PR 48 is unrelated regarding the memory leak",
+    "Rule out PR 48 as the cause of the memory leak",
+    "PR 48 is ruled out as the cause of the memory leak",
+    "PR 48 is unrelated, at least to the staging failure",
+    "PR 48 is irrelevant, at least on canary",
+    "PR 48 is unrelated, as far as the build failure goes",
+    // A rule-out said of something else, or not said at all.
+    "Confirm PR 48 and rule out the provider",
+    "Confirm PR 48 since the provider wasn't involved",
+    "PR 48 broke checkout and the DNS change had nothing to do with it",
+    "The DNS idea is irrelevant now that PR 48 is confirmed as the cause",
+    "PR 48 fixed an unrelated bug",
+    "PR 48 bundles a lot of unrelated changes",
+    "Unrelated to the outage: please review PR 48",
+    "PR 48 isn't the one I meant",
+    "Ruling out PR 48 would be premature",
+    "It's too early to rule out PR 48",
+    "Ruling out PR 48 was a mistake",
+    "Ruling out PR 48 is the wrong call",
+    "PR 48 was wrongly ruled out",
+    "Hold off on ruling out PR 48",
+    "Before ruling out PR 48 we need more data",
+    "Let me rule out PR 48",
+    "We'll rule out PR 48 once the rollback recovers",
+    "I'll rule out PR 48 after the rollback",
+    "PR 48 will be ruled out",
+    "PR 48 is being ruled out",
+    "Priya wants to rule out PR 48",
+    "Sam ruled out PR 48",
+    "PR 48 would be a red herring then",
     "PR 48 caused the build to fail",
     "PR 48 caused the errors we saw yesterday",
     "PR 48 is the culprit behind the flaky tests",
@@ -951,6 +1068,16 @@ describe("suspectDecisionStated", () => {
     expect(stated("PR 48 and v1.8.0 are both confirmed", pr48)).toBe("confirmed");
     // What the second change's words say is about both.
     expect(stated("Confirmed PR 48 and 3f9a2c1 are safe", pr48)).toBeNull();
+    // So is another failure named after both.
+    for (const message of [
+      "Rule out PR 48 and commit 3f9a2c1 for the staging failure",
+      "Rule out PR 48 and commit 3f9a2c1 for the build failure",
+      "Rule out commit 3f9a2c1 and PR 48 for the canary failures",
+      "Rule out PR 48 and the health change for the canary failures",
+    ]) {
+      expect(stated(message, pr48)).toBeNull();
+      expect(stated(message, health)).toBeNull();
+    }
   });
 
   it("takes a later sentence over an earlier one", () => {
