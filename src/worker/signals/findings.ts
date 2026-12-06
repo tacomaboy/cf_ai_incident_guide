@@ -1,107 +1,229 @@
-/**
- * The texts of the metrics findings (#19), written by code with their numbers, since reviewers
- * can't open the dashboard. Times are absolute, in the incident's time zone. Every text names the
- * Worker and the window, because no dashboard time-range parameter is confirmed. Exception
- * messages from Workers Logs are untrusted: redacted, capped, escaped and labelled.
- *
- * Onset: "Errors on acme-checkout rose from 0.1% to 18.2% at 14:01 PST (Workers metrics).
- * Failing: /checkout, 45% of its requests (97% of failures); version 7f3a9c1 carries 100% of
- * failures. Start time moved from 14:05 to 14:01."
- *
- * The summary functions' inputs are WP1's to shape: only state.ts calls them.
- */
 import type { Incident, Signal, Status } from "../../shared/incident";
+import { changeLanded, escapeMarkdown, httpsUrl } from "../../shared/suspects";
 import type { Breakdown, ImpactResult, OnsetFound, OnsetResult, RawSignalsRead } from "./types";
 
-/** What every summary names. */
 export type SummaryContext = {
   worker: string;
-  /** The incident's IANA time zone; UTC when unset. */
   timeZone?: string;
   source: "metrics" | "logs";
   simulated: boolean;
 };
 
-/** A rate as a percentage with 1 decimal: 0.1823 gives "18.2%"; a tiny positive rate gives "<0.1%". */
-export function percent(_rate: number): string {
-  throw new Error("not built: #19 WP1");
+const count = new Intl.NumberFormat("en-US", { maximumFractionDigits: 20 });
+
+/** A positive rate below a tenth of a percent still shows as nonzero. */
+export function percent(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return "0.0%";
+  return rate < 0.001 ? "<0.1%" : `${(rate * 100).toFixed(1)}%`;
 }
 
-/** A clock time in the time zone, e.g. "14:01 PST". */
-export function clock(_iso: string, _timeZone?: string): string {
-  throw new Error("not built: #19 WP1");
+/** Use the same local time and zone abbreviation as the change findings. */
+export function clock(iso: string, timeZone?: string): string {
+  return changeLanded({ kind: "deploy", at: iso }, timeZone).split(" ").slice(2).join(" ");
+}
+
+function sourceLabel(context: Pick<SummaryContext, "source" | "simulated">): string {
+  const source = context.source === "logs" ? "Workers Logs" : "Workers metrics";
+  return context.simulated ? `${source}, simulated` : source;
+}
+
+function windowText({ from, to }: { from: string; to: string }, timeZone?: string): string {
+  return `${clock(from, timeZone)} to ${clock(to, timeZone)}`;
+}
+
+function share(rate: number): string {
+  return percent(rate).replace(/\.0%$/, "%");
+}
+
+function impactText(impact: ImpactResult): string {
+  return `${count.format(impact.failedRequests)} of ${count.format(impact.requests)} requests failed (${impact.percentAffected.toFixed(1)}%) over ${impact.minutes} min.`;
+}
+
+function scopeText(breakdown: Breakdown, timeZone?: string): string {
+  const parts: string[] = [];
+  const path = breakdown.paths.reduce<Breakdown["paths"][number] | undefined>(
+    (top, row) => row.failed > (top?.failed ?? 0) ? row : top, undefined,
+  );
+  if (path && path.requests > 0) {
+    const total = breakdown.paths.reduce((sum, row) => sum + row.failed, 0);
+    parts.push(`${path.path}, ${share(path.failed / path.requests)} of its requests (${share(path.failed / total)} of failures)`);
+  }
+  const version = breakdown.versions.reduce<Breakdown["versions"][number] | undefined>(
+    (top, row) => row.failed > (top?.failed ?? 0) ? row : top, undefined,
+  );
+  if (version) {
+    const total = breakdown.versions.reduce((sum, row) => sum + row.failed, 0);
+    parts.push(`version ${version.id.slice(0, 7)} carries ${share(version.failed / total)} of failures`);
+  }
+
+  const summary: string[] = [];
+  if (parts.length) summary.push(`Failures from ${windowText(breakdown, timeZone)}. ${parts.join(". ")}.`);
+  const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => {
+    const excerpt = redactLogText(sample.message).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    return `“${excerpt}” (${count.format(sample.count)})`;
+  });
+  if (exceptions.length) summary.push(`Exceptions from Workers Logs. ${exceptions.join(", ")}.`);
+  if (breakdown.missing.length) summary.push(`Unavailable: ${[...new Set(breakdown.missing)].join(", ")}.`);
+  return summary.join(" ");
 }
 
 export function onsetSummary(
-  _context: SummaryContext,
-  _input: {
+  context: SummaryContext,
+  { onset, breakdown, startMoved, statedStart }: {
     onset: OnsetFound;
     breakdown: Breakdown;
-    /** The start moved earlier to the onset. */
     startMoved?: { from: string; to: string };
-    /** The onset is later than a stated start, which stays. */
     statedStart?: string;
   },
 ): string {
-  throw new Error("not built: #19 WP1");
+  const { worker, timeZone } = context;
+  const summary = [
+    `Errors on ${worker} rose from ${percent(onset.baselineRate)} to ${percent(onset.rate)} at ${clock(onset.at, timeZone)} (${sourceLabel(context)}).`,
+    scopeText(breakdown, timeZone),
+  ];
+  if (startMoved) {
+    summary.push(`Start time moved from ${clock(startMoved.from, timeZone)} to ${clock(startMoved.to, timeZone)}.`);
+  } else if (statedStart) {
+    const seconds = Math.floor((Date.parse(onset.at) - Date.parse(statedStart)) / 1000);
+    const gap = seconds >= 60 ? `${Math.floor(seconds / 60)} min` : `${seconds} s`;
+    summary.push(`The reported start of ${clock(statedStart, timeZone)} is ${gap} earlier.`);
+  }
+  return summary.filter(Boolean).join(" ");
 }
 
-/** Ends with the status-dependent suggestion: Monitoring while investigating or identified, Resolved while monitoring. */
 export function recoverySummary(
-  _context: SummaryContext,
-  _input: {
+  context: SummaryContext,
+  { recoveredAt, baselineRate, peakRate, peakAt, impact, rollback, status }: {
     recoveredAt: string;
     baselineRate: number;
-    peakRate: number;
-    peakAt: string;
-    impact: ImpactResult;
+    peakRate?: number;
+    peakAt?: string;
+    impact?: ImpactResult;
     rollback?: RawSignalsRead["rollback"];
     status: Status;
   },
 ): string {
-  throw new Error("not built: #19 WP1");
+  const { worker, timeZone } = context;
+  const peak = peakRate === undefined || !peakAt ? "" : `, after a peak of ${percent(peakRate)} at ${clock(peakAt, timeZone)}`;
+  const summary = [
+    `Errors on ${worker} are back at baseline (${percent(baselineRate)}) since ${clock(recoveredAt, timeZone)}${peak} (${sourceLabel(context)}).`,
+    impact ? impactText(impact) : "Impact totals are unavailable.",
+  ];
+  if (rollback && Date.parse(rollback.at) <= Date.parse(recoveredAt)) {
+    summary.push(`A rollback deployment at ${clock(rollback.at, timeZone)} put version ${rollback.versionNumber ?? rollback.versionId.slice(0, 7)} back.`);
+  }
+  if (status === "monitoring") summary.push("Resolve once you're sure it holds.");
+  if (status === "investigating" || status === "identified") {
+    summary.push("If a fix or rollback is in place, say so and the status moves to Monitoring.");
+  }
+  return summary.join(" ");
 }
 
 export function relapseSummary(
-  _context: SummaryContext,
-  _input: { at: string; rate: number; baselineRate: number; recoveredAt: string },
+  context: SummaryContext,
+  { at, rate, baselineRate, recoveredAt }: { at: string; rate: number; baselineRate: number; recoveredAt: string },
 ): string {
-  throw new Error("not built: #19 WP1");
+  return `Errors on ${context.worker} rose again to ${percent(rate)} at ${clock(at, context.timeZone)} after recovering at ${clock(recoveredAt, context.timeZone)}. Baseline was ${percent(baselineRate)} (${sourceLabel(context)}).`;
 }
 
-/** States the baseline and the highest minute. */
 export function noSpikeSummary(
-  _context: SummaryContext,
-  _result: Extract<OnsetResult, { kind: "no_spike" }>,
-  _window: { from: string; to: string },
+  context: SummaryContext,
+  result: Extract<OnsetResult, { kind: "no_spike" }>,
+  window: { from: string; to: string },
 ): string {
-  throw new Error("not built: #19 WP1");
+  const baseline = result.baselineRate === null ? "Baseline unavailable" : `Baseline ${percent(result.baselineRate)}`;
+  return `No sustained error spike on ${context.worker} from ${windowText(window, context.timeZone)} (${sourceLabel(context)}). ${baseline}. Highest minute was ${percent(result.peakRate)} at ${clock(result.peakAt, context.timeZone)}.`;
 }
 
-/** "Already elevated at HH:MM, the earliest minute read"; the start isn't moved. */
-export function alreadyElevatedSummary(_context: SummaryContext, _result: Extract<OnsetResult, { kind: "already_elevated" }>): string {
-  throw new Error("not built: #19 WP1");
+export function alreadyElevatedSummary(context: SummaryContext, result: Extract<OnsetResult, { kind: "already_elevated" }>): string {
+  return `Errors on ${context.worker} were already elevated at ${clock(result.at, context.timeZone)}, the earliest minute read (${sourceLabel(context)}). ${percent(result.rate)} of requests failed across the first 10 active minutes.`;
 }
 
-/** Suggests Resolved, with the numbers, once the recovery has held for STEADY_MIN while monitoring. */
 export function steadySummary(
-  _context: SummaryContext,
-  _input: { recoveredAt: string; minutes: number; currentRate: number; baselineRate: number; impact?: ImpactResult },
+  context: SummaryContext,
+  { recoveredAt, minutes, currentRate, baselineRate, impact }: {
+    recoveredAt: string;
+    minutes: number;
+    currentRate: number;
+    baselineRate: number;
+    impact?: ImpactResult;
+  },
 ): string {
-  throw new Error("not built: #19 WP1");
+  const summary = [
+    `Errors on ${context.worker} have held near baseline for ${minutes} min since ${clock(recoveredAt, context.timeZone)} (${sourceLabel(context)}). Latest rate ${percent(currentRate)}, baseline ${percent(baselineRate)}.`,
+  ];
+  if (impact) summary.push(impactText(impact));
+  summary.push("Resolve once you're sure it holds.");
+  return summary.join(" ");
 }
 
-/** The feed notice for a new signal: the escaped summary plus Markdown links ("[Metrics](…) · [Logs](…)"), https only. */
-export function signalNotice(_signal: Signal): string {
-  throw new Error("not built: #19 WP1");
+/** Only HTTPS destinations can become links in the feed. */
+export function signalNotice(signal: Signal): string {
+  const links = [{ label: "Metrics", url: signal.dashboardUrl }, ...(signal.links ?? [])].flatMap(({ label, url }) => {
+    if (!httpsUrl(url)) return [];
+    const destination = new URL(url).href.replace(/[()]/g, (char) => char === "(" ? "%28" : "%29");
+    const suffix = signal.simulated ? " (simulated)" : "";
+    return [`[${escapeMarkdown(label + suffix)}](${destination})`];
+  });
+  const summary = escapeMarkdown(signal.summary.replace(/\s+/g, " "))
+    .replaceAll("~", "\\~")
+    .replace(/\b(?:https?:\/\/|www\.)/gi, (prefix) => prefix.replace(":", "&#58;").replace(".", "&#46;"));
+  return links.length ? `${summary}\n\n${links.join(" · ")}` : summary;
 }
 
-/** What query_metrics answers from the record: the phase, the numbers and when they were read. */
-export function metricsAnswer(_incident: Incident): string {
-  throw new Error("not built: #19 WP1");
+/** The most recent measured rates and times for query_metrics. */
+export function metricsAnswer(incident: Incident): string {
+  const { metrics, timeZone } = incident;
+  if (!metrics) return "Cloudflare metrics haven't been checked yet.";
+  if (!metrics.worker || !metrics.source) return metrics.detail;
+  const context = { source: metrics.source, simulated: !!metrics.simulated };
+  const phase = {
+    none: "No sustained spike found",
+    elevated: "Errors elevated",
+    recovered: "Errors recovered",
+    already_elevated: "Errors already elevated at the start of the read",
+  };
+  const result = [`${metrics.worker} (${sourceLabel(context)}), checked at ${clock(metrics.at, timeZone)}.`];
+  if (metrics.phase && metrics.currentRate !== undefined) result.push(`${phase[metrics.phase]}.`);
+  const rates = [
+    metrics.currentRate === undefined ? undefined : `latest ${percent(metrics.currentRate)}`,
+    metrics.baselineRate === undefined ? undefined : `baseline ${percent(metrics.baselineRate)}`,
+    metrics.peakRate === undefined ? undefined : `peak ${percent(metrics.peakRate)}${metrics.peakAt ? ` at ${clock(metrics.peakAt, timeZone)}` : ""}`,
+  ].filter(Boolean);
+  if (rates.length) result.push(`Error rate: ${rates.join(", ")}.`);
+  if (metrics.onset) result.push(`Onset at ${clock(metrics.onset, timeZone)}.`);
+  if (metrics.recoveredAt) result.push(`Recovery at ${clock(metrics.recoveredAt, timeZone)}.`);
+  const impact = incident.impactMetrics;
+  if (impact?.worker === metrics.worker) result.push(impactText(impact));
+  if (metrics.detail) result.push(metrics.detail);
+  return result.join(" ");
 }
 
-/** Untrusted log text made safe to show: emails, IPv4/IPv6 addresses, UUIDs and runs of 6+ digits redacted, capped at 120 characters. */
-export function redactLogText(_text: string): string {
-  throw new Error("not built: #19 WP1");
+/** Validate IPv6 candidates with the platform URL parser, including IPv4-mapped forms. */
+function redactIpv6(text: string): string {
+  return text.replace(/[\da-f:.]+(?:%[\w.-]+)?/gi, (candidate) => {
+    if (!candidate.includes(":")) return candidate;
+    const address = candidate.replace(/^\.+|\.+$/g, "").split("%", 1)[0];
+    for (const host of [address, address.replace(/^:(?!:)|(?<!:):$/g, "")]) {
+      try {
+        new URL(`http://[${host}]/`);
+        return "[redacted]";
+      } catch {
+        // The candidate may be punctuation or a clock time.
+      }
+    }
+    return candidate;
+  });
+}
+
+/** Remove identifying log text before storing or showing it. */
+export function redactLogText(text: string): string {
+  const redacted = "[redacted]";
+  return redactIpv6(text.replace(/[\p{L}\p{N}_.!#$%&'*+/=?^`{|}~-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, redacted))
+    .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, redacted)
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, redacted)
+    .replace(/\d{6,}/g, redacted)
+    .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .trim()
+    .slice(0, 120);
 }

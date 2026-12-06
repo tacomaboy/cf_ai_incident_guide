@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { blankIncident } from "../../shared/incident";
+import type { Signal } from "../../shared/incident";
+import {
+  alreadyElevatedSummary, clock, metricsAnswer, noSpikeSummary, onsetSummary, percent,
+  recoverySummary, redactLogText, signalNotice, steadySummary,
+} from "./findings";
+import type { SummaryContext } from "./findings";
+import type { Breakdown, ImpactResult, OnsetFound } from "./types";
+
+const at = (minutes: number) => new Date(Date.parse("2026-12-06T22:00:00Z") + minutes * 60_000).toISOString();
+const context: SummaryContext = { worker: "acme-checkout", timeZone: "America/Los_Angeles", source: "metrics", simulated: false };
+const impact: ImpactResult = { from: at(1), to: at(22), failedRequests: 1240, requests: 6880, percentAffected: 18, minutes: 21 };
+const onset: OnsetFound = {
+  kind: "onset", at: at(1), rate: 0.1823, baselineRate: 0.001, baselineRequestsPerMin: 300, peakRate: 0.183, peakAt: at(3),
+};
+const breakdown: Breakdown = {
+  from: at(1), to: at(22),
+  paths: [{ path: "/checkout", failed: 450, requests: 1000 }, { path: "/cart", failed: 14, requests: 1000 }],
+  versions: [{ id: "7f3a9c1-bad", requests: 1000, failed: 450 }],
+  locations: [], statuses: [],
+  exceptions: [{ message: "failure for name@example.test <script>", count: 2 }], missing: ["locations"],
+};
+
+describe("metrics finding text", () => {
+  it("formats zero, small and fractional percentages explicitly", () => {
+    expect(percent(0)).toBe("0.0%");
+    expect(percent(0.00099)).toBe("<0.1%");
+    expect(percent(0.001)).toBe("0.1%");
+    expect(percent(0.1823)).toBe("18.2%");
+    expect(percent(1)).toBe("100.0%");
+    expect(percent(NaN)).toBe("0.0%");
+  });
+
+  it("uses 24-hour local time with a zone and defaults to UTC", () => {
+    expect(clock(at(1), context.timeZone)).toBe("14:01 PST");
+    expect(clock(at(1), "invalid")).toBe("22:01 UTC");
+    expect(clock(at(1))).toBe("22:01 UTC");
+  });
+
+  it("names the onset, rates, scope, unavailable data and updated start", () => {
+    const text = onsetSummary(context, { onset, breakdown, startMoved: { from: at(5), to: at(1) } });
+    for (const fragment of ["acme-checkout", "0.1% to 18.2%", "14:01 PST", "14:22 PST", "Workers metrics",
+      "/checkout, 45%", "97% of failures", "version 7f3a9c1", "100% of failures", "14:05 PST to 14:01 PST",
+      "locations", "from Workers Logs", "[redacted]", "&lt;script&gt;"]) {
+      expect(text).toContain(fragment);
+    }
+    expect(text).not.toContain("name@example.test");
+  });
+
+  it("reports how much earlier the stated start was and attributes Logs fallback", () => {
+    const text = onsetSummary({ ...context, source: "logs", simulated: true }, { onset, breakdown, statedStart: at(-2) });
+    expect(text).toContain("3 min earlier");
+    expect(text).toContain("13:58 PST");
+    expect(text).toContain("Workers Logs, simulated");
+  });
+
+  it("reports recovery, peak, impact, rollback and relevant suggestion", () => {
+    const input = {
+      recoveredAt: at(22), baselineRate: 0.001, peakRate: 0.182, peakAt: at(3), impact,
+      rollback: { at: at(20), versionId: "good", versionNumber: 41 },
+    };
+    const monitoring = recoverySummary(context, { ...input, status: "monitoring" });
+    for (const fragment of ["0.1%", "14:22 PST", "18.2% at 14:03 PST", "1,240 of 6,880", "18.0%", "21 min", "14:20 PST", "version 41"]) {
+      expect(monitoring).toContain(fragment);
+    }
+    expect(monitoring).toContain("Resolve once you're sure it holds.");
+    for (const status of ["investigating", "identified"] as const) {
+      expect(recoverySummary(context, { ...input, status })).toContain(
+        "If a fix or rollback is in place, say so and the status moves to Monitoring.",
+      );
+    }
+  });
+
+  it("states the baseline, highest minute, and already-elevated window start", () => {
+    const flat = noSpikeSummary(context, { kind: "no_spike", baselineRate: 0.001, peakRate: 0.01, peakAt: at(3) }, impact);
+    expect(flat).toContain("Baseline 0.1%. Highest minute was 1.0% at 14:03 PST.");
+    expect(alreadyElevatedSummary(context, { kind: "already_elevated", at: at(1), rate: 0.03 })).toContain(
+      "already elevated at 14:01 PST, the earliest minute read",
+    );
+    expect(steadySummary(context, { recoveredAt: at(22), minutes: 30, currentRate: 0.001, baselineRate: 0.001, impact }))
+      .toContain("30 min since 14:22 PST");
+  });
+
+  it("answers from recorded numbers and timestamps", () => {
+    const incident = blankIncident("test", new Date(at(0)));
+    expect(metricsAnswer(incident)).toContain("haven't been checked");
+    const answer = metricsAnswer({
+      ...incident, timeZone: context.timeZone,
+      metrics: {
+        status: "done", at: at(25), detail: "Read complete.", checks: 1, phase: "recovered",
+        worker: context.worker, source: "metrics", onset: at(1), recoveredAt: at(22),
+        currentRate: 0.001, baselineRate: 0.001, peakRate: 0.182, peakAt: at(3),
+      },
+    });
+    for (const fragment of ["Errors recovered", "14:25 PST", "14:01 PST", "14:22 PST", "0.1%", "18.2% at 14:03 PST"]) {
+      expect(answer).toContain(fragment);
+    }
+  });
+});
+
+describe("untrusted findings", () => {
+  it("escapes summaries and labels, and only turns HTTPS destinations into links", () => {
+    const signal: Signal = {
+      kind: "onset", at: at(1), metric: "error rate", baseline: 0, value: 0.1,
+      summary: "Error *here* <script> [click](http://example.test)",
+      dashboardUrl: "https://example.test/metrics",
+      links: [
+        { label: "Logs [detail]", url: "https://example.test/logs/(current)" },
+        { label: "Invalid", url: "javascript:alert(0)" },
+      ],
+    };
+    const notice = signalNotice(signal);
+    expect(notice).toContain(String.raw`\*here\* \<script\> \[click\]\(http&#58;//example.test\)`);
+    expect(notice).toContain("[Metrics](https://example.test/metrics)");
+    expect(notice).toContain(String.raw`[Logs \[detail\]](https://example.test/logs/%28current%29)`);
+    expect(notice).not.toContain("javascript:");
+    expect(signalNotice({ ...signal, simulated: true })).toContain(String.raw`Metrics \(simulated\)`);
+  });
+
+  it("redacts log identifiers, normalizes line breaks and caps the excerpt", () => {
+    const raw = "a+b@example.test 192.0.2.1 [2001:db8::1]:443 ::ffff:192.0.2.1 fe80::1%eth0 " +
+      "ed9e99b2-5ecd-4a2e-ae82-b844c2ae0f93 12345678\nerror";
+    const text = redactLogText(raw);
+    expect(text.match(/\[redacted\]/g)).toHaveLength(7);
+    expect(text).not.toMatch(/example|192\.0\.2|db8|eth0|ed9e99b2|12345678|\n/);
+    expect(redactLogText(text)).toBe(text);
+    expect(redactLogText("x".repeat(200))).toHaveLength(120);
+  });
+});
