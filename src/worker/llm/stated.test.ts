@@ -749,6 +749,7 @@ describe("suspectDecisionStated", () => {
     ["Rule out PR 48: the errors started 2 days ago and it merged this morning", pr48],
     ["PR 48 went out last night so rule it out", pr48],
     ["PR 48 is unrelated because it was merged last week", pr48],
+    ["Rule out PR 48 because the timeout change didn't touch payments", pr48],
     ["rule out PR 48 — it's only in staging", pr48],
     ["PR 48 has nothing to do with it since it never left staging", pr48],
     ["rule out v1.8.0 since it was released last week", release],
@@ -848,6 +849,10 @@ describe("suspectDecisionStated", () => {
     ["Confirm PR 48 as the cause, so it led to the outage", pr48],
     ["Confirm PR 48 as the cause, it broke payments and checkout", pr48],
     ["I confirmed PR #48, it caused the 5xx errors and we're rolling back", pr48],
+    // The reason names the change again after "because", as it may after a comma.
+    ["Confirm PR48 as the cause because the timeout change broke payments", pr48],
+    ["Confirm PR 48 as the cause because PR 48 broke payments", pr48],
+    ["PR 48 confirmed because the timeout change broke payments", pr48],
     // Naming the cause.
     ["Root cause confirmed: PR 48", pr48],
     ["PR 48 is the confirmed root cause", pr48],
@@ -1031,6 +1036,10 @@ describe("suspectDecisionStated", () => {
     "Sam confirmed PR 48, it caused the 5xx errors",
     "Let me confirm PR 48, it caused the 5xx errors",
     "Confirm PR 48 because the provider wasn't involved",
+    "Confirm PR 48 as the cause because the timeout change didn't break payments",
+    "Confirm PR 48 as the cause because the timeout change broke the build",
+    "Confirm PR 48 as the cause because the timeout change was reverted",
+    "Sam confirmed PR 48 because the timeout change broke payments",
     "I confirmed PR #48 is deployed, it caused the 5xx errors",
     "PR #48 is confirmed. It caused the build to fail.",
     // Not confirmed yet.

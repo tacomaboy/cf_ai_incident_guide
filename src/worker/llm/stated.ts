@@ -1612,7 +1612,8 @@ function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Ma
       continue;
     }
     const between = previous ? text.slice(previous.end, mention.start) : "";
-    if (previous && sameTargets(previous, mention) && !new RegExp(SPLITTER.source, "i").test(between)) {
+    // A reason names the change again: "Confirm PR 48 as the cause because the timeout change broke payments" (#55).
+    if (previous && sameTargets(previous, mention) && !new RegExp(`${SPLITTER.source}|\\bbecause\\b`, "i").test(between)) {
       previous.end = mention.end;
     } else {
       mentions.push({ ...mention });
