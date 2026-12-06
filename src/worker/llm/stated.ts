@@ -2067,10 +2067,13 @@ export function actionItemStated(message: string, previousGuideReply: string): b
 /**
  * Whether the person's latest message is about customer impact, or answers the Guide's question
  * about it. After reading the metrics, Llama 3.3 copied their numbers into the impact unasked
- * (#19), so in a turn that called query_metrics, set_impact works only when this holds.
+ * (#19), so in a turn that called query_metrics, set_impact works only when this holds. Only a
+ * question counts from the Guide: its reply quoting the measured impact ("The measured impact so
+ * far is 71 of 390 requests") isn't one, or the next "And now?" could copy the numbers again.
  */
 export function impactStated(message: string, previousGuideReply: string): boolean {
-  return /\b(?:impact\w*|affect\w*|customers?|users?)\b/i.test(message) || /\bimpact\b/i.test(previousGuideReply);
+  return /\b(?:impact\w*|affect\w*|customers?|users?)\b/i.test(message) ||
+    askedIn(previousGuideReply).some((sentence) => /\bimpact\b/i.test(sentence));
 }
 
 /**

@@ -135,7 +135,10 @@ describe("the Cloudflare metrics in the prompt (#19)", () => {
     expect(elevated).toContain(
       "While the status is monitoring and metrics.steady isn't set, don't suggest resolving: say you're waiting for the metrics to show the recovery holding.",
     );
-    expect(elevated).toContain("Without metrics.phase, these don't apply.");
+    // Only an onset gives a recovery, and so a steady finding, to wait for: with no spike found
+    // (phase none) or errors already high when the read began, waiting would never end.
+    expect(elevated).toContain("When metrics.phase is elevated or recovered, let the metrics decide what you suggest about the status.");
+    expect(elevated).toContain("With any other metrics.phase, or none, these don't apply.");
     expect(elevated).toContain('"phase": "elevated"');
     expect(elevated).not.toContain('"steady"');
 

@@ -47,9 +47,10 @@ function times(n: number): string {
 /**
  * Where the failures are, in whole sentences. While errors are elevated the window stays open
  * ("Elevated since 13:34 PST (read through 13:46 PST)"): its end is only where the read stopped.
- * A closed range needs the recovery.
+ * A closed range needs the recovery. Both start at the onset (`since`), not at the breakdown's
+ * window, which can start well before it (the whole read, when only Workers Logs saw the 5xx).
  */
-function scopeText(breakdown: Breakdown, timeZone?: string, recoveredAt?: string): string {
+function scopeText(breakdown: Breakdown, since: string, timeZone?: string, recoveredAt?: string): string {
   const parts: string[] = [];
   const path = breakdown.paths.reduce<Breakdown["paths"][number] | undefined>(
     (top, row) => row.failed > (top?.failed ?? 0) ? row : top, undefined,
@@ -69,8 +70,8 @@ function scopeText(breakdown: Breakdown, timeZone?: string, recoveredAt?: string
   const summary: string[] = [];
   if (parts.length) {
     const window = recoveredAt
-      ? `Failures from ${clock(breakdown.from, timeZone)} to ${clock(recoveredAt, timeZone)}.`
-      : `Elevated since ${clock(breakdown.from, timeZone)} (read through ${clock(breakdown.to, timeZone)}).`;
+      ? `Failures from ${clock(since, timeZone)} to ${clock(recoveredAt, timeZone)}.`
+      : `Elevated since ${clock(since, timeZone)} (read through ${clock(breakdown.to, timeZone)}).`;
     summary.push(window, ...parts);
   }
   // Redacted and capped here, but not escaped: each destination escapes for itself (Slack's
@@ -113,7 +114,7 @@ export function onsetSummary(
   const { worker, timeZone } = context;
   const summary = [
     `Errors on ${worker} rose from ${percent(onset.baselineRate)} to ${percent(onset.rate)} at ${clock(onset.at, timeZone)} (${sourceLabel(context)}).`,
-    scopeText(breakdown, timeZone, recoveredAt),
+    scopeText(breakdown, onset.at, timeZone, recoveredAt),
   ];
   if (startMoved) {
     summary.push(`Start time moved from ${clock(startMoved.from, timeZone)} to ${clock(startMoved.to, timeZone)}.`);

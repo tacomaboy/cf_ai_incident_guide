@@ -69,6 +69,13 @@ describe("metrics finding text", () => {
     expect(text).not.toMatch(/\. [a-z]/);
   });
 
+  it("dates the window from the onset, not from where the breakdown's read began", () => {
+    // Only Workers Logs saw the 5xx, so the breakdown covers the whole read, from two hours before.
+    const wide = { ...breakdown, from: at(-120) };
+    expect(onsetSummary(context, { onset, breakdown: wide })).toContain("Elevated since 14:01 PST (read through 14:22 PST).");
+    expect(onsetSummary(context, { onset, breakdown: wide, recoveredAt: at(15) })).toContain("Failures from 14:01 PST to 14:15 PST.");
+  });
+
   it("closes the window at a recovery the same read found", () => {
     const text = onsetSummary(context, { onset, breakdown, recoveredAt: at(15) });
     expect(text).toContain("Failures from 14:01 PST to 14:15 PST. Failing path: /checkout");

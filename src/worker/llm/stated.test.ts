@@ -1505,6 +1505,8 @@ describe("impactStated (#19)", () => {
   it.each([
     ["What do the metrics say right now?", ""],
     ["Check the error rate again", "Errors are still elevated. Who is running the incident?"],
+    // The Guide quoting the measured impact didn't ask about it.
+    ["And now?", "The measured impact so far is 71 of 390 requests failed (18.2%). Who is running the incident?"],
   ])("finds no impact in %j", (message, reply) => {
     expect(impactStated(message, reply)).toBe(false);
   });
