@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const window = { worker: "acme-checkout", from: "2026-12-06T14:00:00.000Z", to: "2026-12-06T14:03:00.000Z" };
+const accountId = "a".repeat(32);
+const target = { source: "cloudflare", accountId, token: "fake-read-token", service: "checkout", worker: window.worker } as const;
+const row = (dimensions: Record<string, string>, requests: number, errors: number) => ({
+  dimensions,
+  sum: { requests, errors },
+});
+
+function data(account: object): Response {
+  return Response.json({ data: { viewer: { accounts: [account] } }, errors: null });
+}
+
+function schemaError(field: string): Response {
+  return Response.json({ data: null, errors: [{ message: `Cannot query field "${field}" on type "WorkersDimensions".` }] });
+}
+
+async function clients(...responses: Response[]) {
+  const [{ cloudflareClient }, analytics] = await Promise.all([import("./cloudflare-api"), import("./graphql")]);
+  const fetcher = vi.fn<typeof fetch>();
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  const client = cloudflareClient(target, { maxCalls: 8, deadline: 30_000, now: () => 0, fetcher });
+  const sent = (index: number) => JSON.parse(String(fetcher.mock.calls[index]?.[1]?.body));
+  return { client, fetcher, sent, ...analytics };
+}
+
+beforeEach(() => vi.resetModules());
+
+describe("Workers invocation analytics", () => {
+  it("reads sampled per-minute counts in UTC within the requested window", async () => {
+    const { client, sent, readInvocationSeries } = await clients(data({ workersInvocationsAdaptive: [
+      { ...row({ datetimeMinute: "2026-12-06T08:01:00-06:00" }, 30, 6), avg: { sampleInterval: 3 } },
+      row({ datetimeMinute: window.from }, 20, 0),
+      row({ datetimeMinute: window.to }, 40, 20),
+      row({ datetimeMinute: "invalid" }, 10, 3),
+      { dimensions: { datetimeMinute: "2026-12-06T14:02:00Z" } },
+      null,
+    ] }));
+    expect(await readInvocationSeries(client, window)).toEqual({
+      ...window, sampled: true, source: "metrics", buckets: [
+        { minute: window.from, requests: 20, failed: 0 },
+        { minute: "2026-12-06T14:01:00.000Z", requests: 30, failed: 6 },
+      ],
+    });
+    const { query, variables } = sent(0);
+    expect(variables).toEqual({ accountTag: accountId, script: window.worker, start: window.from, end: window.to });
+    expect(query).toContain("query IncidentGuideSeries($accountTag: string!, $script: string!, $start: Time!, $end: Time!)");
+    expect(query).toContain("limit: 5000");
+    expect(query).toContain("orderBy: [datetimeMinute_ASC]");
+    expect(query).toContain("datetime_geq: $start, datetime_lt: $end");
+  });
+
+  it("retries one unknown optional field and switches both operations to documented fields", async () => {
+    const documented = () => data({ workersInvocationsAdaptive: [
+      row({ datetime: "2026-12-06T14:00:02Z" }, 12, 1),
+      row({ datetime: "2026-12-06T14:00:59Z" }, 18, 2),
+    ] });
+    const { client, fetcher, sent, readInvocationSeries, readInvocationScope } = await clients(
+      schemaError("datetimeMinute"),
+      documented(),
+      data({ byStatus: [row({ status: "success" }, 30, 0)], overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 3000 } }] }),
+      documented(),
+    );
+    const initial = await readInvocationSeries(client, window);
+    expect(initial.buckets).toEqual([{ minute: window.from, requests: 30, failed: 3 }]);
+    expect(initial.sampled).toBe(false);
+    expect(sent(0).query).toContain("datetimeMinute_ASC");
+    expect(sent(1).query).toContain("orderBy: [datetime_ASC]");
+    expect(sent(1).query).toContain("dimensions { datetime }");
+    expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "wall time"]);
+    expect(sent(2).query).not.toMatch(/byVersion|byColo|wallTime/);
+    expect(await readInvocationSeries(client, window)).toEqual(initial);
+    expect(sent(3).query).toBe(sent(1).query);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("returns a second schema failure without retrying again", async () => {
+    const { client, fetcher, readInvocationSeries } = await clients(schemaError("datetimeMinute"), schemaError("datetime"));
+    await expect(readInvocationSeries(client, window)).rejects.toMatchObject({ kind: "query", fields: ["datetime"] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a non-optional schema failure after one call", async () => {
+    const { client, fetcher, readInvocationSeries } = await clients(schemaError("requests"));
+    await expect(readInvocationSeries(client, window)).rejects.toMatchObject({ kind: "query", fields: ["requests"] });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("reads three grouped nodes and uses the ungrouped window latency", async () => {
+    const { client, fetcher, sent, readInvocationScope } = await clients(data({
+      byVersion: [row({ scriptVersion: "bad-version" }, 10, 6), row({ scriptVersion: "bad-version" }, 2, 1), row({}, 10, 3)],
+      byColo: [row({ coloCode: "DFW" }, 12, 7)],
+      byStatus: [{ ...row({ status: "scriptThrewException" }, 7, 7), quantiles: { cpuTimeP99: 50_000 } },
+        row({ status: "success" }, 5, 0)],
+      overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 2500, wallTimeP50: 3800, wallTimeP99: 12_000 } }],
+    }));
+    expect(await readInvocationScope(client, window)).toEqual({
+      versions: [{ id: "bad-version", requests: 12, failed: 7 }],
+      locations: [{ colo: "DFW", requests: 12, failed: 7 }],
+      statuses: [
+        { status: "scriptThrewException", requests: 7, source: "metrics" },
+        { status: "success", requests: 5, source: "metrics" },
+      ],
+      latency: { cpuP50Ms: 1, cpuP99Ms: 2.5, wallP50Ms: 3.8, wallP99Ms: 12 },
+      missing: [],
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    for (const node of ["byVersion", "byColo", "byStatus", "overall"]) {
+      expect(sent(0).query).toContain(`${node}: workersInvocationsAdaptive`);
+    }
+  });
+
+  it("degrades an incomplete data shape into an empty series and missing scope", async () => {
+    const { client, readInvocationSeries, readInvocationScope } = await clients(data({}), data({}));
+    expect((await readInvocationSeries(client, window)).buckets).toEqual([]);
+    expect(await readInvocationScope(client, window)).toEqual({
+      versions: [], locations: [], statuses: [], missing: ["versions", "locations", "statuses", "latency"],
+    });
+  });
+});

@@ -1,33 +1,169 @@
-/**
- * Workers analytics over GraphQL (#19): `workersInvocationsAdaptive` at account scope, filtered on
- * `scriptName`. It needs only Account Analytics Read, and works for a workers.dev Worker (no zone).
- * - Series (IncidentGuideSeries): `sum { requests errors }` by `datetimeMinute`, ordered
- *   `datetimeMinute_ASC`, `limit: 5000`, `datetime_geq` / `datetime_lt` filters.
- * - Scope (IncidentGuideScope): one request with aliased `byVersion`, `byColo` and `byStatus`
- *   nodes over the window, with `cpuTimeP50/P99` (and wall time when the schema has it).
- * Unverified fields degrade instead of failing: when the errors name an unknown field, the query
- * is retried once with the documented set, and the reduced set is kept for the isolate's life.
- * What is missing goes into Breakdown.missing.
- */
-import type { Breakdown, CloudflareClient, GraphQLFeatures, MetricSeries, ReadWindow } from "./types";
+import {
+  CloudflareError,
+  GRAPHQL_OPERATIONS,
+  type Breakdown,
+  type CloudflareClient,
+  type GraphQLFeatures,
+  type GraphQLOperation,
+  type InvocationRow,
+  type LatencyStat,
+  type MetricSeries,
+  type MinuteBucket,
+  type ReadWindow,
+  type ScopeData,
+  type SeriesData,
+} from "./types";
 
-export async function readInvocationSeries(_client: CloudflareClient, _window: ReadWindow): Promise<MetricSeries> {
-  throw new Error("not built: #19 WP2");
+const MINUTE_MS = 60_000;
+const FILTER = "filter: { scriptName: $script, datetime_geq: $start, datetime_lt: $end }";
+const DOCUMENTED: GraphQLFeatures = { datetimeMinute: false, scriptVersion: false, coloCode: false, wallTime: false };
+const OPTIONAL_FIELDS = new Set(["datetimeMinute", "datetimeMinute_ASC", "scriptVersion", "coloCode", "wallTimeP50", "wallTimeP99"]);
+let features: GraphQLFeatures = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
+
+function analyticsQuery(operation: GraphQLOperation, nodes: string[]): string {
+  return `query ${operation}($accountTag: string!, $script: string!, $start: Time!, $end: Time!) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      ${nodes.join("\n      ")}
+    }
+  }
+}`;
+}
+
+/** The series query's text is shared with the script drift test. */
+export function seriesQuery({ datetimeMinute }: GraphQLFeatures): string {
+  const time = datetimeMinute ? "datetimeMinute" : "datetime";
+  return analyticsQuery(GRAPHQL_OPERATIONS.series, [
+    `workersInvocationsAdaptive(limit: 5000, ${FILTER}, orderBy: [${time}_ASC]) {
+        sum { requests errors }
+        dimensions { ${time} }
+      }`,
+  ]);
+}
+
+/** Window-wide quantiles must come from an ungrouped node. */
+export function scopeQuery({ scriptVersion, coloCode, wallTime }: GraphQLFeatures): string {
+  const grouped = (alias: string, dimension: string) =>
+    `${alias}: workersInvocationsAdaptive(limit: 5000, ${FILTER}) {
+        sum { requests errors }
+        dimensions { ${dimension} }
+      }`;
+  const nodes = [];
+  if (scriptVersion) nodes.push(grouped("byVersion", "scriptVersion"));
+  if (coloCode) nodes.push(grouped("byColo", "coloCode"));
+  nodes.push(grouped("byStatus", "status"));
+  nodes.push(`overall: workersInvocationsAdaptive(limit: 1, ${FILTER}) {
+        quantiles { cpuTimeP50 cpuTimeP99${wallTime ? " wallTimeP50 wallTimeP99" : ""} }
+      }`);
+  return analyticsQuery(GRAPHQL_OPERATIONS.scope, nodes);
+}
+
+/** One schema rejection switches both operations to documented fields for this isolate. */
+async function readAnalytics<T>(
+  client: CloudflareClient,
+  { worker, from, to }: ReadWindow,
+  operation: GraphQLOperation,
+  query: (fields: GraphQLFeatures) => string,
+): Promise<T> {
+  const variables = { accountTag: client.accountId, script: worker, start: from, end: to };
+  const selected = features;
+  try {
+    return await client.graphql<T>(operation, query(selected), variables);
+  } catch (error) {
+    if (
+      selected === DOCUMENTED ||
+      !(error instanceof CloudflareError) ||
+      error.kind !== "query" ||
+      !error.fields?.some((field) => OPTIONAL_FIELDS.has(field))
+    ) {
+      throw error;
+    }
+    features = DOCUMENTED;
+    return client.graphql<T>(operation, query(DOCUMENTED), variables);
+  }
+}
+
+function nonnegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function counts(row: InvocationRow): { requests: number; failed: number } | undefined {
+  const { requests, errors } = row?.sum ?? {};
+  if (nonnegative(requests) && nonnegative(errors)) return { requests, failed: errors };
+}
+
+export async function readInvocationSeries(client: CloudflareClient, window: ReadWindow): Promise<MetricSeries> {
+  const data = await readAnalytics<SeriesData>(client, window, GRAPHQL_OPERATIONS.series, seriesQuery);
+  const rows = data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
+  const from = Date.parse(window.from);
+  const to = Date.parse(window.to);
+  const minutes = new Map<number, MinuteBucket>();
+  let sampled = false;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const dimensions = row?.dimensions;
+    const time = dimensions?.datetimeMinute ?? dimensions?.datetime;
+    const at = typeof time === "string" ? Date.parse(time) : Number.NaN;
+    const total = counts(row);
+    if (!total || !(at >= from && at < to)) continue;
+    if (nonnegative(row.avg?.sampleInterval) && row.avg.sampleInterval > 1) sampled = true;
+    const start = Math.floor(at / MINUTE_MS) * MINUTE_MS;
+    const bucket = minutes.get(start) ?? { minute: new Date(start).toISOString(), requests: 0, failed: 0 };
+    bucket.requests += total.requests;
+    bucket.failed += total.failed;
+    minutes.set(start, bucket);
+  }
+  const buckets = [...minutes.values()].sort((a, b) => a.minute.localeCompare(b.minute));
+  return { ...window, source: "metrics", buckets, sampled };
+}
+
+type ScopeAccount = ScopeData["viewer"]["accounts"][number] & { overall?: Pick<InvocationRow, "quantiles">[] };
+
+function groupCounts(rows: InvocationRow[] | undefined, dimension: "scriptVersion" | "coloCode" | "status") {
+  const countsByGroup = new Map<string, { requests: number; failed: number }>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const group = row?.dimensions?.[dimension];
+    const total = counts(row);
+    if (typeof group !== "string" || !group || !total) continue;
+    const previous = countsByGroup.get(group) ?? { requests: 0, failed: 0 };
+    previous.requests += total.requests;
+    previous.failed += total.failed;
+    countsByGroup.set(group, previous);
+  }
+  return [...countsByGroup.entries()];
+}
+
+function latencyFrom(quantiles: InvocationRow["quantiles"]): LatencyStat | undefined {
+  if (!quantiles) return undefined;
+  const latency: LatencyStat = {};
+  // These quantiles are treated as microseconds pending the live check.
+  if (nonnegative(quantiles.cpuTimeP50)) latency.cpuP50Ms = quantiles.cpuTimeP50 / 1000;
+  if (nonnegative(quantiles.cpuTimeP99)) latency.cpuP99Ms = quantiles.cpuTimeP99 / 1000;
+  if (nonnegative(quantiles.wallTimeP50)) latency.wallP50Ms = quantiles.wallTimeP50 / 1000;
+  if (nonnegative(quantiles.wallTimeP99)) latency.wallP99Ms = quantiles.wallTimeP99 / 1000;
+  return Object.keys(latency).length ? latency : undefined;
 }
 
 export async function readInvocationScope(
-  _client: CloudflareClient,
-  _window: ReadWindow,
+  client: CloudflareClient,
+  window: ReadWindow,
 ): Promise<Pick<Breakdown, "versions" | "locations" | "statuses" | "latency" | "missing">> {
-  throw new Error("not built: #19 WP2");
-}
-
-/** The series query's text; exported for the drift test against scripts/check-cloudflare.mjs. */
-export function seriesQuery(_features: GraphQLFeatures): string {
-  throw new Error("not built: #19 WP2");
-}
-
-/** The scope query's text; exported for the drift test. */
-export function scopeQuery(_features: GraphQLFeatures): string {
-  throw new Error("not built: #19 WP2");
+  const data = await readAnalytics<ScopeData>(client, window, GRAPHQL_OPERATIONS.scope, scopeQuery);
+  const account: ScopeAccount | undefined = data?.viewer?.accounts?.[0];
+  const versions = groupCounts(account?.byVersion, "scriptVersion").map(([id, total]) => ({ id, ...total }));
+  const locations = groupCounts(account?.byColo, "coloCode").map(([colo, total]) => ({ colo, ...total }));
+  const statuses = groupCounts(account?.byStatus, "status").map(([status, { requests }]) => ({
+    status,
+    requests,
+    source: "metrics" as const,
+  }));
+  const statusRows = account?.byStatus;
+  const singleStatus = Array.isArray(statusRows) && statusRows.length === 1 ? statusRows[0]?.quantiles : undefined;
+  const latency = latencyFrom(account?.overall?.[0]?.quantiles) ?? latencyFrom(singleStatus);
+  const missing: string[] = [];
+  if (!versions.length) missing.push("versions");
+  if (!locations.length) missing.push("locations");
+  if (!statuses.length) missing.push("statuses");
+  if (latency?.cpuP50Ms === undefined || latency.cpuP99Ms === undefined) missing.push("latency");
+  if (latency && (latency.wallP50Ms === undefined || latency.wallP99Ms === undefined)) missing.push("wall time");
+  return { versions, locations, statuses, ...(latency ? { latency } : {}), missing };
 }
