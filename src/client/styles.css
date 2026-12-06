@@ -170,11 +170,14 @@ button.secondary {
   color: var(--blue);
 }
 .badge.status-resolved,
+.badge.phase-recovered,
 .badge.suspect-confirmed {
   background: var(--green-bg);
   color: var(--green);
 }
-.badge.suspect-suspected {
+.badge.suspect-suspected,
+.badge.phase-elevated,
+.badge.phase-already_elevated {
   background: var(--orange-bg);
   color: var(--orange);
 }
@@ -796,6 +799,45 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 
+.measured-impact {
+  grid-column: 1 / -1;
+}
+
+.measured-impact .tag-simulated {
+  margin-left: 0.5rem;
+}
+
+.signal-meta,
+.signal-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+}
+
+.signal-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.signal-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.signal-item .signal-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.signal-item p {
+  margin: 0.15rem 0;
+}
+
+.signal-links {
+  font-size: 0.85rem;
+}
+
 /* ---- Role confirmation (#37): Confirm and Reject for the person a role names ---- */
 
 .role-proposal {
@@ -834,6 +876,7 @@ button.small {
 .links,
 .job-steps,
 .timeline,
+.signals,
 .suspects,
 .actions,
 .similar {
@@ -842,6 +885,10 @@ button.small {
   padding: 0;
   display: grid;
   gap: 0.45rem;
+}
+
+.signals {
+  margin-top: 0.6rem;
 }
 
 .links li {

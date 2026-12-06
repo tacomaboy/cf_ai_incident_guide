@@ -4,6 +4,7 @@ import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
+import { SignalsSection } from "./SignalsSection";
 import { STATUS_LABELS, changeTiming, orderForDisplay } from "../shared/suspects";
 import { SuspectDecisionButtons, type SuspectDecider } from "./SuspectDecision";
 
@@ -122,6 +123,7 @@ export function RecordPanel({
   onRetryOpening?: () => Promise<string | null>;
 }) {
   const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
+  const { metrics, impactMetrics } = incident;
 
   return (
     <div className="record-panel">
@@ -161,7 +163,10 @@ export function RecordPanel({
           </div>
           <div className="fact">
             <dt>Started</dt>
-            <dd>{formatDateTime(startedAt)}</dd>
+            <dd>
+              {formatDateTime(startedAt)}
+              {startedAt === metrics?.onset && <span className="muted"> (from Cloudflare metrics)</span>}
+            </dd>
           </div>
           {detectedAt && (
             <div className="fact">
@@ -173,6 +178,12 @@ export function RecordPanel({
             <div className="fact">
               <dt>Mitigated</dt>
               <dd>{formatDateTime(mitigatedAt)}</dd>
+            </div>
+          )}
+          {metrics?.recoveredAt && (
+            <div className="fact">
+              <dt>Recovered</dt>
+              <dd><time dateTime={metrics.recoveredAt}>{formatDateTime(metrics.recoveredAt)}</time></dd>
             </div>
           )}
           {resolvedAt && (
@@ -187,8 +198,21 @@ export function RecordPanel({
               <dd>{formatTime(nextUpdateDue)}</dd>
             </div>
           )}
+          {impactMetrics && (
+            <div className="fact measured-impact">
+              <dt>Measured impact</dt>
+              <dd>
+                {impactMetrics.failedRequests.toLocaleString()} of {impactMetrics.requests.toLocaleString()} requests failed
+                {` (${impactMetrics.percentAffected.toFixed(1)}%) over ${impactMetrics.minutes} min.`}
+                {impactMetrics.sampled && <span className="muted"> Sampled estimate.</span>}
+                {impactMetrics.simulated && <span className="tag-simulated">Simulated</span>}
+              </dd>
+            </div>
+          )}
         </dl>
       </section>
+
+      <SignalsSection metrics={metrics} signals={incident.signals} startedAt={startedAt} />
 
       <section className="panel-section">
         <h2 className="section-title">Links</h2>
