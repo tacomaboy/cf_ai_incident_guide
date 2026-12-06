@@ -111,6 +111,21 @@ describe("Workers invocation analytics", () => {
     }
   });
 
+  it("treats empty nodes from a quiet window as read, not as missing", async () => {
+    const { client, readInvocationScope } = await clients(data({ byVersion: [], byColo: [], byStatus: [], overall: [] }));
+    expect(await readInvocationScope(client, window)).toEqual({ versions: [], locations: [], statuses: [], missing: [] });
+  });
+
+  it("reports nodes that came back without usable rows as missing", async () => {
+    const { client, readInvocationScope } = await clients(data({
+      byVersion: [row({}, 10, 3)],
+      byColo: [row({ coloCode: "" }, 10, 3)],
+      byStatus: [row({ status: "success" }, 10, 0)],
+      overall: [{ quantiles: { cpuTimeP50: 1000 } }],
+    }));
+    expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "latency", "wall time"]);
+  });
+
   it("degrades an incomplete data shape into an empty series and missing scope", async () => {
     const { client, readInvocationSeries, readInvocationScope } = await clients(data({}), data({}));
     expect((await readInvocationSeries(client, window)).buckets).toEqual([]);

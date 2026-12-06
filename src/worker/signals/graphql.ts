@@ -159,11 +159,15 @@ export async function readInvocationScope(
   const statusRows = account?.byStatus;
   const singleStatus = Array.isArray(statusRows) && statusRows.length === 1 ? statusRows[0]?.quantiles : undefined;
   const latency = latencyFrom(account?.overall?.[0]?.quantiles) ?? latencyFrom(singleStatus);
+  // A node that came back as an empty list was read: the window had no traffic. Only a node that
+  // is absent (refused or not asked for) or whose rows couldn't be used is missing.
+  const unread = (rows: unknown, used: number) => !Array.isArray(rows) || (rows.length > 0 && used === 0);
   const missing: string[] = [];
-  if (!versions.length) missing.push("versions");
-  if (!locations.length) missing.push("locations");
-  if (!statuses.length) missing.push("statuses");
-  if (latency?.cpuP50Ms === undefined || latency.cpuP99Ms === undefined) missing.push("latency");
+  if (unread(account?.byVersion, versions.length)) missing.push("versions");
+  if (unread(account?.byColo, locations.length)) missing.push("locations");
+  if (unread(account?.byStatus, statuses.length)) missing.push("statuses");
+  const cpu = latency?.cpuP50Ms !== undefined && latency.cpuP99Ms !== undefined;
+  if (!cpu && (latency || unread(account?.overall, 0))) missing.push("latency");
   if (latency && (latency.wallP50Ms === undefined || latency.wallP99Ms === undefined)) missing.push("wall time");
   return { versions, locations, statuses, ...(latency ? { latency } : {}), missing };
 }
