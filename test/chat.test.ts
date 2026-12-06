@@ -268,7 +268,7 @@ describe("changes worth a look (#17)", () => {
     expect(linesUp.body).toContain("Nobody said the cause is known.");
     expect((await record(id)).status).toBe("investigating");
 
-    const confirmed = await chat(id, "Confirm PR #48 as the cause", { author: "Sam" });
+    const confirmed = await chat(id, "Confirm PR #48 as the cause, the timeout change broke payments", { author: "Sam" });
     expect(confirmed.body).toContain("Sam confirmed PR #48 as a cause.");
     expect(confirmed.body).toContain("Nobody said a fix, rollback or mitigation is in place.");
     expect(confirmed.body).toContain("Nobody named follow-up work.");
@@ -291,6 +291,21 @@ describe("changes worth a look (#17)", () => {
     expect((await record(id)).actionItems).toEqual([
       expect.objectContaining({ text: "Raise the payment provider timeout back to 10s", owner: "Sam", done: false }),
     ]);
+  });
+
+  it("confirms a change when the reason for it follows the confirm (#55)", async () => {
+    fakeWorkersAI([
+      { text: "Which service is it?" },
+      { calls: [{ name: "mark_suspect", args: { change: "PR #48", status: "confirmed" } }] },
+      { text: "Marked PR #48 as a confirmed cause." },
+    ]);
+    const id = newId();
+    await withSuspects(id);
+
+    // The message from #17's live test: the reason after the comma says what PR #48 broke.
+    const confirmed = await chat(id, "Confirm PR #48 as the cause, the timeout change broke payments", { author: "Sam" });
+    expect(confirmed.body).toContain("Sam confirmed PR #48 as a cause.");
+    expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Sam" });
   });
 
   it("asks for the service before checking recent changes", async () => {
