@@ -248,13 +248,16 @@ export function deploymentCandidates(
     const { message, sha } = annotations(deployment, version);
     const share = selected.percentage;
     const traffic = Number.isFinite(share) && share > 0 && share < 100 ? ` to ${share}% of traffic` : "";
-    const title = previous && rolledBack(previous, deployment, byId)
+    // A rollback puts an older version back, so it shares that version with the deployment that
+    // first shipped it: its ref says what it was, so people can name either one in chat.
+    const rollback = previous !== undefined && rolledBack(previous, deployment, byId);
+    const title = rollback
       ? `Rolled back ${worker} to version ${number}`
       : `Deployed version ${number ?? short} of ${worker}${traffic}${message ? `: ${cap(message)}` : ""}`;
     return [{
       repo: worker,
       kind: "deploy",
-      ref: `deploy ${short}`,
+      ref: `${rollback ? "rollback" : "deploy"} ${short}`,
       title,
       description: cap(cleanText(version?.metadata?.source) || cleanText(deployment.source)),
       url: `${links.deployments}#${deployment.id}`,

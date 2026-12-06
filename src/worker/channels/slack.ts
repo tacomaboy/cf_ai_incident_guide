@@ -251,10 +251,14 @@ function link(value: string | undefined, label: string): string | undefined {
   return `<${escapeSlack(url.href.replaceAll("|", "%7C"))}|${escapeSlack(label.replaceAll("|", " "))}>`;
 }
 
-/** A change as Slack names it: its ref and title, linked when the url is http(s). */
+/**
+ * A change as Slack names it: its ref and title, linked when the url is http(s). A title (from
+ * GitHub or a Cloudflare audit description) outside that link can't become one: Slack links bare
+ * URLs and emails, so unlinkable breaks them up.
+ */
 function suspectLink(change: SuspectedChange): string {
   const label = `${change.ref} ${change.title}`;
-  return link(change.url, label) ?? escapeSlack(label);
+  return link(change.url, label) ?? escapeSlack(unlinkable(label));
 }
 
 function slackMarkdown(markdown: string): string {
@@ -282,7 +286,7 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
     case "suspect_found": {
       // Absolute, so it stays right when the start moves; the web app shows it relative.
       const landed = changeLanded(event.change, incident.timeZone);
-      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${landed ? ` · ${escapeSlack(landed)}` : ""}${event.change.reason ? `\n${escapeSlack(event.change.reason)}` : ""}`;
+      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${landed ? ` · ${escapeSlack(landed)}` : ""}${event.change.reason ? `\n${escapeSlack(unlinkable(event.change.reason))}` : ""}`;
     }
     case "suspect_updated":
       return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;

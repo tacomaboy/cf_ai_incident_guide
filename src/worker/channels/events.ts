@@ -1,6 +1,7 @@
 import type { Incident, Signal } from "../../shared/incident";
 import type { IncidentEvent } from "./types";
 import { ROLES } from "../../shared/incident";
+import { suspectUrls } from "../../shared/suspects";
 
 export function eventsBetween(previous: Incident, next: Incident): IncidentEvent[] {
   const events: IncidentEvent[] = [];
@@ -77,10 +78,11 @@ export function eventsBetween(previous: Incident, next: Incident): IncidentEvent
     }
   }
 
-  // 7. suspected changes
-  const prevSuspects = new Map(previous.suspectedChanges.map((c) => [c.url, c]));
+  // 7. suspected changes, matched by url or by another url they go by: a deployment entry that
+  // took on its PR's url (mergeSuspects) is the same change, not a new one.
+  const prevSuspects = new Map(previous.suspectedChanges.flatMap((c) => suspectUrls(c).map((url) => [url, c] as const)));
   for (const change of next.suspectedChanges) {
-    const prev = prevSuspects.get(change.url);
+    const prev = suspectUrls(change).map((url) => prevSuspects.get(url)).find(Boolean);
     if (!prev) {
       events.push({ type: "suspect_found", change });
     } else if (change.status !== prev.status) {

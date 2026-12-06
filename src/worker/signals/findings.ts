@@ -48,7 +48,10 @@ function times(n: number): string {
  * Where the failures are, in whole sentences. While errors are elevated the window stays open
  * ("Elevated since 13:34 PST (read through 13:46 PST)"): its end is only where the read stopped.
  * A closed range needs the recovery. Both start at the onset (`since`), not at the breakdown's
- * window, which can start well before it (the whole read, when only Workers Logs saw the 5xx).
+ * window, which can start well before it (the whole read, when only Workers Logs saw the 5xx) and
+ * runs to the end of the read, past a recovery the same read found. The path and version shares
+ * are over the breakdown's window, so when it differs from the failures' the text gives it too:
+ * healthy minutes after a rollback lower a path's share, and failures before the onset count.
  */
 function scopeText(breakdown: Breakdown, since: string, timeZone?: string, recoveredAt?: string): string {
   const parts: string[] = [];
@@ -72,7 +75,8 @@ function scopeText(breakdown: Breakdown, since: string, timeZone?: string, recov
     const window = recoveredAt
       ? `Failures from ${clock(since, timeZone)} to ${clock(recoveredAt, timeZone)}.`
       : `Elevated since ${clock(since, timeZone)} (read through ${clock(breakdown.to, timeZone)}).`;
-    summary.push(window, ...parts);
+    const sameWindow = Date.parse(breakdown.from) === Date.parse(since) && Date.parse(breakdown.to) === Date.parse(recoveredAt ?? breakdown.to);
+    summary.push(window, ...(sameWindow ? [] : [`The breakdown covers ${windowText(breakdown, timeZone)}.`]), ...parts);
   }
   // Redacted and capped here, but not escaped: each destination escapes for itself (Slack's
   // escapeSlack, the feed's signalNotice, React), so an entity stored here would show literally.

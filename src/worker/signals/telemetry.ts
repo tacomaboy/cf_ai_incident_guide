@@ -69,9 +69,12 @@ export function pathsBody(window: ReadWindow): TelemetryQueryBody {
     parameters: {
       filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: COUNT_ALIAS }],
+      // The outcome too: a request that threw, or ran out of CPU or memory, has no response status,
+      // so only the outcome says it failed (failedRow, as in the series).
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.path },
         { type: "number", value: TELEMETRY_KEYS.status },
+        { type: "string", value: TELEMETRY_KEYS.outcome },
       ],
       orderBy: { value: COUNT_ALIAS, order: "desc" },
     },
@@ -122,6 +125,19 @@ function matchingEvents(row: TelemetryAggregate): number | undefined {
 /** Outcomes Cloudflare's metrics count as success: ok, and the client disconnecting. */
 const NOT_FAILED = new Set(["ok", "canceled", "responseStreamDisconnected"]);
 
+/**
+ * One rule for a failed request, in the series and on a path: an outcome other than success (a
+ * thrown request has no response status) or a response status of 500 or more. Undefined when the
+ * row has neither, so it can't be counted.
+ */
+function failedRow(row: TelemetryAggregate): boolean | undefined {
+  const outcome = group(row, TELEMETRY_KEYS.outcome);
+  const status = httpStatus(row);
+  const hasOutcome = typeof outcome === "string" && outcome.length > 0;
+  if (!hasOutcome && status === undefined) return undefined;
+  return (hasOutcome && !NOT_FAILED.has(outcome)) || (status !== undefined && status >= 500);
+}
+
 export async function readLogSeries(client: CloudflareClient, window: ReadWindow): Promise<MetricSeries> {
   const body = seriesBody(window);
   const response = await client.telemetry<TelemetryQueryResponse>("query", body);
@@ -137,12 +153,10 @@ export async function readLogSeries(client: CloudflareClient, window: ReadWindow
     const bucket = minutes.get(start) ?? { minute: new Date(start).toISOString(), requests: 0, failed: 0 };
     for (const row of slice.data) {
       const requests = matchingEvents(row);
-      const outcome = group(row, TELEMETRY_KEYS.outcome);
-      const status = httpStatus(row);
-      const hasOutcome = typeof outcome === "string" && outcome.length > 0;
-      if (requests === undefined || (!hasOutcome && status === undefined)) continue;
+      const failed = failedRow(row);
+      if (requests === undefined || failed === undefined) continue;
       bucket.requests += requests;
-      if ((hasOutcome && !NOT_FAILED.has(outcome)) || (status !== undefined && status >= 500)) bucket.failed += requests;
+      if (failed) bucket.failed += requests;
       if (nonnegative(row.sampleInterval) && row.sampleInterval > 1) sampled = true;
       minutes.set(start, bucket);
     }
@@ -165,7 +179,7 @@ function pathStats(aggregates: TelemetryAggregate[] | undefined) {
     if (!path) continue;
     const stat = paths.get(path) ?? { path, requests: 0, failed: 0 };
     stat.requests += requests;
-    if (status !== undefined && status >= 500) stat.failed += requests;
+    if (failedRow(row)) stat.failed += requests;
     paths.set(path, stat);
   }
   return {

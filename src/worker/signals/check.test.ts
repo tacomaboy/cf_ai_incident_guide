@@ -256,6 +256,84 @@ describe("readSignals against the simulated Cloudflare", () => {
     );
   });
 
+  describe("an onset found on Workers Logs", () => {
+    /**
+     * A Worker that returns a 500 without throwing, so GraphQL counts no invocation errors while
+     * the fault goes on; `refuse` names the Workers Logs queries that fail.
+     */
+    function returns500(now: number, refuse: string[] = []): CloudflareClient {
+      const inner = simulatedCloudflare({ faultAt: at(0), now });
+      return {
+        accountId: inner.accountId, simulated: inner.simulated, calls: 0,
+        get: inner.get,
+        telemetry: async (endpoint, body) => {
+          if ("queryId" in body && refuse.includes(body.queryId)) throw new CloudflareError("timeout", "Workers Logs didn't answer in time.");
+          return inner.telemetry(endpoint, body);
+        },
+        graphql: async <T>(...args: Parameters<CloudflareClient["graphql"]>) =>
+          JSON.parse(JSON.stringify(await inner.graphql<unknown>(...args)).replace(/"errors":\d+/g, '"errors":0')) as T,
+      };
+    }
+
+    async function foundOnLogs(): Promise<Incident> {
+      const now = epoch + 12 * 60_000;
+      const record = incident();
+      const read = await readSignals(returns500(now), target, record, { now: new Date(now) });
+      const found = applySignalsRead(record, read, context(now)).incident;
+      expect(found.metrics).toMatchObject({ onset: at(0), source: "logs", phase: "elevated" });
+      return found;
+    }
+
+    it("stays on Workers Logs when their statuses can't be read, so the ongoing 500s aren't a recovery", async () => {
+      const found = await foundOnLogs();
+      const now = epoch + 30 * 60_000;
+      const read = await readSignals(returns500(now, ["incident-guide-paths"]), target, found, { now: new Date(now) });
+      expect(read.series.source).toBe("logs");
+      expect(read.partial).toBe(true);
+      const { incident: next, added } = applySignalsRead(found, read, context(now));
+      expect(added.map(({ kind }) => kind)).not.toContain("recovery");
+      expect(next.metrics).toMatchObject({ onset: at(0), source: "logs", phase: "elevated", recoveredAt: undefined });
+      expect(next.impactMetrics?.failedRequests).toBeGreaterThan(0);
+    });
+
+    it("fails the check, keeping its state, when the Workers Logs series can't be read", async () => {
+      const found = await foundOnLogs();
+      const now = epoch + 30 * 60_000;
+      await expect(readSignals(returns500(now, ["incident-guide-series"]), target, found, { now: new Date(now) }))
+        .rejects.toMatchObject({ kind: "timeout" });
+    });
+
+    it("fails the check when an onset found on Workers metrics can't be read there", async () => {
+      const now = epoch + 30 * 60_000;
+      const inner = simulatedCloudflare({ faultAt: at(0), now });
+      const refused = new CloudflareError("forbidden", "The read token lacks permission for this Cloudflare endpoint.", { status: 403 });
+      const client: CloudflareClient = {
+        accountId: inner.accountId, simulated: inner.simulated, calls: 0,
+        get: inner.get, telemetry: inner.telemetry,
+        graphql: async () => { throw refused; },
+      };
+      const record = incident({ startedAt: at(0), metrics: { status: "done", at: at(12), detail: "", checks: 1, worker: SIMULATED_WORKER, onset: at(0), source: "metrics" } });
+      await expect(readSignals(client, target, record, { now: new Date(now) })).rejects.toBe(refused);
+    });
+  });
+
+  it("marks the read partial when the Workers Logs statuses are missing", async () => {
+    const now = epoch + 12 * 60_000;
+    const inner = simulatedCloudflare({ faultAt: at(0), now });
+    const client: CloudflareClient = {
+      accountId: inner.accountId, simulated: inner.simulated, calls: 0,
+      get: inner.get, graphql: inner.graphql,
+      telemetry: async (endpoint, body) => {
+        if ("queryId" in body && body.queryId === "incident-guide-paths") throw new CloudflareError("timeout", "Workers Logs didn't answer in time.");
+        return inner.telemetry(endpoint, body);
+      },
+    };
+    const read = await readSignals(client, target, incident(), { now: new Date(now) });
+    expect(read.breakdown.missing).toContain("statuses");
+    expect(read.partial).toBe(true);
+    expect(read.notes.join(" ")).toContain("HTTP statuses");
+  });
+
   it("ignores another Worker's onset and holds the window back by the extra lag", async () => {
     const now = epoch + 12 * 60_000;
     const client = simulatedCloudflare({ faultAt: at(0), now });

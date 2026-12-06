@@ -148,19 +148,24 @@ export async function findChanges(
 
   // First pass without files; then the best few with their files, which can lower a change to
   // docs or outside the service's folder, or raise one in a shared repository. Cloudflare
-  // changes have no files. The version split is used only when it is this Worker's.
+  // changes have no files, so their first score is their last: they take none of the PRE_LIMIT
+  // file reads (a few config changes would crowd out a PR in a shared repository that its files
+  // would raise above them), and are ranked with the read changes at the end. The version split
+  // is used only when it is this Worker's.
   const versions = metricsFor(incident, worker)?.versions;
   const context = { anchorMs: anchor, scopes: [...plan.scopes, ...(worker ? cloudflareScopes(worker) : [])], versions };
-  const first = rankChanges(candidates, context, { min: PRE_MIN, limit: PRE_LIMIT });
+  const fixed = candidates.filter((change) => change.origin === "cloudflare");
+  const first = rankChanges(candidates.filter((change) => change.origin !== "cloudflare"), context, { min: PRE_MIN, limit: PRE_LIMIT });
   const enriched = await Promise.all(
     first.map(async ({ change }): Promise<ChangeCandidate> => {
-      const read = await readFiles(change.origin === "cloudflare" ? cloudflare : github, change);
+      const read = await readFiles(github, change);
       return { ...change, files: read?.names ?? null, ...(read && !read.complete ? { filesIncomplete: true as const } : {}) };
     }),
   );
-  const top = rankChanges(enriched, context, { min: MIN_SCORE, limit: TOP });
+  const top = rankChanges([...enriched, ...fixed], context, { min: MIN_SCORE, limit: TOP });
 
-  const fresh = top.filter(({ change }) => !known.has(change.url)).map(({ change }) => change);
+  // A change the record lists under another url (a deployment folded into its PR) is known too.
+  const fresh = top.filter(({ change }) => ![change.url, ...(change.aliases ?? [])].some((url) => known.has(url))).map(({ change }) => change);
   const reasons = fresh.length > 0 ? await writeReasons(env, incident, fresh) : [];
   const reasonOf = new Map(fresh.map((change, index) => [change.url, reasons[index] ?? ""]));
 
@@ -180,6 +185,7 @@ export async function findChanges(
       reason: reasonOf.get(change.url) ?? "",
       status: "suspected",
       ...(simulated ? { simulated: true as const } : {}),
+      ...(change.aliases?.length ? { aliases: [...change.aliases] } : {}),
     };
   });
 

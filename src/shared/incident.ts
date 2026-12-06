@@ -173,6 +173,12 @@ export type SuspectedChange = {
   simulated?: true;
   /** A later complete scan no longer found it (the start moved, say): shown muted, left out of prompts. */
   outdated?: true;
+  /**
+   * Other urls the same change goes by: a Cloudflare deployment's, once folded into the GitHub
+   * change it shipped (#19). A scan that finds it under either url finds this entry, and a
+   * decision or a lookup by either url names it (src/shared/suspects.ts).
+   */
+  aliases?: string[];
 };
 
 /** The last look for recent changes, for the record panel's status line. */

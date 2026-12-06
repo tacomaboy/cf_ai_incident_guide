@@ -550,6 +550,35 @@ describe("resolving", () => {
     expect(prompt).not.toContain('"failedRequests"');
   });
 
+  it("keeps the old Worker's onset, impact and findings out of the postmortem when the service changes as it resolves", async () => {
+    // The service changes and the incident resolves in one turn, so the check booked for the new
+    // service is cancelled before it can drop checkout's onset: the snapshot step drops it instead.
+    const opened = await openCheckout([
+      { calls: [{ name: "set_service", args: { service: "payments" } }, { name: "resolve_incident", args: {} }] },
+      { text: "Moved it to payments and resolved it." },
+    ]);
+    const { id } = opened;
+    const { onset, reportedStart } = opened.state.metrics!;
+    expect(opened.state.startedAt).toBe(onset);
+    expect(opened.state.impactMetrics?.worker).toBe("acme-checkout");
+
+    await chat(id, "It was payments, not checkout, and it's fixed. Resolve the incident", { author: "Sam" });
+    const done = await settled(id);
+    expect(done).toMatchObject({ status: "resolved", service: "payments", startedAt: reportedStart });
+    expect(done.postmortem.status).toBe("done");
+    expect(done.metrics).toMatchObject({ status: "skipped" });
+    expect(done.metrics?.worker).toBeUndefined();
+    expect(done.metrics?.onset).toBeUndefined();
+    expect(done.impactMetrics).toBeUndefined();
+    expect(done.signals).toEqual([]);
+    expect(done.timeline.filter((entry) => entry.source === "cloudflare")).toEqual([]);
+
+    const markdown = done.postmortem.markdown ?? "";
+    expect(markdown).not.toContain("acme-checkout");
+    expect(markdown).not.toMatch(/Cloudflare metrics/);
+    expect(markdown).not.toContain("Start time moved");
+  });
+
   it("resolves when the person says so, not at the recovery the metrics found", async () => {
     const monitoring = monitoringTurns();
     // The model dates the resolve at the recovery minute, as Llama 3.3 did in the live check (#19),

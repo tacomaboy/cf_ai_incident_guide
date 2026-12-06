@@ -40,7 +40,6 @@ import {
 } from "../../shared/incident";
 import { decideRole, displayName } from "../../shared/roles";
 import {
-  changeTiming,
   DECISION_STATUS,
   decidedAfter,
   decideSuspect,
@@ -50,10 +49,12 @@ import {
   orderForDisplay,
   STATUS_LABELS,
   SUSPECT_DECISIONS,
+  suspectUrls,
   type SuspectDecision,
 } from "../../shared/suspects";
 import { ActivityLog, type NewActivity } from "../activity";
 import { changePlan, scanInputs } from "../changes/config";
+import { changesNotice } from "../changes/notice";
 import { findChanges, scanWhere, type ScanResult } from "../changes/scan";
 import { scanAnchor } from "../changes/score";
 import { GitHubError } from "../changes/types";
@@ -634,7 +635,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       return;
     }
     void this.keepAliveWhile(async () => {
-      const known = new Set(this.state.suspectedChanges.map((change) => change.url));
+      const known = new Set(this.state.suspectedChanges.flatMap(suspectUrls));
       const scan = await this.runChangeScan(force);
       if (force) this.reportAskedScan(scan, known);
     }).catch((error) => console.warn("checking recent changes failed", error));
@@ -646,7 +647,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * over for a new service or start reports through that scan's own notice.
    */
   private reportAskedScan(scan: ChangeScan, known: ReadonlySet<string>): void {
-    if (scan.status === "running" || this.state.suspectedChanges.some((change) => !known.has(change.url))) return;
+    if (scan.status === "running" || this.state.suspectedChanges.some((change) => !suspectUrls(change).some((url) => known.has(url)))) return;
     const detail = escapeMarkdown(scan.detail.replace(/[.!]$/, ""));
     if (scan.status === "failed") return this.notice(`Recent changes couldn't be checked. ${detail}.`, "warning");
     if (scan.status === "skipped") return this.notice(`Recent changes weren't checked. ${detail}.`);
@@ -715,7 +716,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     let result: ScanResult | null = null;
     let failure = "";
     try {
-      result = await findChanges(this.env, this.state, plan, { known: new Set(this.state.suspectedChanges.map((change) => change.url)) });
+      result = await findChanges(this.env, this.state, plan, { known: new Set(this.state.suspectedChanges.flatMap(suspectUrls)) });
     } catch (error) {
       failure = describeScanError(error);
       const kind = error instanceof GitHubError || error instanceof CloudflareError ? error.kind : errorText(error);
@@ -1034,17 +1035,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const current = this.state;
     const last = current.metrics;
     if (last?.status === "skipped" && last.detail === detail && !last.worker && !current.impactMetrics) return last;
-    const { startedAt, reportedStart } = startWithoutOnset(current);
-    const skipped: MetricsCheck = {
-      status: "skipped",
-      at: new Date().toISOString(),
-      detail,
-      checks: last?.checks ?? 0,
-      ...(reportedStart ? { reportedStart } : {}),
-      ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
-    };
-    this.setState({ ...current, ...withoutWorkerFindings(current, last?.worker), startedAt, metrics: skipped, impactMetrics: undefined });
-    return skipped;
+    const next = withoutWorkerMetrics(current, detail);
+    this.setState(next);
+    return next.metrics!;
   }
 
   /** Books the watch's next poll, as nextWatchDelay says, no sooner than Cloudflare asked. */
@@ -1167,10 +1160,18 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private async measureFinalImpact(): Promise<void> {
     const current = this.state;
     const metrics = current.metrics;
-    const onset = metrics?.onset;
-    if (!metrics?.worker || !onset || !Number.isFinite(Date.parse(onset))) return;
+    if (!metrics?.worker) return;
     const plan = this.planMetrics(current);
-    if ("skip" in plan || plan.worker !== metrics.worker || (plan.source === "simulated") !== Boolean(metrics.simulated)) return;
+    if ("skip" in plan || plan.worker !== metrics.worker || (plan.source === "simulated") !== Boolean(metrics.simulated)) {
+      // The last read was of another Worker than the service now maps to: the service changed (or
+      // its mapping did) and resolving cancelled the check that would have dropped that Worker's
+      // onset, impact and findings. They go here, before the postmortem takes its snapshot. The
+      // record is resolved, so this write books nothing.
+      this.setState(withoutWorkerMetrics(current, "skip" in plan ? plan.skip : "The service changed before its Worker was read"));
+      return;
+    }
+    const onset = metrics.onset;
+    if (!onset || !Number.isFinite(Date.parse(onset))) return;
     const now = Date.now();
     const end = Date.parse(metrics.recoveredAt ?? current.resolvedAt ?? new Date(now).toISOString());
     // Only complete minutes: the newest may still be filling.
@@ -2144,6 +2145,26 @@ function withoutWorkerFindings(incident: Incident, worker: string | undefined): 
 }
 
 /**
+ * The record once its last metrics no longer apply (the service, or the Worker it maps to,
+ * changed): the check is skipped with `detail`, and the last Worker's onset, versions, phase,
+ * impact and findings go (withoutWorkerFindings), with a start that onset moved back at the
+ * reported one (startWithoutOnset). The count of checks and the simulated fault's anchor stay.
+ */
+function withoutWorkerMetrics(incident: Incident, detail: string): Incident {
+  const last = incident.metrics;
+  const { startedAt, reportedStart } = startWithoutOnset(incident);
+  const metrics: MetricsCheck = {
+    status: "skipped",
+    at: new Date().toISOString(),
+    detail,
+    checks: last?.checks ?? 0,
+    ...(reportedStart ? { reportedStart } : {}),
+    ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
+  };
+  return { ...incident, ...withoutWorkerFindings(incident, last?.worker), startedAt, metrics, impactMetrics: undefined };
+}
+
+/**
  * What a read depends on beyond its inputs: the status and the stated mitigation decide whether
  * it looks for a rollback (and, simulated, where the rollback falls).
  */
@@ -2191,38 +2212,6 @@ function sleep(ms: number): Promise<void> {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const CHANGE_KIND_WORDS: Record<SuspectedChange["kind"], string> = {
-  deploy: "deploy",
-  pr: "pull request",
-  commit: "commit",
-  release: "release",
-  config: "config change",
-};
-
-/** A link target that can't break out of a Markdown link. */
-const SAFE_LINK = /^https:\/\/[^\s()<>\\]+$/;
-
-/**
- * The feed notice for changes a scan added: leads, never causes. Titles and reasons come from
- * GitHub, Cloudflare and the model, so they are escaped; the timing is computed here, from the
- * start. It names each source the scan read, and whether it was a stand-in, as the scan's
- * `where` does: one change can hold both (a Worker deploy folded into its pull request).
- */
-function changesNotice(added: readonly SuspectedChange[], startedAt: string, where: string): string {
-  const lines = added.map((change) => {
-    const title = escapeMarkdown(change.title);
-    const link = SAFE_LINK.test(change.url) ? `[${title}](${change.url})` : title;
-    const timing = changeTiming(change.at, startedAt);
-    const reason = change.reason ? `\n  ${escapeMarkdown(change.reason)}` : "";
-    return `- **${escapeMarkdown(change.ref)}** ${link} · ${CHANGE_KIND_WORDS[change.kind]} in ${escapeMarkdown(change.where)}${timing ? `, ${timing}` : ""}${reason}`;
-  });
-  return [
-    `Changes worth a look (leads to check, not confirmed causes)${where ? ` from ${escapeMarkdown(where)}` : ""}:`,
-    ...lines,
-    "Confirm or rule them out under Changes worth a look.",
-  ].join("\n");
 }
 
 /** find_recent_changes' answer from a recent scan: the listed changes by ref, within MAX_CHANGES_ANSWER. */

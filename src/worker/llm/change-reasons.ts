@@ -102,6 +102,7 @@ function cleanReason(raw: string): string {
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // [text](url) keeps its text
     .replace(/<[^>]*>/g, " ") // <!channel>, <@U123>, <https://...|...>
     .replace(/\bhttps?:\/\/\S+/gi, " ")
+    .replace(/\bwww\.\S+/gi, " ") // a www. host links in the feed and in Slack too
     .replace(/(^|\s)@[\w.-]+/g, "$1")
     .replace(/\*\*|__|[*`]/g, "")
     .replace(/^\s*[-•]\s+/, "")

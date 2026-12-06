@@ -67,6 +67,7 @@ describe("the Cloudflare metrics in the prompt (#19)", () => {
       simulated: true,
       source: "Workers metrics",
       phase: "recovered",
+      statusAdvice: "Errors are back at baseline: ask whether a fix or rollback is in place.",
       onset: "2026-12-05 01:56",
       reportedStart: "2026-12-05 02:00",
       baseline: "0.1%",
@@ -151,6 +152,51 @@ describe("the Cloudflare metrics in the prompt (#19)", () => {
     // A steady finding belongs to the recovery it was for: after a relapse it isn't shown.
     expect(metricsShown({ ...monitoring, metrics: { ...metrics, phase: "elevated", recoveredAt: undefined, steadySuggestedAt: "2026-12-05T10:22:00Z" } }))
       .not.toHaveProperty("steady");
+  });
+
+  describe("statusAdvice: what the metrics say about the status, worked out by code", () => {
+    const metrics = {
+      status: "done" as const, at: "2026-12-05T10:28:00Z", detail: "", checks: 4, worker: "acme-checkout", source: "metrics" as const,
+      onset: "2026-12-05T09:56:00Z",
+    };
+    const recovered = { ...metrics, phase: "recovered" as const, recoveredAt: "2026-12-05T10:12:00Z" };
+    const adviceFor = (status: Incident["status"], patch: Partial<Incident["metrics"] & object>) =>
+      (metricsShown({ status, metrics: { ...metrics, ...patch } }) as { statusAdvice?: string } | undefined)?.statusAdvice;
+
+    it.each(["investigating", "identified"] as const)("keeps monitoring off the table while errors are up (%s)", (status) => {
+      // Llama 3.3 asked "Should I set the status to monitoring?" right after quoting elevated errors.
+      expect(adviceFor(status, { phase: "elevated" })).toBe("Errors are still elevated: don't suggest monitoring or resolving yet.");
+      expect(adviceFor(status, { phase: "rising" })).toBe("Errors are rising: don't suggest monitoring or resolving yet.");
+      // After a relapse the phase is elevated again: the same advice.
+      expect(adviceFor(status, { phase: "elevated", relapses: 1 })).toBe("Errors are still elevated: don't suggest monitoring or resolving yet.");
+    });
+
+    it.each(["investigating", "identified"] as const)("asks about a fix once errors are back at baseline (%s)", (status) => {
+      expect(adviceFor(status, recovered)).toBe("Errors are back at baseline: ask whether a fix or rollback is in place.");
+    });
+
+    it("waits for the recovery to hold while monitoring, then asks whether to resolve", () => {
+      expect(adviceFor("monitoring", recovered)).toBe("Waiting for the recovery to hold before suggesting to resolve.");
+      expect(adviceFor("monitoring", { ...recovered, steadySuggestedAt: "2026-12-05T10:22:00Z" })).toBe("The recovery has held: ask whether to resolve.");
+      expect(adviceFor("monitoring", { ...recovered, checks: 240 })).toBe(
+        "The watch stopped before the recovery held: offer to check the metrics again (query_metrics), and don't suggest resolving yet.",
+      );
+      expect(adviceFor("monitoring", { phase: "elevated" })).toBe("Errors are still elevated: don't suggest resolving yet.");
+    });
+
+    it("is left out where the metrics say nothing about the status", () => {
+      expect(metricsShown({})).toBeUndefined();
+      for (const phase of ["none", "already_elevated", undefined] as const) {
+        expect(adviceFor("investigating", { phase, onset: undefined })).toBeUndefined();
+      }
+      expect(adviceFor("resolved", recovered)).toBeUndefined();
+      expect(metricsShown({ metrics: { status: "skipped", at: "2026-12-05T10:01:00Z", detail: "No Worker is mapped to payments", checks: 0 } }))
+        .not.toHaveProperty("statusAdvice");
+    });
+
+    it("is what the rules tell the model to follow", () => {
+      expect(chatInstructions(incident, now, "America/Los_Angeles")).toContain("Follow metrics.statusAdvice when it is set");
+    });
   });
 
   it("tells the model when the watch has stopped, so it doesn't wait for a read that won't come", () => {

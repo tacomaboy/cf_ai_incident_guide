@@ -175,7 +175,9 @@ export function groupCandidates(raw: RawChanges, repo: string): ChangeCandidate[
  * deployment whose SHA (from its tag or message) names a GitHub PR or commit is that change's
  * deploy: the GitHub change becomes a "deploy" at the earlier of the two deploy times and carries
  * the Worker version, so the version factor applies to it. Its url stays the key, so people's
- * decisions on it carry over. Any other Cloudflare change stands on its own, and so does a
+ * decisions on it carry over, and the deployment's url becomes one of its aliases, so a decision
+ * made while GitHub couldn't be read (the deployment listed on its own) carries over too. Any
+ * other Cloudflare change stands on its own, and so does a
  * rollback: putting an old version back isn't a deploy of the old commit's change.
  * The inputs aren't changed.
  */
@@ -195,6 +197,9 @@ export function linkWorkerDeploys(github: readonly ChangeCandidate[], cloudflare
       continue;
     }
     target.kind = "deploy";
+    // The deployment's own url goes along, so a scan that couldn't read GitHub (and so listed the
+    // deployment on its own) and one that could find the same entry (mergeSuspects).
+    if (!target.aliases?.includes(deploy.url)) target.aliases = [...(target.aliases ?? []), deploy.url];
     if (target.deployedAt === undefined || earlier(at, target.deployedAt)) target.deployedAt = at;
     const seen = versionAt.get(target);
     if (deploy.workerVersion !== undefined && (seen === undefined || ms < seen)) {

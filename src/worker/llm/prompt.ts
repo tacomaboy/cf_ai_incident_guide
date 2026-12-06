@@ -1,4 +1,4 @@
-import type { Incident, SuspectedChange } from "../../shared/incident";
+import type { Incident, MetricsCheck, Status, SuspectedChange } from "../../shared/incident";
 import { changeTiming, orderForDisplay } from "../../shared/suspects";
 import { percent } from "../signals/findings";
 import { watchCapped } from "../signals/state";
@@ -44,6 +44,7 @@ What the Cloudflare metrics say (the record's metrics):
 - Code reads the affected Worker's requests and errors from Cloudflare and writes what it finds into metrics and the timeline: when errors rose above baseline (the onset), when they came back (recovered) and how many requests failed (impact). The numbers come from code: quote them exactly as the record gives them, with their times. Never compute, round or estimate a number of your own.
 - When someone asks what the metrics say (the error rate, when it started, whether it recovered, the impact), call query_metrics. When metrics says they weren't read, say why in plain words.
 - An onset that lines up with a change in changesWorthALook is worth pointing out, but timing alone isn't proof of cause: say that it lines up and ask whether it fits what they see.
+- Follow metrics.statusAdvice when it is set: code worked it out from metrics.phase, metrics.steady and the status, so you don't have to. The two rules below say the same; when they seem to differ, statusAdvice wins.
 - When metrics.phase is recovered and the status is investigating or identified, ask whether a fix or rollback is in place: "Should I set the status to monitoring?" Code never changes the status, and neither do you until someone says so.
 - When metrics.phase is elevated or recovered, let the metrics decide what you suggest about the status. Suggest monitoring only when metrics.phase is recovered or someone says a fix or rollback is in place; while metrics.phase is elevated, don't. While the status is monitoring and metrics.steady isn't set, don't suggest resolving: say you're waiting for the metrics to show the recovery holding, or, when metrics.watching is false, say the watch has stopped and offer to check the metrics again (query_metrics). Once metrics.steady is set, ask whether to resolve. With any other metrics.phase, or none, these don't apply.
 - When metrics.simulated is true the numbers come from a simulated stand-in, not a real account: say so when you quote them.
@@ -118,12 +119,15 @@ function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
   const at = (iso: string | undefined) => (iso && Number.isFinite(Date.parse(iso)) ? local(iso) : undefined);
   const rate = (value: number | undefined) => (value === undefined ? undefined : percent(value));
   const count = (n: number) => n.toLocaleString("en-US");
+  // The watch made all its checks without seeing the recovery hold: nothing more is read unless asked.
+  const stopped = watchCapped(metrics) && !(metrics.phase === "recovered" && metrics.steadySuggestedAt);
   return {
     worker: metrics.worker,
     simulated: metrics.simulated,
     source: metrics.source === "logs" ? "Workers Logs" : metrics.source === "metrics" ? "Workers metrics" : undefined,
     lastCheck: metrics.status === "done" ? undefined : `${metrics.status}: ${metrics.detail}`,
     phase: metrics.phase,
+    statusAdvice: statusAdvice(incident.status, metrics, stopped),
     onset: at(metrics.onset),
     reportedStart: at(metrics.reportedStart),
     baseline: rate(metrics.baselineRate),
@@ -132,8 +136,7 @@ function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
     recovered: at(metrics.recoveredAt),
     // When code found the recovery holding (the steady finding); a relapse since withdraws it.
     steady: metrics.phase === "recovered" ? at(metrics.steadySuggestedAt) : undefined,
-    // The watch made all its checks without seeing the recovery hold: nothing more is read unless asked.
-    watching: watchCapped(metrics) && !(metrics.phase === "recovered" && metrics.steadySuggestedAt) ? false : undefined,
+    watching: stopped ? false : undefined,
     topPaths: metrics.topPaths?.length
       ? metrics.topPaths.map(({ path, requests, failed }) => `${path}: ${count(failed)} of ${count(requests)} requests failed`)
       : undefined,
@@ -143,6 +146,30 @@ function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
         : undefined,
     lastRead: at(metrics.at),
   };
+}
+
+/**
+ * What the metrics say about the status, worked out here so the model doesn't derive it from the
+ * phase: in a live check Llama 3.3 asked "Should I set the status to monitoring?" right after
+ * quoting elevated errors. Undefined where they say nothing about it: no onset (no spike, errors
+ * already high when the read began, nothing read yet) or a resolved incident. A relapse is
+ * phase elevated, so it gets the elevated advice.
+ */
+function statusAdvice(status: Status, metrics: MetricsCheck, stopped: boolean): string | undefined {
+  const { phase } = metrics;
+  const open = status === "investigating" || status === "identified";
+  if (phase === "elevated" || phase === "rising") {
+    const errors = phase === "rising" ? "Errors are rising" : "Errors are still elevated";
+    if (open) return `${errors}: don't suggest monitoring or resolving yet.`;
+    return status === "monitoring" ? `${errors}: don't suggest resolving yet.` : undefined;
+  }
+  if (phase !== "recovered") return undefined;
+  if (open) return "Errors are back at baseline: ask whether a fix or rollback is in place.";
+  if (status !== "monitoring") return undefined;
+  if (metrics.steadySuggestedAt) return "The recovery has held: ask whether to resolve.";
+  return stopped
+    ? "The watch stopped before the recovery held: offer to check the metrics again (query_metrics), and don't suggest resolving yet."
+    : "Waiting for the recovery to hold before suggesting to resolve.";
 }
 
 /**

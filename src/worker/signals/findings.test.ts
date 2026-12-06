@@ -69,17 +69,25 @@ describe("metrics finding text", () => {
     expect(text).not.toMatch(/\. [a-z]/);
   });
 
-  it("dates the window from the onset, not from where the breakdown's read began", () => {
+  it("dates the window from the onset, and says where the breakdown's read began when that differs", () => {
     // Only Workers Logs saw the 5xx, so the breakdown covers the whole read, from two hours before.
     const wide = { ...breakdown, from: at(-120) };
-    expect(onsetSummary(context, { onset, breakdown: wide })).toContain("Elevated since 14:01 PST (read through 14:22 PST).");
-    expect(onsetSummary(context, { onset, breakdown: wide, recoveredAt: at(15) })).toContain("Failures from 14:01 PST to 14:15 PST.");
+    expect(onsetSummary(context, { onset, breakdown: wide })).toContain(
+      "Elevated since 14:01 PST (read through 14:22 PST). The breakdown covers 12:00 PST to 14:22 PST. Failing path: /checkout",
+    );
+    expect(onsetSummary(context, { onset, breakdown: wide, recoveredAt: at(15) })).toContain(
+      "Failures from 14:01 PST to 14:15 PST. The breakdown covers 12:00 PST to 14:22 PST. Failing path: /checkout",
+    );
   });
 
-  it("closes the window at a recovery the same read found", () => {
+  it("closes the window at a recovery the same read found, and says the breakdown runs past it", () => {
+    // The shares count the healthy minutes after the recovery too: the text says so.
     const text = onsetSummary(context, { onset, breakdown, recoveredAt: at(15) });
-    expect(text).toContain("Failures from 14:01 PST to 14:15 PST. Failing path: /checkout");
+    expect(text).toContain("Failures from 14:01 PST to 14:15 PST. The breakdown covers 14:01 PST to 14:22 PST. Failing path: /checkout");
     expect(text).not.toContain("read through");
+    // A breakdown over exactly the failures' window needs no second range.
+    const exact = onsetSummary(context, { onset, breakdown: { ...breakdown, to: at(15) }, recoveredAt: at(15) });
+    expect(exact).toContain("Failures from 14:01 PST to 14:15 PST. Failing path: /checkout");
   });
 
   it("lists up to three exceptions in one sentence", () => {

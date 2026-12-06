@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { blankIncident, type Incident, type MetricsCheck } from "../../shared/incident";
+import { blankIncident, type Incident, type MetricsCheck, type SuspectedChange } from "../../shared/incident";
+import { decideSuspect, mergeSuspects } from "../../shared/suspects";
 import {
   CloudflareError,
   type CloudflareClient,
@@ -339,6 +340,67 @@ function simulatedWorker(faultMs: number) {
 }
 
 describe("findChanges with Cloudflare", () => {
+  it("carries a decision on the Cloudflare deployment over to PR #48 once GitHub is read again, and back", async () => {
+    const { source } = simulatedWorker(T);
+    const down = stubSource(async () => { throw new GitHubError("timeout", "GitHub didn't answer in time."); });
+    const scan = (github: ChangeSource | null, known: Set<string>) => findChanges(env, measured, WITH_CLOUDFLARE, {
+      now: NOW, cloudflareFor: () => source, known, writeReasons: stubReasons().writeReasons,
+      ...(github ? { sourceFor: () => github } : {}),
+    });
+    const known = (list: SuspectedChange[]) => new Set(list.flatMap((change) => [change.url, ...(change.aliases ?? [])]));
+
+    // GitHub is down: the deployment stands on its own, and a person confirms it.
+    const first = await scan(down, new Set());
+    const deployment = first.found.find((change) => change.ref === "deploy 7f3a9c1")!;
+    expect(deployment).toMatchObject({ source: "cloudflare", score: 0.98 });
+    const listed = mergeSuspects([], first.found, { complete: first.complete }).list;
+    const decided = decideSuspect({ ...measured, suspectedChanges: listed }, deployment.url, "confirm", "Sam", new Date(NOW).toISOString());
+    expect(decided.ok).toBe(true);
+    const record = decided.ok ? decided.incident.suspectedChanges : [];
+
+    // GitHub is back: the deployment is folded into PR #48, which carries its url along.
+    const second = await scan(null, known(record));
+    const pr = second.found.find((change) => change.ref === "PR #48")!;
+    expect(pr.aliases).toEqual([deployment.url]);
+    const merged = mergeSuspects(record, second.found, { complete: second.complete });
+    expect(merged.added.map((change) => change.ref)).not.toContain("PR #48");
+    expect(merged.list.find((change) => change.ref === "PR #48")).toMatchObject({ status: "confirmed", decidedBy: "Sam", url: pr.url });
+    expect(merged.list.filter((change) => change.status === "confirmed")).toHaveLength(1);
+
+    // GitHub is down again: the deployment found on its own is the confirmed PR, not news.
+    const third = await scan(down, known(merged.list));
+    const again = mergeSuspects(merged.list, third.found, { complete: third.complete });
+    expect(again.added.map((change) => change.url)).not.toContain(deployment.url);
+  });
+
+  it("reads the files of a path-scoped PR however many Cloudflare changes outrank it before they're read", async () => {
+    // A PR in a shared repository scores low until its files show it touched the service's folder;
+    // a Cloudflare change has no files, so its first score is its last.
+    const pr = change({
+      repo: "acme/mono", kind: "pr", ref: "PR #9", prNumber: 9, sha: "abcdef0",
+      url: "https://github.com/acme/mono/pull/9", at: new Date(T).toISOString(),
+    });
+    const files = vi.fn(async () => ({ names: ["services/checkout/src/pay.ts"], complete: true }));
+    const github: ChangeSource = { kind: "github", label: "GitHub", list: async () => ({ candidates: [pr], partial: false }), files };
+    const configs = Array.from({ length: 5 }, (_, i): ChangeCandidate => ({
+      repo: WORKER, kind: "config", ref: `config c${i}`, title: `Updated route ${i}`, description: "",
+      url: `https://dash.cloudflare.com/audit#c${i}`, at: new Date(T - 44 * 60_000).toISOString(), files: null,
+    }));
+    const mono: ScanPlan = { ...SIMULATED, scopes: [{ repo: "acme/mono", shared: true, path: "services/checkout" }] };
+    const deps = { now: NOW, sourceFor: () => github, writeReasons: stubReasons().writeReasons };
+
+    const alone = await findChanges(env, incident, mono, deps);
+    expect(alone.found.map(({ ref, score }) => [ref, score])).toEqual([["PR #9", 0.8]]);
+
+    const crowded = await findChanges(env, incident, { ...mono, cloudflare: SIMULATED_WORKER }, {
+      ...deps,
+      cloudflareFor: () => cloudflareSource(async () => ({ candidates: configs, partial: false })),
+    });
+    expect(files).toHaveBeenCalledTimes(2);
+    expect(crowded.found.map(({ ref, score }) => [ref, score])).toEqual([["PR #9", 0.8], ["config c0", 0.64], ["config c1", 0.64]]);
+  });
+
+
   it("folds the Cloudflare deployment into PR #48 and ranks the same two changes, anchored at the onset", async () => {
     const { list, source } = simulatedWorker(T);
     const { calls, writeReasons } = stubReasons();

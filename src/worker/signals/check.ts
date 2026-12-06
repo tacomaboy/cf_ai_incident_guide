@@ -66,19 +66,30 @@ export async function readSignals(
   const window: ReadWindow = { worker, from, to };
   const notes: string[] = [];
   let partial = false;
+  // Once this Worker's onset is known, the source it was found on is the measure: its baseline is
+  // that source's, so recovery, relapse and the final impact are judged on the same source. A check
+  // that can't read it fails and keeps the record as it was, rather than compare another source's
+  // series with that baseline (a 500 without an invocation error is a failure only in the Logs).
+  const established = stored?.onset ? stored.source : undefined;
 
-  // 1. The series. GraphQL first; Workers Logs only when GraphQL can't be read at all.
+  // 1. The series. GraphQL first; Workers Logs only when GraphQL can't be read at all, or when the
+  // onset was found on them.
   let series: MetricSeries;
-  try {
-    series = await readInvocationSeries(client, window);
-  } catch (error) {
+  if (established === "logs") {
+    series = await readLogSeries(client, window);
+  } else {
     try {
-      series = await readLogSeries(client, window);
-    } catch {
-      throw error;
+      series = await readInvocationSeries(client, window);
+    } catch (error) {
+      if (established === "metrics") throw error;
+      try {
+        series = await readLogSeries(client, window);
+      } catch {
+        throw error;
+      }
+      partial = true;
+      notes.push(`${failure("Workers metrics", error)} The series is from Workers Logs.`);
     }
-    partial = true;
-    notes.push(`${failure("Workers metrics", error)} The series is from Workers Logs.`);
   }
 
   // 2. The scope, over the incident's part of the window.
@@ -107,6 +118,14 @@ export async function readSignals(
     breakdown.statuses.push(...statuses);
     breakdown.exceptions = exceptions;
     breakdown.missing.push(...missing);
+    // Without the statuses no HTTP 5xx is counted, so the 5xx fallback (step 3) can't see a Worker
+    // that returns a 500 without throwing: never silently.
+    if (missing.includes("statuses")) {
+      partial = true;
+      if (series.source === "metrics") {
+        notes.push("Workers Logs' HTTP statuses couldn't be read, so responses that failed without an invocation error weren't counted.");
+      }
+    }
   } else {
     partial = true;
     breakdown.missing.push("paths", "exceptions");
@@ -117,6 +136,9 @@ export async function readSignals(
   // 3. The 5xx fallback. GraphQL counts only invocation errors, so the Logs HTTP statuses are the
   // evidence that responses failed without one. Both are counted over the scope; the Logs 5xx
   // include thrown exceptions too, so a ratio decides, and a stray invocation error doesn't block it.
+  // A series already from Workers Logs (the fallback, or the onset's measure) skips it. After an
+  // onset found on Workers metrics it can still switch: the reducer then judges no recovery on
+  // the Logs series unless they show an earlier onset (applySignalsRead).
   const graphqlScopeFailed = series.source !== "metrics" ? undefined : series.buckets
     .filter((bucket) => bucket.minute >= scopeFrom)
     .reduce((sum, bucket) => sum + bucket.failed, 0);

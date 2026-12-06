@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { SuspectedChange } from "../../shared/incident";
+import { findSuspect } from "../../shared/suspects";
 import { CloudflareError } from "../signals/types";
 import type {
   ApiEnvelope,
@@ -116,6 +118,28 @@ describe("Cloudflare deployment candidates", () => {
     expect(result.candidates.map(({ ref }) => ref)).toEqual(["config kept"]);
     expect(result.partial).toBe(false);
     expect(requests.filter(({ path }) => path === "/logs/audit").map(({ query }) => query["action_type.not"])).toEqual(["view", undefined]);
+  });
+
+  it("gives a rollback a ref of its own, so it and the deployment it put back can each be named", () => {
+    const candidates = deploymentCandidates(
+      [deploy("stable", 1, good), deploy("bad-deploy", 2, bad), deploy("rollback", 3, good)],
+      [version(good, 41), version(bad, 42)],
+      context,
+    );
+    expect(candidates.map(({ ref, title }) => [ref, title])).toEqual([
+      ["deploy 41a0000", "Deployed version 41 of acme-checkout"],
+      ["deploy 7f3a9c1", "Deployed version 42 of acme-checkout"],
+      ["rollback 41a0000", "Rolled back acme-checkout to version 41"],
+    ]);
+    // As mark_suspect names them from chat: each ref, and the Worker-qualified one, finds one change.
+    const listed = candidates.map((change): SuspectedChange => ({
+      source: "cloudflare", where: change.repo, kind: change.kind, ref: change.ref, title: change.title,
+      url: change.url, at: change.at, score: 0.5, reason: "", status: "suspected",
+    }));
+    for (const change of listed) {
+      expect(findSuspect(listed, change.ref)).toMatchObject({ ok: true, change: { url: change.url } });
+      expect(findSuspect(listed, `${worker} ${change.ref}`)).toMatchObject({ ok: true, change: { url: change.url } });
+    }
   });
 
   it("chooses the new version in a 10% split and identifies the following rollback", () => {
@@ -296,7 +320,7 @@ describe("Cloudflare rollbacks at the window's edge", () => {
     );
     const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
       .list(worker, since, Date.parse(iso(10)));
-    expect(result.candidates).toMatchObject([{ ref: "deploy 41a0000", title: "Rolled back acme-checkout to version 41", at: iso(5) }]);
+    expect(result.candidates).toMatchObject([{ ref: "rollback 41a0000", title: "Rolled back acme-checkout to version 41", at: iso(5) }]);
     expect(result.partial).toBe(false);
     expect(requests.length).toBeLessThanOrEqual(6);
     expect(requests).toContainEqual({
@@ -336,7 +360,7 @@ describe("Cloudflare rollbacks at the window's edge", () => {
     const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
       .list(worker, since, Date.parse(iso(10)));
     expect(result.candidates.map(({ ref, sha }) => [ref, sha])).toEqual([
-      ["deploy 7f3a9c1", "9c4e7b2"], ["deploy 41a0000", undefined], ["deploy 43a0000", "5d6e7f8"],
+      ["deploy 7f3a9c1", "9c4e7b2"], ["rollback 41a0000", undefined], ["deploy 43a0000", "5d6e7f8"],
     ]);
     expect(requests.map(({ path }) => path)).not.toContain(`${script}/versions/${good}`);
   });

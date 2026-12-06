@@ -118,6 +118,7 @@ export function pathsBody(window) {
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.path },
         { type: "number", value: TELEMETRY_KEYS.status },
+        { type: "string", value: TELEMETRY_KEYS.outcome },
       ],
       orderBy: { value: "requests", order: "desc" },
     },

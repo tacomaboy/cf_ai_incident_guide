@@ -141,6 +141,8 @@ describe("parseReasons", () => {
     expect(long).toHaveLength(200);
     expect(long!.endsWith("…")).toBe(true);
     expect(parseReasons("1: <@U123> https://example.com", 1)).toEqual([null]);
+    // A www. host is a link to the feed and to Slack too.
+    expect(parseReasons("1: Could send checkout to www.evil.example/login instead", 1)).toEqual(["Could send checkout to instead"]);
   });
 });
 

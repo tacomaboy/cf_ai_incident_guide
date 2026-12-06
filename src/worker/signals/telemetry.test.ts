@@ -67,9 +67,11 @@ describe("Workers Logs query bodies", () => {
       { type: "number", value: keys.status },
     ]);
     expect(paths).toMatchObject({ queryId: "incident-guide-paths", dry: true, view: "calculations", chartType: "aggregate" });
+    // The outcome too, so a path's failures follow the series' rule (a thrown request has no status).
     expect(paths.parameters.groupBys).toEqual([
       { type: "string", value: keys.path },
       { type: "number", value: keys.status },
+      { type: "string", value: keys.outcome },
     ]);
     expect(exceptions).toMatchObject({ queryId: "incident-guide-exceptions", dry: true, view: "events", limit: 20 });
     expect(exceptions.parameters.filters[1]).toEqual({ key: keys.error, operation: "exists", type: "string" });
@@ -129,6 +131,37 @@ describe("Workers Logs response parsing", () => {
     const client = clientWith(fetcher);
     expect((await readLogSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 5, failed: 1 }]);
     expect((await readLogScope(client, window)).paths).toEqual([{ path: "/checkout", requests: 5, failed: 1 }]);
+  });
+
+  it("counts a thrown request as a failure on its path, as the series does, though it has no response status", async () => {
+    // A stand-in that groups by exactly the keys each query asks for, as Workers Logs does.
+    const logs: Array<{ count: number } & Record<string, string | number>> = [
+      { count: 10, [keys.outcome]: "exception", [keys.path]: "/checkout" },
+      { count: 5, [keys.outcome]: "ok", [keys.path]: "/checkout", [keys.status]: 200 },
+      { count: 2, [keys.outcome]: "exceededCpu", [keys.path]: "/cart" },
+      { count: 3, [keys.outcome]: "canceled", [keys.path]: "/cart", [keys.status]: 200 },
+    ];
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.view === "events") return envelope({ events: { events: [] } });
+      const grouped = new Map<string, ReturnType<typeof aggregate>>();
+      for (const { count, ...values } of logs) {
+        const dimensions = Object.fromEntries((body.parameters.groupBys as Array<{ value: string }>)
+          .filter(({ value }) => value in values).map(({ value }) => [value, values[value]!]));
+        const key = JSON.stringify(dimensions);
+        const row = grouped.get(key) ?? aggregate(0, dimensions);
+        row.count += count;
+        grouped.set(key, row);
+      }
+      const rows = [...grouped.values()];
+      return calculation({ aggregates: rows, series: [{ time: from, data: rows }] });
+    });
+    const client = clientWith(fetcher);
+    expect((await readLogSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 20, failed: 12 }]);
+    expect((await readLogScope(client, window)).paths).toEqual([
+      { path: "/checkout", requests: 15, failed: 10 },
+      { path: "/cart", requests: 5, failed: 2 },
+    ]);
   });
 
   it("sums paths and HTTP statuses and redacts the three most common distinct exceptions", async () => {

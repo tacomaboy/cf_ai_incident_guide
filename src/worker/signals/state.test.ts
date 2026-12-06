@@ -162,7 +162,8 @@ describe("applySignalsRead", () => {
     both.breakdown.paths = raw.breakdown.paths;
     const result = applySignalsRead(incident(), both, context);
     expect(result.added.map(({ kind }) => kind)).toEqual(["onset", "recovery"]);
-    expect(result.added[0].summary).toContain("Failures from 13:40 PST to 13:50 PST. Failing path: /checkout");
+    // The breakdown was read through the end of the read, past the recovery: the text says so.
+    expect(result.added[0].summary).toContain("Failures from 13:40 PST to 13:50 PST. The breakdown covers 13:40 PST to 14:04 PST. Failing path: /checkout");
     expect(result.incident.timeline.find((entry) => entry.at === at(40))?.text).toBe(result.added[0].summary);
   });
 
@@ -180,6 +181,34 @@ describe("applySignalsRead", () => {
     expect(steady.incident.status).toBe("monitoring");
     expect(steady.incident.metrics?.steadySuggestedAt).toBe(at(50 + held));
     expect(applySignalsRead(steady.incident, read(recovered, 0, 50 + held + 1), watching).added).toEqual([]);
+  });
+
+  it.each([[true, 60], [false, 85]] as const)("posts no steady while the traffic is gone after the recovery, and keeps watching (demo %s)", (demo, through) => {
+    const watching = { ...context, demo, now: new Date(at(through + 2)) };
+    const found = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 55), watching);
+    expect(found.added.map(({ kind }) => kind)).toEqual(["onset", "recovery"]);
+    // No requests at all from 55 on: a valid read, with nothing to show the recovery held.
+    const quiet = read(recovered, 0, through);
+    quiet.series.buckets = quiet.series.buckets.filter((bucket) => bucket.minute < at(55));
+    const result = applySignalsRead(found.incident, quiet, watching);
+    expect(result.added).toEqual([]);
+    expect(result.incident.metrics).toMatchObject({ phase: "recovered", steadySuggestedAt: undefined });
+    expect(nextWatchDelay(result.incident, { now: new Date(at(through + 2)), demo })).toBe(demo ? 30 : 60);
+  });
+
+  it("counts the steady minutes from where the traffic came back after a quiet gap", () => {
+    const watching = { ...context, demo: true };
+    const found = applySignalsRead(incident({ status: "monitoring" }), read(recovered, 0, 55), watching);
+    const gap = (to: number) => {
+      const raw = read(recovered, 0, to);
+      raw.series.buckets = raw.series.buckets.filter((bucket) => bucket.minute < at(55) || bucket.minute >= at(60));
+      return raw;
+    };
+    // Back at 60: 9 minutes held by 69 is short of the 10 steady needs in demo mode.
+    expect(applySignalsRead(found.incident, gap(69), watching).added).toEqual([]);
+    const steady = applySignalsRead(found.incident, gap(70), watching);
+    expect(steady.added).toMatchObject([{ kind: "steady", at: at(70) }]);
+    expect(steady.added[0].summary).toContain("held near baseline for 10 min since 14:00 PST");
   });
 
   it("withdraws steady at a relapse and watches again, so a recovery that holds again gets its own", () => {
@@ -286,6 +315,26 @@ describe("applySignalsRead", () => {
     expect(result.incident.signals).toHaveLength(MAX_SIGNALS);
     expect(result.added.length).toBeGreaterThan(0);
     for (const signal of result.added) expect(result.incident.signals).toContain(signal);
+  });
+
+  it("judges no recovery, relapse or impact on another source than the onset was found on", () => {
+    const onLogs = (raw: RawSignalsRead) => ({ ...raw, series: { ...raw.series, source: "logs" as const } });
+    const elevated = applySignalsRead(incident(), onLogs(read(spike, 0, 50)), context).incident;
+    expect(elevated.metrics).toMatchObject({ onset: at(40), source: "logs", phase: "elevated" });
+    const impact = elevated.impactMetrics;
+
+    // Workers metrics count none of these failures: their series looks recovered from 43.
+    const other = applySignalsRead(elevated, read((i) => i >= 40 && i < 43 ? 183 : 1), context);
+    expect(other.added).toEqual([]);
+    expect(other.incident.metrics).toMatchObject({ onset: at(40), source: "logs", phase: "elevated", recoveredAt: undefined });
+    expect(other.incident.metrics?.currentRate).toBe(elevated.metrics?.currentRate);
+    expect(other.incident.impactMetrics).toEqual(impact);
+    expect(other.incident.metrics?.detail).toContain("found on Workers Logs");
+
+    // An earlier onset on the other source starts over on it.
+    const earlier = applySignalsRead(elevated, read((i) => i >= 38 ? 183 : 1), context);
+    expect(earlier.added).toMatchObject([{ kind: "onset", at: at(38) }]);
+    expect(earlier.incident.metrics).toMatchObject({ onset: at(38), source: "metrics" });
   });
 
   it("leaves a resolved incident untouched", () => {

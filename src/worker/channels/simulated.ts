@@ -100,7 +100,7 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
           case "suspect_found":
-            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${signalMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `${suspectLabel(event.change, false)}: ${suspectVerdict(event.change)}.`;
           case "signal_found":
@@ -156,7 +156,7 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Linked issue created: ${event.item.text}`;
           case "suspect_found":
-            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${signalMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `Comment: ${suspectLabel(event.change, false)}, ${suspectVerdict(event.change)}.`;
           case "signal_found":
@@ -183,12 +183,13 @@ function landedText(change: SuspectedChange, incident: Incident, separator: stri
 
 /**
  * A change as the feed names it: its ref and title, linked when the url is https (GitHub titles
- * are untrusted, so they are escaped), with a "(simulated)" label on the recorded stand-in history.
+ * and Cloudflare audit descriptions are untrusted, so they are escaped, and without that link
+ * signalMarkdown keeps them from making links of their own), with a "(simulated)" label on the
+ * recorded stand-in history.
  */
 function suspectLabel(change: SuspectedChange, withLabel = true): string {
-  const text = escapeMarkdown(`${change.ref} ${change.title}`);
   const url = httpsUrl(change.url);
-  const named = url ? `[${text}](${url})` : text;
+  const named = url ? `[${escapeMarkdown(`${change.ref} ${change.title}`)}](${url})` : signalMarkdown(`${change.ref} ${change.title}`);
   return withLabel && change.simulated ? `${named} (simulated)` : named;
 }
 

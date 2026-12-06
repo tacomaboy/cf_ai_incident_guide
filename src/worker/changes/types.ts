@@ -41,6 +41,11 @@ export type ChangeCandidate = {
   workerVersion?: string;
   /** That version's sequential number, e.g. 42. */
   versionNumber?: number;
+  /**
+   * The urls of the Cloudflare deployments folded into this GitHub change (linkWorkerDeploys), so
+   * a scan that found one on its own (GitHub unread) is matched with it (mergeSuspects).
+   */
+  aliases?: string[];
 };
 
 /** A merged pull request into the default branch. */

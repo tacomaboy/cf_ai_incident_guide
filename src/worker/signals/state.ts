@@ -2,7 +2,7 @@ import type { ImpactMetrics, Incident, MetricsCheck, Signal, SignalKind, Timelin
 import {
   alreadyElevatedSummary, clock, noSpikeSummary, onsetSummary, recoveryAdvice, recoverySummary, relapseSummary, steadySummary,
 } from "./findings";
-import { computeImpact, fillMinutes, findOnset, findRecovery, findRelapse, ONSET, rate } from "./onset";
+import { computeImpact, fillMinutes, findOnset, findRecovery, findRelapse, heldSince, ONSET, rate } from "./onset";
 import type { CloudflareTarget, DashboardLinks, MinuteBucket, RawSignalsRead } from "./types";
 
 /**
@@ -126,6 +126,10 @@ export function applySignalsRead(
   const { from, to: end, worker, source } = series;
   const previous = incident.metrics;
   const sameTarget = knownTarget(previous, target);
+  // The source this Worker's onset was found on: its baseline is that source's. check.ts reads it
+  // again, but after an onset on Workers metrics the 5xx fallback can still read Workers Logs.
+  const established = sameTarget && previous?.onset ? previous.source : undefined;
+  const otherSource = established !== undefined && established !== source;
   const simulated = target.source === "simulated";
   const buckets = fillMinutes(series.buckets, from, end);
   const activeMinutes = buckets.filter((bucket) => bucket.requests >= ONSET.MIN_REQUESTS);
@@ -148,7 +152,6 @@ export function applySignalsRead(
     reportedStart: previous?.reportedStart,
     simulatedFaultAt: previous?.simulatedFaultAt,
   };
-  const currentRate = metrics.currentRate;
   const summary = { worker, timeZone: incident.timeZone, source, simulated };
   const added: Signal[] = [];
   const findings: TimelineEntry[] = [];
@@ -179,8 +182,9 @@ export function applySignalsRead(
   const found = findOnset(buckets, { searchFrom, end });
   const oldOnset = metrics.onset;
   // A later run cannot replace an onset outside the searchable window or a completed recovery.
+  // Another source's series can only move it earlier, which starts over on that source.
   const canRevise = oldOnset === undefined || (found.kind === "onset" &&
-    (found.at < oldOnset || (oldOnset >= searchFrom && !metrics.recoveredAt && !metrics.relapses)));
+    (found.at < oldOnset || (!otherSource && oldOnset >= searchFrom && !metrics.recoveredAt && !metrics.relapses)));
 
   if (found.kind === "onset" && canRevise && found.at !== oldOnset) {
     metrics.onset = found.at;
@@ -208,6 +212,16 @@ export function applySignalsRead(
     if (posted) onsetAdded = { ...posted, text: onsetText };
   }
 
+  // A series from another source than the onset's (and no earlier onset on it) is no measure of
+  // this incident: its rates aren't comparable with the onset's baseline, so nothing is judged on
+  // it, and the record keeps the onset's source and latest rate (the final impact reads that source).
+  const unmeasured = otherSource && metrics.onset === oldOnset;
+  if (unmeasured) {
+    metrics.source = established;
+    metrics.currentRate = previous?.currentRate;
+  }
+  const currentRate = metrics.currentRate;
+
   const onset = metrics.onset;
   if (!onset) {
     const sameInputs = sameTarget && previous?.inputs === inputs;
@@ -234,6 +248,8 @@ export function applySignalsRead(
         add(found.kind, found.peakAt, found.peakRate, found.baselineRate ?? 0, noSpikeSummary(summary, found, series));
       }
     }
+  } else if (unmeasured) {
+    metrics.phase = metrics.recoveredAt ? "recovered" : "elevated";
   } else {
     metrics.phase = metrics.recoveredAt ? "recovered" : "elevated";
     if (found.kind === "onset" && found.at === onset) {
@@ -289,12 +305,18 @@ export function applySignalsRead(
     }
     // Steady is measured on the minutes read, not the clock, and never in the read that found the
     // recovery: finding it took RECOVERY_MIN minutes of data, and it must hold STEADY_MIN more.
-    if (incident.status === "monitoring" && recoveredAt && !recoveredInRead && !metrics.steadySuggestedAt && baselineRate !== undefined) {
-      const minutes = Math.floor((Date.parse(end) - Date.parse(recoveredAt)) / MINUTE_MS);
-      if (minutes >= ONSET.RECOVERY_MIN + (demo ? STEADY_MIN.demo : STEADY_MIN.live)) {
+    // Every minute counted must have held, with traffic (heldSince): minutes with no requests show
+    // nothing, so a quiet gap restarts the count rather than finishing it, and the watch goes on.
+    if (
+      incident.status === "monitoring" && recoveredAt && !recoveredInRead && !metrics.steadySuggestedAt &&
+      baselineRate !== undefined && baselineRequestsPerMin !== undefined
+    ) {
+      const since = heldSince(buckets, { recoveredAt, baselineRate, baselineRequestsPerMin, end });
+      const minutes = since ? Math.floor((Date.parse(end) - Date.parse(since)) / MINUTE_MS) : 0;
+      if (since && minutes >= ONSET.RECOVERY_MIN + (demo ? STEADY_MIN.demo : STEADY_MIN.live)) {
         metrics.steadySuggestedAt = end;
         add("steady", end, currentRate ?? baselineRate, baselineRate, steadySummary(summary, {
-          recoveredAt, minutes, currentRate: currentRate ?? baselineRate, baselineRate, impact: impactMetrics,
+          recoveredAt: since, minutes, currentRate: currentRate ?? baselineRate, baselineRate, impact: impactMetrics,
         }));
       }
     }
@@ -312,6 +334,10 @@ export function applySignalsRead(
   if (impactMetrics && onset && impactMetrics.from > onset) detail.push("Impact covers the minutes available in this read.");
   if (read.partial && !read.notes.length) detail.push("Cloudflare returned partial data.");
   detail.push(...read.notes);
+  if (unmeasured) {
+    const name = (from: "metrics" | "logs" | undefined) => from === "logs" ? "Workers Logs" : "Workers metrics";
+    detail.push(`The onset was found on ${name(established)}, and this check's series is from ${name(source)}, so recovery and impact weren't judged.`);
+  }
   if (watchCapped(metrics)) detail.push("Stopped watching; ask the Guide to check again");
   metrics.detail = detail.join(" ");
 

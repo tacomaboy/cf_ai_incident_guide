@@ -154,6 +154,32 @@ export function findRecovery(
   return { kind: "not_recovered", reason };
 }
 
+/**
+ * Where the recovery has held since, for the steady finding: the start of the run of minutes, up
+ * to `end`, with traffic at the recovery's floor and errors within its limit (findRecovery's). It
+ * is `recoveredAt` while every minute read after the recovery run held; a quiet minute or one
+ * over the limit restarts it at the next minute that holds, so traffic going away never counts as
+ * holding. Null when the last minute read didn't hold.
+ */
+export function heldSince(
+  buckets: readonly MinuteBucket[],
+  { recoveredAt, baselineRate, baselineRequestsPerMin, end }: {
+    recoveredAt: string; baselineRate: number; baselineRequestsPerMin: number; end: string;
+  },
+): string | null {
+  const from = Date.parse(recoveredAt) + ONSET.RECOVERY_MIN * MINUTE_MS;
+  const limit = Math.max(baselineRate * ONSET.RECOVERY_REL, baselineRate + ONSET.RECOVERY_ABS);
+  const floor = Math.max(ONSET.MIN_REQUESTS, baselineRequestsPerMin * ONSET.TRAFFIC_FLOOR);
+  let since: string | null = recoveredAt;
+  for (const bucket of buckets) {
+    if (Date.parse(bucket.minute) < from) continue;
+    if (bucket.minute >= end) break;
+    if (bucket.requests >= floor && rate(bucket) <= limit + Number.EPSILON) since ??= bucket.minute;
+    else since = null;
+  }
+  return since;
+}
+
 /** Relapse detection uses the original baseline after the recovery run. */
 export function findRelapse(
   buckets: readonly MinuteBucket[],
