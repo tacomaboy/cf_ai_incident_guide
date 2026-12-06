@@ -103,12 +103,12 @@ function recordForPrompt(incident: Incident, timeZone: string) {
 /**
  * The metrics watch (#19) as the model may quote it: rates as percentages and times in the
  * user's zone, computed here so the model never does arithmetic. A check that read nothing says
- * why.
+ * why; a skipped one that still holds an earlier read (cut off by the resolve) shows that read.
  */
 function metricsForPrompt(incident: Incident, local: (iso: string) => string) {
   const { metrics, impactMetrics: impact } = incident;
   if (!metrics) return undefined;
-  if (!metrics.worker || metrics.status === "skipped") return { read: false, why: metrics.detail };
+  if (!metrics.worker || (metrics.status === "skipped" && !metrics.source)) return { read: false, why: metrics.detail };
   const at = (iso: string | undefined) => (iso && Number.isFinite(Date.parse(iso)) ? local(iso) : undefined);
   const rate = (value: number | undefined) => (value === undefined ? undefined : percent(value));
   const count = (n: number) => n.toLocaleString("en-US");

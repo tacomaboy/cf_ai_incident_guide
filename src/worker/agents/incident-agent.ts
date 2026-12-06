@@ -237,13 +237,17 @@ export class IncidentAgent extends Agent<Env, Incident> {
         await this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
       }
     }
-    // The same for a metrics check (#19). It counts as a check, so restarts can't poll past the cap.
+    // The same for a metrics check (#19). It counts as a check, and at the watch's cap it isn't
+    // booked again, so restarts can't poll past the cap.
     const metrics = this.state.metrics;
     if (metrics?.status === "running" && !this.metricsRun) {
       const at = new Date().toISOString();
-      const failed: MetricsCheck = { ...metrics, status: "failed", at, detail: "The check was interrupted by a restart", checks: metrics.checks + 1 };
+      const checks = metrics.checks + 1;
+      const capped = watchCapped({ ...metrics, checks });
+      const detail = `The check was interrupted by a restart${capped ? ". Stopped watching; ask the Guide to check again" : ""}`;
+      const failed: MetricsCheck = { ...metrics, status: "failed", at, detail, checks };
       super.setState({ ...this.state, metrics: failed });
-      if (this.state.status !== "resolved") {
+      if (this.state.status !== "resolved" && !capped) {
         await this.wantMetricsCheck("restart").catch((error) => console.warn("booking a metrics check failed", error));
       }
     }
@@ -308,7 +312,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (serviceChanged || startChanged || previous.metrics?.onset !== next.metrics?.onset) {
       void this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
     }
-    // A check moves the start only to its onset, so its own writes can't book another.
+    // A check moves the start to its onset, which books nothing, or back to the reported start
+    // when it drops another Worker's onset. That books at most one check, which the skip
+    // (metricsMayChange) or the repeat guard settles, so a check's own writes can't loop.
     if (serviceChanged || (startChanged && next.startedAt !== next.metrics?.onset)) {
       void this.wantMetricsCheck("changed").catch((error) => console.warn("booking a metrics check failed", error));
     } else if (previous.status !== "monitoring" && next.status === "monitoring") {
@@ -812,6 +818,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
   async metricsCheckDue(payload: Partial<MetricsCheckPayload> = {}): Promise<void> {
     if (this.state.status === "resolved") return;
     const reason = METRICS_REASONS.includes(payload.reason as MetricsReason) ? (payload.reason as MetricsReason) : "watch";
+    // A restart's check booked before the watch reached its cap (a poll due at the restart ran
+    // first, say) adds nothing. A new service, the move to monitoring or a person asking still reads.
+    if (reason === "restart" && this.state.metrics && watchCapped(this.state.metrics)) return;
     const since = typeof payload.since === "number" ? payload.since : Date.now();
     if (reason === "changed" && (this.replying || this.processingSlack) && Date.now() - since < CHANGE_SCAN_MAX_WAIT_MS) {
       await this.bookMetricsCheck(CHANGE_SCAN_DELAY_S, { reason, since });
@@ -893,7 +902,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     // Running, keeping what the last read of this Worker found: the reducer compares its inputs
     // (a quiet finding is posted once per inputs) and keeps the simulated fault's anchor. Another
     // Worker's onset, versions and phase are dropped, so neither the read window nor the change
-    // scan's anchor uses them; the count of checks and the reported start stay.
+    // scan's anchor uses them, and a start that onset moved goes back to the reported one
+    // (startWithoutOnset); the count of checks stays.
+    const restored = sameTarget ? undefined : startWithoutOnset(current);
+    const startedAt = restored?.startedAt ?? current.startedAt;
     const kept: MetricsCheck = sameTarget
       ? last
       : {
@@ -901,7 +913,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
           at: "",
           detail: "",
           checks: last?.checks ?? 0,
-          ...(last?.reportedStart ? { reportedStart: last.reportedStart } : {}),
+          ...(restored?.reportedStart ? { reportedStart: restored.reportedStart } : {}),
           ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
         };
     const running: MetricsCheck = {
@@ -912,11 +924,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
       worker: plan.worker,
       ...(simulated ? { simulated: true as const } : {}),
       // Anchored once, before anything can move the start (simulatedFaultAt keeps a stored one).
-      ...(simulated ? { simulatedFaultAt: simulatedFaultAt(current) } : {}),
+      ...(simulated ? { simulatedFaultAt: simulatedFaultAt({ ...current, startedAt }) } : {}),
     };
     if (!simulated) delete running.simulated;
     const impactMetrics = current.impactMetrics?.worker === plan.worker ? current.impactMetrics : undefined;
-    this.setState({ ...current, metrics: running, impactMetrics });
+    this.setState({ ...current, startedAt, metrics: running, impactMetrics });
     const started = this.state;
     const inputs = metricsInputs(plan, started);
     const key = this.metricsKey(started);
@@ -938,7 +950,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const latest = this.state;
     const base = latest.metrics?.worker === plan.worker ? latest.metrics : running;
     if (latest.status === "resolved") {
-      const stopped: MetricsCheck = { ...base, status: "skipped", at: new Date().toISOString(), detail: "The incident was resolved before the check finished" };
+      // What the last completed read of this Worker said still stands (the record, the prompt and
+      // "What the metrics say" keep showing it); with none, the check is skipped.
+      const stopped: MetricsCheck =
+        sameTarget && last.status !== "running"
+          ? { ...base, status: last.status, at: last.at, detail: last.detail }
+          : { ...base, status: "skipped", at: new Date().toISOString(), detail: "The incident was resolved before the check finished" };
       this.setState({ ...latest, metrics: stopped });
       return stopped;
     }
@@ -950,8 +967,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (!read) {
       // A failed check still counts, so the watch's cap applies to failures too.
       const checks = base.checks + 1;
-      const cap = base.simulated ? WATCH.MAX_CHECKS_SIMULATED : WATCH.MAX_CHECKS;
-      const detail = checks >= cap ? `${failure}. Stopped watching; ask the Guide to check again` : failure;
+      const detail = watchCapped({ ...base, checks }) ? `${failure}. Stopped watching; ask the Guide to check again` : failure;
       const failed: MetricsCheck = { ...base, status: "failed", at: now.toISOString(), detail, checks };
       this.setState({ ...latest, metrics: failed });
       return failed;
@@ -985,21 +1001,24 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   /**
    * Records a check that has nothing to read. Another Worker's onset, versions, phase and impact
-   * go with it (the service changed), so the change scan's anchor falls back to the start.
+   * go with it (the service changed), and a start that onset moved goes back to the reported one
+   * (startWithoutOnset), so the change scan's anchor falls back to that start. The start's move
+   * books no check: the record already says the plan is skipped (metricsMayChange).
    */
   private noteMetricsSkipped(detail: string): MetricsCheck {
     const current = this.state;
     const last = current.metrics;
     if (last?.status === "skipped" && last.detail === detail && !last.worker && !current.impactMetrics) return last;
+    const { startedAt, reportedStart } = startWithoutOnset(current);
     const skipped: MetricsCheck = {
       status: "skipped",
       at: new Date().toISOString(),
       detail,
       checks: last?.checks ?? 0,
-      ...(last?.reportedStart ? { reportedStart: last.reportedStart } : {}),
+      ...(reportedStart ? { reportedStart } : {}),
       ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
     };
-    this.setState({ ...current, metrics: skipped, impactMetrics: undefined });
+    this.setState({ ...current, startedAt, metrics: skipped, impactMetrics: undefined });
     return skipped;
   }
 
@@ -2062,6 +2081,24 @@ type MetricsReason = (typeof METRICS_REASONS)[number];
 type MetricsCheckPayload = { reason: MetricsReason; since: number };
 
 const CANCELLED_ON_RESOLVE = new Set(["statusUpdateDue", "commanderCheck", "changeScanDue", "metricsCheckDue"]);
+
+/**
+ * The start and reported start once the last metrics' onset is dropped (another Worker's, or no
+ * Worker at all). A start that onset moved goes back to the reported one, and reportedStart is
+ * cleared, so the start, the change scan's anchor and the postmortem stop using a different
+ * service's onset, and a later onset can move the start (and set reportedStart) again. A start
+ * a person set stays.
+ */
+function startWithoutOnset(incident: Incident): { startedAt: string; reportedStart?: string } {
+  const last = incident.metrics;
+  if (last?.onset && last.reportedStart && incident.startedAt === last.onset) return { startedAt: last.reportedStart };
+  return { startedAt: incident.startedAt, ...(last?.reportedStart ? { reportedStart: last.reportedStart } : {}) };
+}
+
+/** Whether the watch has made as many checks as it may (failed ones count); nextWatchDelay stops there too. */
+function watchCapped(metrics: Pick<MetricsCheck, "checks" | "simulated">): boolean {
+  return metrics.checks >= (metrics.simulated ? WATCH.MAX_CHECKS_SIMULATED : WATCH.MAX_CHECKS);
+}
 
 /**
  * What a read depends on beyond its inputs: the status and the stated mitigation decide whether

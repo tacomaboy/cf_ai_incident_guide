@@ -96,6 +96,24 @@ describe("the Cloudflare metrics in the prompt (#19)", () => {
     });
   });
 
+  it("still shows an earlier read when a check was skipped because the incident was resolved", () => {
+    const shown = metricsShown({
+      metrics: {
+        status: "skipped", at: "2026-12-05T10:20:00Z", detail: "The incident was resolved before the check finished", checks: 3,
+        worker: "acme-checkout", source: "metrics", phase: "elevated", onset: "2026-12-05T09:56:00Z", peakRate: 0.2,
+      },
+    });
+    expect(shown).toMatchObject({
+      worker: "acme-checkout",
+      source: "Workers metrics",
+      lastCheck: "skipped: The incident was resolved before the check finished",
+      phase: "elevated",
+      onset: "2026-12-05 01:56",
+      peak: "20.0%",
+    });
+    expect(shown).not.toHaveProperty("read");
+  });
+
   it("tells the model to quote the numbers, ask about monitoring and never treat timing as proof", () => {
     const prompt = chatInstructions(incident, now, "America/Los_Angeles");
     expect(prompt).toContain("call query_metrics");

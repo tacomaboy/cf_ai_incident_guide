@@ -3,8 +3,11 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Incident } from "../src/shared/incident";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
+import { scanAnchor } from "../src/worker/changes/score";
+import { incidentPromptContext } from "../src/worker/llm/prompt";
 import { clock } from "../src/worker/signals/findings";
 import { SIMULATED_FIXTURE_URL } from "../src/worker/signals/links";
+import { WATCH } from "../src/worker/signals/state";
 import { agent, chat, feed, metricsChecked, newId, record, settled, simulatedPosts } from "./app";
 import { fakeWorkersAI, systemPrompt, type ChatRequest, type ModelReply } from "./fake-ai";
 
@@ -90,6 +93,24 @@ async function booked(id: string) {
 async function upcoming(id: string) {
   const now = Math.floor(Date.now() / 1000);
   return (await booked(id)).filter((schedule) => schedule.time > now);
+}
+
+/** Cancels every booked metrics check, so what a step books next can be told apart. */
+async function cancelBooked(id: string): Promise<void> {
+  await inside(id, async (instance) => {
+    for (const schedule of instance.getSchedules()) {
+      if (schedule.callback === "metricsCheckDue") await instance.cancelSchedule(schedule.id);
+    }
+  });
+}
+
+/** The watch has stopped: it made as many checks as it may, and nothing is booked. */
+async function stopWatch(id: string): Promise<void> {
+  await inside(id, (instance) => {
+    instance.setState({ ...instance.state, metrics: { ...instance.state.metrics!, checks: WATCH.MAX_CHECKS_SIMULATED } });
+  });
+  await cancelBooked(id);
+  expect(await booked(id)).toEqual([]);
 }
 
 /** Runs a watch poll now, as the scheduler would, and waits for it to finish. */
@@ -220,6 +241,44 @@ describe("the opening's metrics check", () => {
   });
 });
 
+describe("a new service", () => {
+  it("puts the start the onset moved back to the reported one when the new service has no Worker", async () => {
+    const opened = await openCheckout([{ calls: [{ name: "set_service", args: { service: "payments" } }] }, { text: "Updated the service." }]);
+    const { id } = opened;
+    const { onset, reportedStart } = opened.state.metrics!;
+    expect(opened.state.startedAt).toBe(onset);
+
+    const since = new Date().toISOString();
+    await chat(id, "It's payments, not checkout", { author: "Sam" });
+    const state = await metricsChecked(id, since);
+    expect(state.service).toBe("payments");
+    expect(state.metrics).toMatchObject({ status: "skipped", detail: "No Worker is mapped to payments (simulated Cloudflare covers checkout)" });
+    expect(state.metrics!.onset).toBeUndefined();
+    // Checkout's onset no longer sets the start, the change scan's anchor or the postmortem; a
+    // later onset may move the start (and record the reported one) again.
+    expect(state.startedAt).toBe(reportedStart);
+    expect(state.metrics!.reportedStart).toBeUndefined();
+    expect(scanAnchor(state)).toBe(Date.parse(reportedStart!));
+    // Moving the start back books no further check: the record already says why it is skipped.
+    expect(await booked(id)).toEqual([]);
+  });
+
+  it("drops another Worker's onset from the start before reading the new Worker", async () => {
+    const { id, state: opened } = await openCheckout();
+    const { onset, reportedStart } = opened.metrics!;
+    // The last read was of another Worker, whose onset an hour earlier moved the start.
+    const otherOnset = minutesFrom(onset!, -60);
+    await inside(id, (instance) => {
+      instance.setState({ ...instance.state, startedAt: otherOnset, metrics: { ...instance.state.metrics!, worker: "acme-other", onset: otherOnset } });
+    });
+
+    const state = await watchPoll(id);
+    // The start went back to the reported one, so checkout's own onset moves it.
+    expect(state.metrics).toMatchObject({ status: "done", worker: "acme-checkout", onset, reportedStart });
+    expect(state.startedAt).toBe(onset);
+  });
+});
+
 describe("recovery", () => {
   it("names the rollback and the impact once monitoring is set, and leaves the status to people", async () => {
     // The rollback took effect 14.5 minutes after the onset (about 10 minutes ago): errors stop
@@ -270,6 +329,23 @@ describe("recovery", () => {
     expect(posts.slack).toHaveLength(3);
     expect(posts.jira).toHaveLength(3);
     expect(await metricNotices(id)).toHaveLength(3);
+  });
+
+  it("books a check a minute after the move to monitoring once the watch has stopped", async () => {
+    const monitoring = monitoringTurns();
+    const opened = await openCheckout(monitoring.turns);
+    const { id } = opened;
+    monitoring.args.at = rollbackAfter(opened.state.metrics!.onset!);
+    await stopWatch(id);
+
+    await chat(id, `We rolled back PR 48 at ${hhmm(monitoring.args.at)}`, { author: "Sam" });
+    expect(await record(id)).toMatchObject({ status: "monitoring" });
+    const [job, ...others] = await booked(id);
+    expect(others).toEqual([]);
+    expect(job!.payload).toMatchObject({ reason: "watch" });
+    const now = Math.floor(Date.now() / 1000);
+    expect(job!.time).toBeGreaterThan(now + 50);
+    expect(job!.time).toBeLessThanOrEqual(now + 60);
   });
 
   it("suggests monitoring when errors recover while the status is still investigating", async () => {
@@ -354,6 +430,43 @@ describe("resolving", () => {
     expect(prompt).toContain('"requests":480');
     expect(prompt).toContain('"percentAffected":18.3');
   });
+
+  it("cancels the watch's booked poll", async () => {
+    const { id } = await openCheckout([{ calls: [{ name: "resolve_incident", args: {} }] }, { text: "Resolved." }]);
+    // Errors are still elevated, so the next poll is booked.
+    expect(await upcoming(id)).toHaveLength(1);
+
+    await chat(id, "Resolve the incident", { author: "Sam" });
+    const done = await settled(id);
+    expect(done.status).toBe("resolved");
+    expect(await booked(id)).toEqual([]);
+  });
+
+  it("keeps the last read when it cuts off a check", async () => {
+    const { id, state: opened } = await openCheckout();
+    const last = opened.metrics!;
+    await inside(id, async (instance) => {
+      // The poll writes "running" before its first await; the resolve lands while it reads.
+      const poll = instance.metricsCheckDue({ reason: "watch", since: Date.now() });
+      expect(instance.state.metrics!.status).toBe("running");
+      instance.setState({ ...instance.state, status: "resolved", resolvedAt: new Date().toISOString() });
+      await poll;
+    });
+    const state = await vi.waitFor(
+      async () => {
+        const current = await record(id);
+        if (current.metrics!.status === "running") throw new Error("still checking");
+        return current;
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    expect(state.metrics).toMatchObject({ status: "done", at: last.at, detail: last.detail, onset: last.onset, phase: "elevated", checks: last.checks });
+    // So the chat still has the numbers to quote.
+    const context = incidentPromptContext(state, new Date(), "UTC");
+    const shown = (JSON.parse(context.slice(context.indexOf("{"))) as { metrics: Record<string, unknown> }).metrics;
+    expect(shown).not.toHaveProperty("read");
+    expect(shown).toMatchObject({ worker: "acme-checkout", phase: "elevated", onset: expect.any(String) });
+  });
 });
 
 describe("a restart", () => {
@@ -378,5 +491,32 @@ describe("a restart", () => {
     const again = await metricsChecked(id, since);
     expect(again.metrics).toMatchObject({ status: "done", phase: "elevated", checks: state.metrics!.checks + 2 });
     expect(again.signals).toEqual(state.signals);
+  });
+
+  it("doesn't book another check once the cut-off one reaches the watch's cap", async () => {
+    const { id } = await openCheckout();
+    await cancelBooked(id);
+    await inside(id, async (instance) => {
+      const metrics = { ...instance.state.metrics!, status: "running" as const, checks: WATCH.MAX_CHECKS_SIMULATED - 1 };
+      instance.setState({ ...instance.state, metrics });
+      await instance.onStart();
+    });
+    const stopped = await record(id);
+    expect(stopped.metrics).toMatchObject({
+      status: "failed",
+      detail: "The check was interrupted by a restart. Stopped watching; ask the Guide to check again",
+      checks: WATCH.MAX_CHECKS_SIMULATED,
+    });
+    expect(await booked(id)).toEqual([]);
+  });
+
+  it("drops a restart's booked check that falls due after the watch reached its cap", async () => {
+    const { id, state } = await openCheckout();
+    await stopWatch(id);
+    await inside(id, async (instance) => {
+      await instance.metricsCheckDue({ reason: "restart", since: Date.now() });
+      // A check writes "running" before its first await, so none started.
+      expect(instance.state.metrics).toMatchObject({ status: "done", at: state.metrics!.at, checks: WATCH.MAX_CHECKS_SIMULATED });
+    });
   });
 });
