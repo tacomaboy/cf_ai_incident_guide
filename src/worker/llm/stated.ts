@@ -1909,8 +1909,8 @@ const MITIGATED: readonly RegExp[] = [
   ),
   // "disabled the flag", "turned off the new feature"
   /\b(?:disabled|turned off|switched off|flipped|killed)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:flag|feature|toggle|kill switch)\b/gi,
-  // "errors stopped", "error rate is back to normal", "5xx dropped to zero", "checkout recovered"
-  /\b(?:errors?|error rate|5xxs?|500s|failures?|timeouts?)\s+(?:have\s+|has\s+|are\s+|is\s+)?(?:now\s+|already\s+|finally\s+|all\s+)?(?:stopped|gone|cleared|subsided|recovered|disappeared|went away|dropped (?:to|back)|back to|down to (?:zero|0|nothing|baseline|normal))\b|\bback to (?:normal|baseline)\b|\brecovered\b|\bworking again\b/gi,
+  // "errors stopped", "error rate is back to normal", "5xx dropped to zero", "checkout recovered"; not "dropped to 80%"
+  /\b(?:errors?|error rate|5xxs?|500s|failures?|timeouts?)\s+(?:have\s+|has\s+|are\s+|is\s+)?(?:now\s+|already\s+|finally\s+|all\s+)?(?:stopped|gone|cleared|subsided|recovered|disappeared|went away|(?:dropped(?:\s+back)?|back|down)\s+to\s+(?:zero|0|nothing|baseline|normal))\b|\bback to (?:normal|baseline)\b|\brecovered\b|\bworking again\b/gi,
 ];
 
 /** Saying the fix hasn't worked: "the rollback didn't help", "errors are still happening". Nothing is in place yet. */

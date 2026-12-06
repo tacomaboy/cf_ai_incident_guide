@@ -1321,6 +1321,8 @@ describe("statusesStated (#53)", () => {
     ["Errors stopped after the revert", ["monitoring"]],
     ["Rollback is in and we are monitoring", ["monitoring"]],
     ["Reverted PR 48, errors are back to normal", ["monitoring"]],
+    ["Error rate dropped to zero", ["monitoring"]],
+    ["5xx dropped back to baseline", ["monitoring"]],
     ["Mitigation is in place", ["monitoring"]],
     ["Deployed the hotfix", ["monitoring"]],
     ["Errors stopped when we reverted", ["monitoring"]],
@@ -1351,6 +1353,9 @@ describe("statusesStated (#53)", () => {
     // Merged isn't running (Codex on PR #54).
     "Merged the fix, deployment is still pending",
     "The fix is merged but not deployed",
+    // Fewer errors isn't recovery (Codex on PR #54).
+    "Error rate dropped to 80%",
+    "Errors are back to 30%",
     "Rollback in 5 minutes",
     "Checkout broke at 10:40",
     "Something broke checkout",
