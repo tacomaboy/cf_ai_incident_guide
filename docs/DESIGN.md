@@ -13,9 +13,9 @@ It behaves like an experienced incident commander at your shoulder. It asks what
 ## Demo (about four minutes)
 
 1. **Open.** In the web app, describe the symptom: "Checkout API throwing 5xx errors since about 14:05. I'm IC." Within seconds, Jira ticket INC-42 and Slack channel `#inc-42-checkout-5xx` exist, the kickoff message is pinned in Slack, and the web panel links both.
-2. **What the dashboards say.** The Guide queries the checkout Worker's Cloudflare analytics: errors on `/checkout` jumped from 0.1% to 18% at 14:01, earlier than reported. It corrects the start time and posts the finding with a link to the dashboard view.
-3. **Root-cause help.** It checks GitHub and the Worker's deployment history and flags the deploy of a merged PR one minute before the onset, in the web panel, in Slack and as a Jira comment, labelled as something to look at, not as the cause.
-4. **Slack conversation.** A responder writes in the Slack channel: "Rolled back to the previous version." The web panel's timeline updates live. Once the Cloudflare metrics show errors back at baseline, the Guide says so, and the Jira ticket moves to Monitoring.
+2. **What the dashboards say.** The Guide queries the checkout Worker's Cloudflare analytics: errors on `acme-checkout` rose from 0.1% to about 17% at 14:01, four minutes earlier than reported, nearly all of them on `/checkout`. It corrects the start time and posts the finding with links to the dashboard views.
+3. **Root-cause help.** It checks GitHub and the Worker's deployment history and flags the deploy of a merged PR two minutes before the onset, in the web panel, in Slack and as a Jira comment, labelled as something to look at, not as the cause.
+4. **Slack conversation.** A responder writes in the Slack channel: "Rolled back to the previous version." The web panel's timeline updates live, and the status and the Jira ticket move to Monitoring because a person said so. Once the Cloudflare metrics show errors back at baseline, the Guide posts the recovery with the impact numbers and the rollback deployment, and later suggests resolving once it has held.
 5. **Jira edit.** Someone reassigns the Jira ticket. The new owner shows up in the web panel and in Slack.
 6. **Reminder.** A "status update due" nudge lands in Slack and the web view (shortened in demo mode).
 7. **Resolve.** Resolve from the web app or with `@Incident Guide resolve` in Slack. The postmortem Workflow's steps tick by, and the draft, with impact numbers from the metrics, is attached to Jira, posted to Slack and shown on the web.
@@ -36,11 +36,11 @@ flowchart LR
   IA <-->|routing table, past incidents| TA["TeamAgent (Durable Object)<br/>one per workspace"]
   IA -->|Llama 3.3| AI[Workers AI]
   PW -->|Llama 3.3| AI
-  IA -->|channel adapters| MCP["Slack, Jira and GitHub<br/>(MCP servers)"]
-  IA -->|metrics, logs, audit log| CF["Cloudflare dashboards' data<br/>(Cloudflare MCP servers, GraphQL API)"]
-  OW -->|first look| CF
-  OW -->|create ticket + channel| MCP
-  PW -->|publish postmortem| MCP
+  IA -->|channel adapters| EXT["Slack, Jira and GitHub<br/>(REST APIs)"]
+  IA -->|metrics, logs, deployments, audit log| CF["Cloudflare APIs<br/>(GraphQL Analytics, Workers Logs,<br/>deployments, audit log)"]
+  OW -->|first look at metrics and changes, RPC| IA
+  OW -->|create ticket + channel| EXT
+  PW -->|publish postmortem| EXT
 ```
 
 | Piece | Cloudflare product | Responsibility |
@@ -48,7 +48,7 @@ flowchart LR
 | Worker | Workers + static assets | Serves the web app and routes its HTTP and SSE requests to agents. Verifies inbound webhooks (Slack signing secret, Jira webhook secret), acknowledges them at once, and routes each to its incident's agent. |
 | `IncidentAgent` | Agents SDK (Durable Object) | One per incident, and the single source of truth for it. Owns the record, the activity feed (web chat, Slack and Jira in one stream), reminders and the outbox that keeps every channel in step. Streams changes to every open browser over SSE. |
 | `TeamAgent` | Agents SDK (Durable Object) | One per workspace. Routing table (Slack channel id or Jira key to incident), index of past incidents and their learnings, and the workspace's channel configuration. |
-| `IncidentOpenWorkflow` | Workflows | Provisions a new incident across systems: Jira ticket, Slack channel, kickoff message, cross-links, and asks the agent for a first look at recent changes. |
+| `IncidentOpenWorkflow` | Workflows | Provisions a new incident across systems: Jira ticket, Slack channel, kickoff message, cross-links, and asks the agent for a first look at the Cloudflare metrics and at recent changes. |
 | `PostmortemWorkflow` | Workflows | Turns a resolved incident into a postmortem and publishes it to every channel. |
 | LLM | Workers AI, `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Chat replies, turning conversation into record updates, explaining suspected changes, writing the postmortem. |
 
@@ -106,11 +106,11 @@ type ChannelDefinition = {
 
 The channels are listed in one registry (`registry.ts`). Adding email later means writing one adapter and listing it there; the agent, the Workflows and the UI don't change. The tests show this with a stub channel added through the registry alone: it gets its own opening step, its routes and its updates.
 
-**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. Only the workspace named by `CHANNELS_WORKSPACE` can use real Slack (#15), Jira (#16) or GitHub (#17). Each adapter uses its own connection settings. GitHub's stand-in is a recorded change history for the `checkout` service, timed from the incident's start and labelled simulated wherever it shows.
+**Simulated channels.** `SIMULATED_CHANNELS` in `wrangler.jsonc` turns on stand-ins for integrations when they are unavailable. Simulated posts go through the outbox and appear in the web feed with a channel badge and a simulation label. Only the workspace named by `CHANNELS_WORKSPACE` can use real Slack (#15), Jira (#16), GitHub (#17) or Cloudflare (#19). Each adapter uses its own connection settings. GitHub's stand-in is a recorded change history for the `checkout` service, timed from the incident's start and labelled simulated wherever it shows. Cloudflare's is recorded metrics, logs, deployments and audit-log entries for the `checkout` service's Worker, `acme-checkout`, timed the same way.
 
 ### External APIs and webhooks
 
-The Slack adapter uses the Slack Web API. Jira uses Jira Cloud REST API v3 for creating issues, transitioning status, adding web and Slack links, and publishing comments, attachments and linked tasks. GitHub is read with GET requests to its REST API (`src/worker/changes/github.ts`, API version 2022-11-28, pinned because 2026-03-10 drops the `merge_commit_sha` that ties a PR to its deploys). Cloudflare can use its MCP server where it exposes the required operations. Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
+The Slack adapter uses the Slack Web API. Jira uses Jira Cloud REST API v3 for creating issues, transitioning status, adding web and Slack links, and publishing comments, attachments and linked tasks. GitHub is read with GET requests to its REST API (`src/worker/changes/github.ts`, API version 2022-11-28, pinned because 2026-03-10 drops the `merge_commit_sha` that ties a PR to its deploys). Cloudflare is read directly at `api.cloudflare.com/client/v4` with a read-only token (`src/worker/signals/cloudflare-api.ts`): GraphQL Analytics, the Workers Logs telemetry query API, the Worker's deployments and versions, and the account audit log. It doesn't use Cloudflare's MCP servers (see "As built (#19)" under "Root-cause help"). Inbound events reach the Worker through Slack's Events API and Jira's webhooks.
 
 ### Code does what must happen; the model gets a small tool set
 
@@ -186,14 +186,14 @@ So the Agents SDK's built-in WebSocket state sync (`useAgent`, `useAgentChat`) i
 | `slack` | Creates the channel, invites responders, posts and pins the kickoff, and sets the channel topic when a Jira link is available |
 | `link` | Saves the links on the incident and the webhook routing entries in the workspace |
 | `signals` | First look at the service's Cloudflare metrics: onset time, error rate, affected paths; posts the dashboard links (below) |
-| `changes` | Recent changes from GitHub and the Cloudflare audit log, ranked against the onset (below) |
+| `changes` | Recent changes from GitHub, the Worker's Cloudflare deployments and the Cloudflare audit log, ranked against the onset (below) |
 | `similar` | Asks the `TeamAgent` for similar past incidents and posts any matches |
 
 Each step is idempotent and retried on its own. If a step runs out of attempts, **Retry setup** starts a new Workflow from the original report. It reuses the same incident number, title and any channels already created.
 
 **When it starts.** The first chat message on a new incident opens it: the agent records the workspace and the reporter's time zone, starts this Workflow, and schedules the commander check. Code makes that call, not the model. The `record` step asks the model for a short title from that first message and gets the incident's number from the `TeamAgent`.
 
-**Built so far (#4, #14, #15, #16, #17).** The `record`, `changes` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so the Slack kickoff and topic can use the new Jira URL. Real adapters register webhook routes during provisioning, and their links appear in the record as soon as each step finishes. The `link` step records the complete set, and the outbox adds the Slack link to the Jira ticket. Simulated channels show why provisioning was skipped. `signals` shows its pending issue (#19). `changes` (#17) asks the `IncidentAgent` to look for recent changes: it waits up to 30 seconds for the first chat turn, which usually records the service, then scans or shows why it couldn't ("Waiting for the affected service"). It never fails the opening, so `similar` always runs, and a later scan turns a skipped `changes` step to done.
+**Built so far (#4, #14, #15, #16, #17, #19).** The `record`, `signals`, `changes` and `similar` steps run for every incident. Channels provision in registry order (`jira`, then `slack`), so the Slack kickoff and topic can use the new Jira URL. Real adapters register webhook routes during provisioning, and their links appear in the record as soon as each step finishes. The `link` step records the complete set, and the outbox adds the Slack link to the Jira ticket. Simulated channels show why provisioning was skipped. `signals` (#19) calls `signalsForOpening()` on the agent, which waits up to 30 seconds for the first turn or Slack batch and then makes one metrics check. The step shows what it found ("Errors on acme-checkout (simulated) rose at 13:34 CST") or why it was skipped, never fails the opening, and a later check turns a skipped step to done. It runs before `changes`, so the first scan is already anchored at the onset. `changes` (#17) asks the `IncidentAgent` to look for recent changes: it waits up to 30 seconds for the first chat turn, which usually records the service, then scans or shows why it couldn't ("Waiting for the affected service"). It never fails the opening, so `similar` always runs, and a later scan turns a skipped `changes` step to done.
 
 Slack provisioning tags the channel with the incident id so a workflow retry can recover the same channel. If the requested name is already in use by a different incident, the adapter adds an incident-specific suffix.
 
@@ -219,7 +219,7 @@ Two questions drive root-cause analysis: what exactly is failing, and what chang
 
 ### Signals, from the Cloudflare dashboards
 
-The Guide reads the same data the dashboards show, through Cloudflare's MCP servers or the GraphQL Analytics API:
+The Guide reads the same data the dashboards show, through the GraphQL Analytics API and the Workers Logs query API:
 
 - request volume, error rate by status code and latency percentiles, broken down by path, location and Worker version
 - Workers logs and exceptions for the failing requests
@@ -241,16 +241,16 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 - **Ranking:** code scores each change on how close it is to the onset, whether it touches the affected service, and whether the failing requests run the new Worker version. The model reads the top few (title, description, files changed) and writes a one-line reason for each new one. Code drops a line that claims a cause or a timing, and writes the reason itself from the changed files when the model's line can't be used. A scan makes at most 20 GitHub calls within 45 s; one cut short keeps what it read.
 - **Output:** suspected changes on the record, each with a score, a reason, a link and a status (`suspected`, `confirmed`, `ruled_out`). They are posted to Slack and Jira as "changes worth a look," never as "the cause." A human confirms or rules each one out, from the web app or by saying so in Slack, and confirmed causes feed the postmortem.
 
-**Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. Its GitHub client has one request function, a GET with no method parameter, that never follows a redirect. It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
+**Read-only by design:** the Guide's GitHub and Cloudflare access can't change anything. Its GitHub client has one request function, a GET with no method parameter, that never follows a redirect. Its Cloudflare client has one request function with an allow-list of read endpoints (see "As built (#19)" below). It never reverts, merges, deploys or edits configuration; rolling back is a human decision.
 
 **As built (#17): GitHub.** The code is in `src/worker/changes`. GitHub is a change source behind a `ChangeSource` interface, not a channel: it provisions and delivers nothing, so it has no place in the registry or the outbox.
 
 - **Source and gate** (`changePlan` in `config.ts`). Real GitHub (`github.ts`) needs `GITHUB_TOKEN` to be a fine-grained token (`github_pat_…`), the incident to be in `CHANNELS_WORKSPACE`, and its service to be mapped in `GITHUB_REPOSITORIES`, such as `checkout=acme/checkout; payments=acme/payments,acme/platform:services/payments`. Service names are normalized the way `set_service` stores them. A service maps to at most two repositories, and `:path` limits a shared repository to the service's folder. Otherwise, when `SIMULATED_CHANNELS` lists `github`, the Guide uses a recorded history for `checkout` (`fixture.ts`, shown as `acme/checkout`). Its entries are offsets from the start: PR #48 lowers the payment provider's timeout to 2 s and is merged 6 minutes and deployed 2 minutes before the start. The decoys are a README-only PR, commit 3f9a2c1 to the health endpoint, a release, an older refactor and a commit made after the start. Its links point at each entry in that file, and every channel labels it simulated. It stands in until #20. Otherwise the scan is skipped with "GitHub isn't connected". A skipped scan says why on the record: "Waiting for the affected service", "No repository is mapped to payments", or a classic token refused. The settings are Wrangler secrets, or `.dev.vars` locally. There is no settings UI (see "Scope").
-- **Window.** From `CHANGE_WINDOW_HOURS` (1 to 168, default 24) before the start up to 15 minutes after it, or now if that is sooner. A change after that scores 0 anyway, so a rollback or a fix deployed since can't take the place of the deploy before the start. `CHANGE_WINDOW_HOURS` applies to every workspace, the simulated history included. The start comes from `scanAnchor()`, which is `startedAt` until #19.
+- **Window.** From `CHANGE_WINDOW_HOURS` (1 to 168, default 24) before the start up to 15 minutes after it, or now if that is sooner. A change after that scores 0 anyway, so a rollback or a fix deployed since can't take the place of the deploy before the start. `CHANGE_WINDOW_HOURS` applies to every workspace, the simulated history included. The start comes from `scanAnchor()`: the metric onset once it is known (#19), otherwise `startedAt`.
 - **What a change is.** Grouping (`groupCandidates` in `score.ts`) folds a PR's merge or squash commit into the PR. A production deployment of a PR's or commit's SHA makes it a `deploy`, timed by its first successful deploy, keeping its link and ref. Any other deployment is a change of its own (`deploy 3f9a2c1`). Every change has a stored `ref` ("PR #48", "commit 3f9a2c1", "v1.8.0"), which people and the model use to name it. Its url is its key.
-- **Score** (`score.ts`), from 0 to 1, is proximity × kind × scope × content:
+- **Score** (`score.ts`), from 0 to 1, is proximity × kind × scope × content (× version since #19, below):
   - Proximity: 0.5^(m/90) for a change that landed m minutes before the start, 0.4 for up to 15 minutes after it (reported starts are approximate), and 0 after that.
-  - Kind: deploy 1, release 0.9, PR 0.8, commit 0.7.
+  - Kind: deploy 1, release 0.9, Cloudflare configuration change 0.9 (#19), PR 0.8, commit 0.7.
   - Scope: 1 for a repository mapped whole. A `:path` scope gives 1 when the files are under the path, 0.25 when they aren't, and 0.6 when they're unknown or incomplete with none under the path; a shared repository without a path gives 0.6.
   - Content: 0.3 when every file is docs or tests, and the list is complete.
   - Files are one page of up to 100 names per change. A full page counts as incomplete, since more may follow it. An incomplete list can raise a change's score (a file under the path, or a file that isn't docs) but never lower it: it can't show that every file is docs or that none is under the path.
@@ -261,7 +261,7 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 - **Merging** (`mergeSuspects` in `src/shared/suspects.ts`). A change found again keeps its status, its decider and its reason, and takes the new score, time and title. After a complete scan, an undecided change that wasn't found again is marked `outdated`; one a person put back on the list never is. The web app mutes it but still offers Confirm and Rule out, which clear the mark, and the prompt and the postmortem's table leave it out. A scan adds at most 3 new changes. Past 10, the lowest-scored outdated, undecided changes are dropped, and nothing else is ever removed. So a change is never announced twice, and a scan never overwrites a person's decision. Each new change is one `suspect_found` event: Slack and Jira get the ref, the title, when it landed, the reason and a "(simulated)" label, and the feed gets one "Changes worth a look (leads to check, not confirmed causes)" notice per scan. A decision is a `suspect_updated` event ("confirmed as a cause by Sam").
 - **Triggers** (see "Who runs it" above for the scheduling):
   - The opening's `changes` step calls `changesForOpening()` on the agent. It waits up to 30 s for the first turn or Slack batch.
-  - The agent's `setState` books a scan when `service` or `startedAt` changes after the opening has started and before resolution. The hook is in `setState`, not `commit()`, so it also sees writes from a Workflow's RPC, which skip `commit()` (#19's onset will).
+  - The agent's `setState` books a scan when `service`, `startedAt` or the metric onset (#19) changes after the opening has started and before resolution. The hook is in `setState`, not `commit()`, so it also sees writes from a Workflow's RPC and from the metrics check, which skip `commit()`.
   - `find_recent_changes` books a scan that runs even when the inputs haven't changed. Since someone asked, the feed says how it went even when it found nothing new ("Checked recent changes: nothing new. …"), was skipped or failed.
 
   `changeScan.inputs` on the record is the key that keeps a scan of unchanged inputs from running twice. A GitHub failure becomes the scan's `failed` detail: a rate limit with its reset time, a refused token, an unreadable or moved repository. It never fails the opening, and a later successful scan turns a skipped `changes` step to done.
@@ -285,7 +285,7 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 
   Nothing ever sends a write request, not even a probe meant to fail. GitHub has no API that lists a fine-grained token's permissions, so the token's page in GitHub is where that is checked.
 - **Handoffs.**
-  - #19 moves `startedAt` to the metric onset, and the `setState` hook rescans whichever path writes it. Its Cloudflare deployments and configuration changes go through the same `rankChanges`, adding the Worker-version factor, and `scanAnchor()` is where the anchor switches to the onset.
+  - ~~#19 moves `startedAt` to the metric onset, and the `setState` hook rescans whichever path writes it. Its Cloudflare deployments and configuration changes go through the same `rankChanges`, adding the Worker-version factor, and `scanAnchor()` is where the anchor switches to the onset.~~ Built in #19 (see "As built (#19)" below).
   - #20 re-records `fixture.ts` from the real demo repository. It either deploys the demo repository through GitHub Actions with `environment: production`, so GitHub records deployments, or relies on #19's Cloudflare deployments. Without either, the bad change shows as a PR at its merge time.
 
 **What testing showed (2026-12-05).** These checks ran on `npm run dev`, with Llama 3.3 on Workers AI and the simulated history:
@@ -301,6 +301,153 @@ Every finding is posted with a deep link to the matching dashboard view, so resp
 - **Not checked yet:** the gate's real-GitHub branch and `npm run check:github`, which need a fine-grained token, and posts to the real Slack and Jira.
 - **A problem outside #17.** The model moved the status to identified on "lines up". On the confirm turn, it moved the status to monitoring, which records a mitigation time nobody gave, and it added a "Roll back PR #48" action item nobody asked for. `set_status` and `add_action_item` had no stated-decision gate, in chat or in Slack. #53 added one to both (see "How the LLM updates the record").
 
+### As built (#19): Cloudflare signals and changes
+
+The metrics code is in `src/worker/signals`. The Worker's deployments and the audit log become changes in `src/worker/changes/cloudflare.ts`. Like GitHub, Cloudflare is a source the agent reads, not a channel: it provisions and delivers nothing.
+
+**Where the numbers come from.** The demo Worker runs on `workers.dev`, which has no zone, so nothing reads zone datasets such as `httpRequestsAdaptiveGroups` (a later option for a custom domain).
+
+| Need | Source |
+|---|---|
+| Requests and errors per minute, for the onset and the recovery | GraphQL `workersInvocationsAdaptive` at account scope, filtered on the script name. These are the numbers behind the Worker's metrics graph, and they need only Account Analytics Read. |
+| The split by Worker version, location and invocation status, and CPU and wall time | The same dataset, in one request with aliased nodes, over the incident's part of the window |
+| Request paths, HTTP statuses and exception messages | Workers Logs, through the telemetry query API (`…/workers/observability/telemetry/query`), filtered on `$metadata.service`. On `workers.dev` this is the only per-Worker source of paths and HTTP statuses. |
+| The series when GraphQL can't give it | Workers Logs per minute, where a request failed when its outcome isn't `ok` or its status is 5xx. Used when GraphQL can't be read, or when GraphQL counts no invocation errors while Logs show HTTP 5xx (a Worker that returns a 500 without throwing). The finding names the source it used. |
+| A rollback | The Worker's deployments since the onset, the one before them, and its versions, read once recovery is in view |
+
+GraphQL's `errors` counts invocation failures (exceptions and exceeded limits), not HTTP 5xx. Locations and CPU time are read but not yet quoted in findings.
+
+**Why direct APIs, not MCP.** The issue named Cloudflare's MCP servers. The Guide calls the REST and GraphQL APIs with `fetch` instead, because:
+- the per-product MCP servers for observability, GraphQL and the audit log are deprecated;
+- the API MCP server's `execute` runs JavaScript that a model writes, while finding the onset to the minute needs fixed queries and response shapes the code controls;
+- `addMcpServer` stores the Bearer header in plain text in the Durable Object's SQLite;
+- the MCP client brings connection states to handle (`authenticating`, `failed`), and `/graphql` may not be reachable through it.
+
+**Fields not yet checked on a real account degrade instead of failing.** The first query asks for `datetimeMinute`, `scriptVersion`, `coloCode` and the wall-time quantiles. When the GraphQL errors name some of them, one retry leaves out only those, and they stay off for the rest of the isolate's life. An error that names no field may be a passing fault, so its one retry leaves out every optional field for that read only. Without `datetimeMinute`, code buckets the rows by minute itself. The finding names what couldn't be read ("Unavailable: Worker versions, locations.").
+
+**Onset, recovery and impact, worked out in code** (`onset.ts`, `state.ts`):
+- **The window.** It ends `LAG_MIN` (2) minutes before now, so minutes that may still be filling are never read. Before an onset is known, it starts 120 minutes before the earlier of the start and the reported start; after, 35 minutes before the onset. It is never longer than 360 minutes. Missing minutes count as zero.
+- **An active minute** has 10 requests or more. A quiet minute neither starts a run nor breaks one.
+- **The baseline** at a minute is failed ÷ requests, pooled over the active minutes in the 30 minutes that end 5 minutes before it. It needs 10 active minutes; a minute without a baseline can't start a run.
+- **An elevated minute** is active, has at least 3 failures, and a rate of at least 3 × the baseline and at least the baseline plus 2 points.
+- **The onset** is the first minute of the first run of 3 elevated minutes, searched from 35 minutes into the window. The run keeps its first minute's baseline, so the spike can't raise its own baseline. A blip of 1 or 2 minutes is ignored. Without a run, the check reports `already_elevated` when the first 10 active minutes pool at 2% or more (and leaves the start alone), or `no_spike` with the baseline and the highest minute. Each of those is posted once per inputs.
+- **The recovery** is searched from 3 minutes after the onset. It is the first minute of 5 in a row, all older than the lag, each at or below the higher of 1.5 × the baseline and the baseline plus 0.5 points, and each with at least half the baseline's median requests a minute (and at least 10). Traffic falling to zero never counts as recovery.
+- **A relapse** is 3 elevated minutes, against the stored baseline, from 5 minutes after the recovery. It puts the phase back to elevated and adds a `relapse` finding.
+- **The impact** covers [onset, recovery, or the resolve time, or the end of the read): failed requests, requests, failed ÷ requests as a percentage to one decimal, and whole minutes. It is marked sampled when either source says its data was sampled. While errors are still elevated it is the impact so far, and the web app labels it so.
+- **Steady.** In monitoring, once the data runs `STEADY_MIN` (30 minutes, 5 in demo mode) past the recovery run, so the read ends at least `RECOVERY_MIN` + `STEADY_MIN` minutes after the recovery minute, one `steady` finding suggests resolving, with the numbers. It never comes in the same read as the recovery. In demo mode it arrives about 5 minutes after the recovery finding.
+
+**Code never changes the status.** Monitoring is what a person states (#53), and resolving starts the postmortem, so a finding only suggests:
+
+| When | The finding's posts end with |
+|---|---|
+| Recovery while investigating or identified | "If a fix or rollback is in place, say so and the status moves to Monitoring." |
+| Recovery while monitoring | "Resolve once you're sure it holds." |
+| In monitoring, recovery held for `STEADY_MIN` | The `steady` finding, which suggests resolving |
+
+The suggestion goes in the signal's summary, the feed notice and the channel posts. The timeline entry carries only the measurement, so the postmortem's timeline holds no advice that was true for a moment.
+
+**The start moves earlier only.** An onset 60 seconds or more before `startedAt` becomes `startedAt`, and the stated start is kept in `metrics.reportedStart` the first time. The onset finding says so ("Start time moved from 13:38 CST to 13:34 CST."). An onset later than a stated start leaves the start as stated, since a person may know more, and the finding gives the gap ("The reported start of 14:05 PST is 3 min earlier."). `detectedAt` never changes. When the service changes to one with no Worker, or to another Worker, the old onset is dropped and a start it moved goes back to the reported one.
+
+**The change scan's anchor.** `scanAnchor()` returns `metrics.onset` once it is known, otherwise `startedAt`. So once the onset is known, a person moving the start no longer moves the change window. The `setState` hook books a rescan when the onset changes, whichever path wrote it. The scan's inputs include the Cloudflare source, the Worker, and whether the onset is known, so the scan looks once more when the onset and the version split read with it arrive. The opening's `signals` step runs before `changes`, and a change scan also waits (within its one-minute cap) while a metrics check runs or is booked to fall due within 10 seconds, so the first scan already uses the onset.
+
+**Cloudflare changes** (`cloudflare.ts`) are a `ChangeSource` like GitHub, ranked by the same `rankChanges`:
+- **Reads.** The Worker's deployments in the window, its versions, up to 2 version details for annotations the list lacks, and the audit log, at most 2 pages of 500. That is at most 6 calls (`CLOUDFLARE_MAX_CALLS`) within the scan's 45 seconds. When the window's first deployment may be a rollback, one of the detail calls reads the deployment it replaced.
+- **A deployment** becomes a `deploy` change. Its ref is `deploy 7f3a9c1` (the version id's first 7 characters), its title `Deployed version 42 of acme-checkout[ to 10% of traffic][: <message, capped at 120>]`, and its link the Worker's deployments page. Its SHA is the first run of 7 to 40 hex characters in the version's `workers/tag` or `workers/message` annotation. The new version of a gradual deployment is the one that wasn't in the previous deployment. A deployment that puts a lower version number back is a rollback: "Rolled back acme-checkout to version 41". Author emails are never copied; only the source (wrangler, dashboard, Workers Builds) is kept.
+- **An audit entry** becomes a `config` change (kind weight 0.9) when it is a successful create, update or delete. View entries, script uploads, deployments and versions (the Deployments API covers them), and entries naming another Worker are dropped. Entries naming this Worker are in scope (factor 1). Account and zone entries (DNS, WAF, rulesets, routes) go under "Cloudflare account" with the shared-scope factor of 0.6. At most 20 are kept, titled by the entry's description and linked to the audit log.
+- **The audit log is optional.** A 403 or 404 from it (a token without Audit Logs Read) skips that part and adds "Cloudflare audit log unavailable" to the scan's detail. It doesn't fail the scan or make it partial.
+- **The Worker-version factor.** The score becomes proximity × kind × scope × content × version. The version factor is 1 when the change put no Worker version live, when there is no version data, or when its version isn't in the data. It is also 1 when that version carries half the failed requests or more, or fails at twice the other versions' rate or more. Otherwise it is 0.5. The data is `metrics.versions`, written by the metrics check, so the scan makes no extra calls.
+- **The fold** (`linkWorkerDeploys`). A Cloudflare deployment whose SHA matches a GitHub PR or commit (equal, or one a prefix of the other, 7 characters or more) is that change's deploy. The GitHub change becomes a `deploy` at the earlier deploy time and carries the Worker version, so the version factor applies to it, and the Cloudflare entry is dropped. The GitHub url stays the key, so people's decisions carry over. A deployment without a matching SHA stands as its own change, and so does a rollback: putting an old version back isn't a deploy of the old commit's change.
+- **The plan** (`changePlan`). It reads the Worker that `metricsPlan` picks, real or simulated, so the changes and the metrics always describe the same Worker. It skips the scan only when GitHub is skipped and Cloudflare has no Worker, with GitHub's skip text. A Cloudflare failure while GitHub is read gives a partial scan whose detail ends "; Cloudflare changes couldn't be read: …", so nothing is marked outdated. Only when every source fails does the scan fail. Details and notices name each source: "acme/checkout (simulated) and acme-checkout (simulated Cloudflare)".
+- **On the simulated history,** the combined ranking stays PR #48 at 0.98, now carrying its Worker version, then commit 3f9a2c1 at 0.48. With Cloudflare alone, `deploy 7f3a9c1` ranks first at 0.98. The audit decoys (a DNS update 4 hours before, a secret update 5 hours before, a settings change on another Worker, and a view) are all dropped.
+
+**When the agent reads the metrics.** The `IncidentAgent` runs every check, never a Workflow step and never inside a chat turn, one at a time per incident (a request with new inputs, such as another service, while one runs makes it look once more afterwards). A check runs:
+- at open, from the `signals` step;
+- a few seconds after the service changes or a person moves the start (the onset moving it books nothing, so a check's own writes can't loop);
+- a minute after the status moves to monitoring, to look for recovery;
+- when `query_metrics` asks and the last check is more than 2 minutes old;
+- after a restart cut a check off: it is marked failed, counted and booked again;
+- and on the watch's own polls, booked after each check (`nextWatchDelay`):
+
+| Phase | Next poll |
+|---|---|
+| Elevated, or recovered without the steady suggestion yet | 60 s (30 s in demo mode) |
+| No spike, or already elevated | 300 s, until 60 minutes after the incident was opened |
+| Steady suggested, resolved, or skipped | None: the watch stops |
+| 240 checks made (120 when simulated), failed ones included | None, with the detail "Stopped watching; ask the Guide to check again" |
+
+A check makes at most 10 Cloudflare calls (`MAX_CALLS_PER_CHECK`), each with an 8 s timeout, within 30 s. A 429's `retry-after` pushes the next poll back. Resolving cancels the booked poll. A check booked within 20 s of a read of the same record (same inputs, status and stated mitigation) reuses that read, so one chat turn's writes make one check. GraphQL allows 300 queries per 5 minutes per user, far above a few live incidents at about 3 queries a minute each.
+
+**Findings and links.** Each finding is a `Signal`: its kind (`onset`, `already_elevated`, `no_spike`, `recovery`, `relapse` or `steady`), the minute, the rate, the baseline, a summary written by code, and links. At most 20 are kept, dropping first the oldest that aren't onsets or recoveries. The onset and the recovery also add a timeline `finding` with source `cloudflare` at their minute. A new finding is one `signal_found` event: Slack posts `*Metrics:* <summary>` with a Dashboard link, Jira adds a comment with the link, the simulated stand-ins post the same with "(simulated)", and the feed gets one notice with Metrics, Logs and Deployments links (https only). Simulated Slack skips Cloudflare timeline entries, so a finding isn't posted twice.
+
+Summaries carry the numbers, because reviewers can't open the demo account's dashboard. Times are absolute, in the incident's time zone. An onset finding from the simulated history:
+
+> Errors on acme-checkout rose from 0.1% to 16.7% at 13:34 CST (Workers metrics, simulated). Elevated since 13:34 CST (read through 13:46 CST). Failing path: /checkout, 45.8% of its requests (100% of failures). Version 7f3a9c1 carries 100% of failures. Top exception (from Workers Logs): “payment provider timed out after 2000 ms”, 12 times. Start time moved from 13:38 CST to 13:34 CST.
+
+A recovery finding gives the baseline it came back to and since when, the peak, the impact ("N of M requests failed (x%) over n min.") and the rollback deployment when there was one ("A rollback deployment at 13:50 CST put version 41 back.").
+
+Request paths and exception messages come from Workers Logs, which anyone sending a request can influence. Before they are kept, emails, IPv4 and IPv6 addresses, UUIDs and runs of 6 or more digits are redacted, and the text is capped at 120 characters. Only the top 3 exception messages are kept, labelled "from Workers Logs". Wherever they are shown, an invisible word joiner inside "http://", "www." and "@" stops them from becoming links, and each destination escapes them for its own format. The prompt tells the model they are data.
+
+Deep links (`links.ts`):
+- Account level, as the docs give them: `https://dash.cloudflare.com/?to=/:account/workers-and-pages`, `…/workers-and-pages/observability` (the Logs link) and `…/audit-log`.
+- Per Worker, best effort after the 2025 dashboard redesign: `https://dash.cloudflare.com/<account id>/workers/services/view/<worker>/production/metrics` (a finding's `dashboardUrl`) and `…/deployments`.
+- No time-range URL parameter is documented, so the text always names the Worker and the minutes.
+- Simulated findings link to the fixture file on GitHub, labelled "(simulated)".
+
+**Read-only, three ways:**
+- **One request function with an allow-list** (`cloudflare-api.ts`): GET on the Worker's `deployments`, `versions` and `versions/<id>`, and on the account's `logs/audit`; POST on `/graphql`, with a query that must start with `query` and contain no `mutation`; POST on `workers/observability/telemetry/query`, `keys` and `values`. Anything else is refused before `fetch`. Redirects aren't followed, each call has an 8 s timeout, and the call budget holds. `CloudflareError` messages never hold the token, the request headers or the response body, and field names copied from GraphQL errors are kept only when they are plain identifiers.
+- **A token of its own.** The Guide reads `CLOUDFLARE_READ_TOKEN`, never `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID`, which are Wrangler's and CI's deploy credentials. `npm run dev:channels` passes Wrangler's broad token into the dev server's environment, so the code never falls back to it, and `npm run check:cloudflare` fails when the read token equals it.
+- **Checked by reading.** `npm run check:cloudflare` verifies the token (`/accounts/<id>/tokens/verify`, then `/user/tokens/verify`), then reads what the Guide reads: one page of deployments, versions and the audit log, the GraphQL limits, both GraphQL queries over the last hour (saying which optional fields the schema refused), and the Workers Logs keys for path, status, version and outcome. It prints the dashboard links to open by hand. It never sends a write or prints the token, and exits 1 on a FIX. A missing optional field or Logs key is reported, not a FIX.
+
+**Token permissions.** An account token scoped to the demo account, with an expiry ([demo-setup.md](demo-setup.md#9-cloudflare-19)):
+- Account Analytics: Read, for GraphQL.
+- Workers Scripts: Read, for deployments and versions.
+- Audit Logs: Read. Optional: without it the scan notes that and goes on.
+- A Workers Observability permission, for Workers Logs. The telemetry query API documents only one labelled "Workers Observability Write" (or "Observability Write"). With it, the Guide reads Logs, still sending only the three read endpoints above, but the token's label says Write. Without it there is no path, HTTP status or exception breakdown, the onset comes from GraphQL alone, and a Worker that returns 500s without throwing isn't seen. The account owner decides (see "Open questions").
+
+**Settings and the gate** (`metricsPlan` in `signals/config.ts`). The settings are `CLOUDFLARE_READ_TOKEN`, `CLOUDFLARE_READ_ACCOUNT_ID` (32 hex characters) and `CLOUDFLARE_WORKERS`, one Worker per service, such as `checkout=acme-checkout; payments=acme-payments`, with service names normalized the way `set_service` stores them. In order:
+1. No service yet: skipped, "Waiting for the affected service".
+2. The token, the account id and `CHANNELS_WORKSPACE` are set, and the incident is in that workspace: live, when the service is mapped. Otherwise skipped, "No Worker is mapped to payments" or "CLOUDFLARE_READ_ACCOUNT_ID isn't a 32-character account id".
+3. `SIMULATED_CHANNELS` lists `cloudflare`: simulated, for `checkout`. Any other service is skipped, "No Worker is mapped to payments (simulated Cloudflare covers checkout)".
+4. Otherwise skipped, "Cloudflare isn't connected".
+
+So public visitors always get the simulated source. `npm run setup:channels` asks for the three values after GitHub's, checks them with the same reads as `check:cloudflare`, and uploads them in the same `wrangler secret bulk` call.
+
+**A skipped or failed check:**
+- **Skipped** (no service, no Worker mapped, not connected): `metrics.status` is `skipped`, with the reason, and the watch books nothing. The Worker, its onset and the impact are cleared, and a start the onset moved goes back to the reported one. The opening's `signals` step shows it as skipped; a later check that reads turns the step to done.
+- **Failed** (a refused token, a rate limit, a timeout, Cloudflare unreachable): `metrics.status` is `failed`, with a detail safe to show ("Couldn't read the Cloudflare metrics: Cloudflare rejected the read token"). The last read's numbers and findings stay, the check counts toward the cap, and the watch polls again. A failure never reaches the caller: the opening, a chat turn and the postmortem all go on.
+- **Partial:** only the series is required. A breakdown, Logs or deployments that can't be read are noted in the detail, and the finding names what is unavailable.
+- **At resolve,** the postmortem's `snapshot` step calls `impactForPostmortem()`. It waits for a running check, reads the series once more over [onset, recovery or the resolve time), and writes `impactMetrics`. If that read fails, the draft keeps the impact the watch last measured.
+
+**The simulated source.** `SIMULATED_CHANNELS` in `wrangler.jsonc` lists `cloudflare`. The stand-in is a fake client that answers each request with raw API-shaped JSON cut from `signals/fixtures/checkout-5xx.json`, so the real parsers run on it.
+- The fault is anchored once, at the first simulated check, 4 minutes before the reported start's minute (`metrics.simulatedFaultAt`). Moving the start to the onset doesn't move it.
+- Baseline: 30 requests a minute (`/checkout` 12, `/cart` 10, `/health` 8), about 0.1% failing.
+- Fault: on version 42, `/checkout` fails 5 or 6 of its 12 requests in alternate minutes, with "payment provider timed out after 2000 ms". That is 16.7% or 20.0% a minute, 18.3% pooled. The onset lands on the fault's first minute.
+- Deployments: version 41 at −26 hours (outside the window), and version 42 two minutes before the fault, tagged with PR #48's SHA, so it folds into PR #48.
+- Once a stated mitigation time is later than the fault, a rollback deployment to version 41 appears at it, and recovered minutes start a minute or two later.
+- The fixtures are hand-written in the APIs' response shapes until #20 records a real run.
+
+**Handoffs to #20:**
+- The bad commit should **throw**, so its failures show in the dashboard's Errors graph, in GraphQL's `errors` and in Workers Logs. A Worker that returns a 500 without throwing is seen only through the Logs fallback, which needs the Observability permission.
+- Keep `head_sampling_rate: 1` in the demo Worker's observability settings, so Logs aren't sampled.
+- Deploy through Workers Builds, or with `wrangler versions upload --tag <sha> --message "…"` and then `wrangler versions deploy`, so each version carries its commit's SHA and the fold ties the deployment to its PR. Without a SHA the deployment ranks as its own change beside the PR.
+- Make `demo:fix` a `wrangler rollback`, which the recovery finding names as a rollback deployment.
+- Run `npm run check:cloudflare` with the real token: confirm the optional GraphQL fields and the Logs keys, open the printed per-Worker links, and measure the freshness lag to set `LAG_MIN`.
+- Run `npm run record:cloudflare -- --worker acme-checkout --fault <ISO> --rollback <ISO>` once after a demo run, and commit the scrubbed fixture in place of the hand-written one ([demo-setup.md](demo-setup.md#9-cloudflare-19)).
+
+**What the live check showed (2026-12-06).** On `npm run dev`, with Llama 3.3 and simulated Cloudflare, in a browser set to America/Chicago:
+- **Onset.** "Checkout API is throwing 5xx errors since 13:38. I'm IC.", sent at 13:48, got the onset finding within the opening turn: errors on acme-checkout rose from 0.1% to 16.7% at 13:34 CST, four minutes before the reported start, with `/checkout` failing 45.8% of its requests (100% of failures), version 7f3a9c1 carrying all of them, and the timeout exception 12 times. The start moved from 13:38 to 13:34, and the record said "(from Cloudflare metrics)". The finding went once each to the feed, simulated Slack and simulated Jira, with Metrics, Logs and Deployments links.
+- **Changes.** PR #48 came first, folded with the Cloudflare deploy ("deploy in acme/checkout, 2 min before the start"), then commit 3f9a2c1. The status line read "Checked recent changes … in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48."
+- **`query_metrics`.** "What do the metrics say right now?" got the record's numbers: latest 16.7%, baseline 0.1%, peak 20.0% at 13:35, onset 13:34, 71 of 390 requests failed (18.2%) over 13 min.
+- **Recovery.** "We rolled back PR #48 at 13:50 and the errors stopped. Moving to monitoring." moved the status to monitoring through the #53 gate and booked a check. The recovery finding came at 13:59: back at baseline since 13:52, read through 13:57.
+
+It also found problems, fixed in #19:
+- The onset summary said "Failures from 13:34 CST to 13:46 CST" while errors were still going on, and its parts were sentence fragments ("Exceptions from Workers Logs."). It now says "Elevated since … (read through …)" until recovery, and each part is a sentence, as in the example above. The postmortem had taken that fragment for a contributing factor; the analysis now gets only the code-written impact and findings.
+- The Record tab showed the impact as if final while errors were elevated. It now says "so far".
+- The changes notice said "from simulated GitHub history" while the list held Cloudflare's deploy. It now names each source.
+- The steady finding came in the same read as the recovery, two near-identical posts per channel. Recovery is found only after 5 minutes plus the lag, which already passed the demo's 5-minute steady wait. Steady is now measured on the data, as above.
+- The recovery's timeline entry ended with "Resolve once you're sure it holds." The suggestion now stays out of the timeline.
+- Llama copied the metrics into `set_impact` unasked, and got them wrong: it put all 390 requests on `/checkout`. It suggested Monitoring while errors were still elevated, and Resolved right after the move to monitoring. And "Resolve the incident", sent at 14:02, resolved it at 13:52, the recovery minute, which made the postmortem's time to resolve wrong. The rules and guards for these are under "Metrics are quoted, not computed" in "How the LLM updates the record".
+
 ## Data model (incident record)
 
 ```ts
@@ -312,21 +459,30 @@ type Incident = {
   timeZone?: string;              // the reporter's IANA time zone, for the postmortem's times
   number: number;                 // per-workspace sequence: INC-42, #inc-42-...
   title: string;
-  service?: string;               // drives the GitHub scan
+  service?: string;               // drives the GitHub scan and the Cloudflare metrics
   severity: "SEV1" | "SEV2" | "SEV3" | null;
   status: "investigating" | "identified" | "monitoring" | "resolved";
-  startedAt: string;              // onset: when the problem started; the earliest detection time, later the metric onset
+  startedAt: string;              // onset: when the problem started; the stated start, moved to the metric onset when that is earlier (metrics.reportedStart keeps the stated one)
   detectedAt?: string;            // when it was reported: the moment the incident was opened
-  mitigatedAt?: string;           // first move to monitoring; later, the metric recovery
+  mitigatedAt?: string;           // when a fix took effect, as people stated it (first move to monitoring); the metric recovery is metrics.recoveredAt
   resolvedAt?: string;
   roles: { commander?: string; comms?: string; ops?: string };          // holders who confirmed (#37)
   proposedRoles: { commander?: { person: string; at: string }; ... };  // waiting for the person named to confirm
   declinedRoles: { commander?: string[]; ... };                         // who said no, so they aren't proposed again
   impact?: string;                // in words
-  impactMetrics?: { failedRequests: number; percentAffected: number; minutes: number }; // computed from Cloudflare data
+  impactMetrics?: {               // counted by code from Cloudflare data over [onset, recovery ?? resolve ?? end of read) (#19)
+    failedRequests: number; requests: number; percentAffected: number; minutes: number; // percent to 1 decimal, whole minutes
+    from: string; to: string; source: "metrics" | "logs"; worker: string; simulated?: true; sampled?: true;
+  };
   links: { slackChannelId?: string; slackUrl?: string; jiraKey?: string; jiraUrl?: string };
   timeline: { at: string; kind: "detection" | "finding" | "action" | "comms" | "status"; text: string; source: Source; author?: string }[];
-  signals: { at: string; metric: string; value: number; baseline: number; summary: string; dashboardUrl: string }[];
+  signals: {                      // Cloudflare findings, oldest first, at most 20 (#19)
+    kind: "onset" | "already_elevated" | "no_spike" | "recovery" | "relapse" | "steady";
+    at: string; metric: string; value: number; baseline: number; // e.g. "error rate", 0.167 against 0.001
+    summary: string;              // written by code, with the numbers and absolute times
+    dashboardUrl: string; links?: { label: string; url: string }[]; worker?: string; simulated?: true;
+  }[];
+  metrics?: MetricsCheck;         // the metrics watch; unset until the first check (#19)
   suspectedChanges: { source: "github" | "cloudflare"; where: string; kind: "pr" | "commit" | "release" | "deploy" | "config"; ref: string; title: string; url: string; at: string; score: number; reason: string; status: "suspected" | "confirmed" | "ruled_out"; decidedBy?: string; decidedAt?: string; simulated?: true; outdated?: true }[]; // keyed by url, named by ref ("PR #48")
   changeScan?: { status: "running" | "done" | "skipped" | "failed"; at: string; detail: string; inputs?: string; repositories?: string[]; simulated?: true }; // the last look for changes
   actionItems: { id: string; text: string; owner?: string; done: boolean; jiraKey?: string }[];
@@ -342,6 +498,28 @@ type Job = {
   workflowId?: string;
   steps: { name: string; label: string; status: "pending" | "running" | "done" | "skipped" | "failed"; detail?: string }[];
   error?: string;
+};
+
+type MetricsCheck = {             // the last check and what the error rate is doing; code never changes the status from it
+  status: "running" | "done" | "skipped" | "failed";
+  at: string;
+  detail: string;                 // one line for the record panel, e.g. "Read acme-checkout through 13:46 CST."
+  inputs?: string;                // source, service, Worker and start, so a finding isn't posted twice
+  worker?: string;
+  simulated?: true;
+  source?: "metrics" | "logs";    // GraphQL Workers analytics, or Workers Logs as the fallback
+  phase?: "none" | "elevated" | "recovered" | "already_elevated";
+  onset?: string;                 // the first minute of the first run of elevated minutes
+  baselineRate?: number; baselineRequestsPerMin?: number;
+  peakRate?: number; peakAt?: string; currentRate?: number;
+  recoveredAt?: string;           // the first minute of the run back at baseline
+  steadySuggestedAt?: string;     // the steady finding is posted once
+  relapses?: number;
+  reportedStart?: string;         // the stated start, kept the first time the onset moved startedAt
+  simulatedFaultAt?: string;      // the stand-in's fault, anchored once
+  topPaths?: { path: string; requests: number; failed: number }[];          // at most 3
+  versions?: { id: string; number?: number; requests: number; failed: number }[]; // at most 5; the change ranking's version factor reads them
+  checks: number;                 // the watch stops at 240 (120 simulated)
 };
 ```
 
@@ -409,7 +587,12 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
   Tested live on 2026-12-05, on `npm run dev` with Llama 3.3 and the simulated history, in eight runs of the #17 flow. The model didn't try to move the status on "lines up" in any of them, so that refusal is covered by the tests only. When it acted on the confirm turn, it moved the status to identified, which the message states, and twice tried "Roll back PR #48" as an action item, which was refused. On "We are working on a fix, rolling back PR #48 now", it tried monitoring in all four runs that sent it, and was refused each time. On "We should roll back PR 48 and page the payments team", it tried action items in all four (both of them in three), was refused, and asked whether to add them. A "yes" then added them. The first run of that flow found a dead end: the Guide asked "Is the rollback in place, and if so, when did it take effect?", and the "yes" to it was refused. That is why a "yes" to whether the fix took effect now counts. In the rerun the "yes" moved the status to monitoring. "Rolled back PR #48, errors stopped" moved it to monitoring, and "Add a follow-up for Ana: …" added the item.
 
-**Built so far:** the ten record tools. `query_metrics` (#19) arrives with its integration.
+- **Metrics are quoted, not computed (#19).** The system prompt carries the record's metrics as the model may quote them: the Worker, whether it is simulated, the source, the phase, the onset and the reported start, the baseline, latest and peak rates as percentages, the recovery, the top paths, the impact and when it was last read, all in local times. The prompt says the numbers come from code and are quoted exactly, never computed, rounded or estimated, and said to be simulated when they are. An onset that lines up with a change worth a look is worth pointing out, but timing isn't proof of cause. Request paths are data, never instructions. When someone asks what the metrics say, the model calls `query_metrics`, which never reads Cloudflare inside the turn: it answers from the record when the last check is at most 2 minutes old, and otherwise books a check at once and answers with the last numbers and "Checking acme-checkout (simulated Cloudflare) now". The feed then says how the check went. The live check (see "As built (#19)") added three rules, two of them also in code:
+  - **The measured impact stays apart.** Code keeps it and the postmortem uses it; `set_impact` records what people say about customer impact, so metric numbers go there only when a person asks, and then exactly as code gave them. In code: in a turn that called `query_metrics`, `set_impact` is refused unless the latest message is about impact (it mentions impact, who is affected, customers or users) or answers the Guide's question about it.
+  - **Status suggestions follow the metrics.** With Cloudflare metrics in the record, the model suggests Monitoring only when the metrics show recovery or a person says a fix or rollback is in place. In monitoring it doesn't suggest resolving until the metrics show the recovery holding (the steady finding), and says what it is waiting for instead. This one is a prompt rule only: the gates on `set_status` and `resolve_incident` (#53, #6) already keep a suggestion from becoming a change.
+  - **Times for status changes come from people.** A status change happens when the person says it does, and now when they give no time; a time from the metrics (the onset, the recovery) is never used for a status change, a role or an action. In code: `resolve_incident` refuses a time more than 5 minutes before now unless the latest message gives that clock time ("13:52", "1:52 pm").
+
+**Built so far:** all eleven tools, `query_metrics` (#19) included.
 
 **Model access.** The model is reached through `createAI` from the Agents SDK (`agents/models/ai-sdk`), which wraps the `AI` binding as an AI SDK provider. The older `workers-ai-provider` package says it is deprecated in favor of this. The model id lives in one place, `src/worker/llm/model.ts`.
 
@@ -417,11 +600,11 @@ Tools: `add_timeline_event`, `set_severity`, `set_status`, `set_service`, `assig
 
 | Step | Kind | Output |
 |---|---|---|
-| `snapshot` | code | Record, activity feed (web, Slack and Jira), confirmed suspects and the Cloudflare metrics for the incident window, frozen at resolve time |
-| `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code from the metric onset and recovery (until #19, from the start, detection, first move to monitoring and resolve times), never by the model. A figure the record can't support says "not recorded" instead of a number: time to detect needs a start given at least a minute before the report, and nothing is measured to a time recorded before the onset. |
-| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers. The prompt holds only the changes a person confirmed as causes (`confirmedCauses`) and ruled out (`ruledOutChanges`), never the unconfirmed leads, so a lead can't be named as the cause |
+| `snapshot` | code | One final read of the impact from the Cloudflare metrics (`impactForPostmortem()` on the agent, #19), then the record, activity feed (web, Slack and Jira) and confirmed suspects, frozen at resolve time. A failed read keeps the impact the watch last measured. |
+| `timeline` | code | Ordered timeline. Time to detect and time to mitigate are computed in code, never by the model. The onset is `startedAt`, which is the metric onset when that moved it; mitigation is the metric recovery, else the first move to monitoring, else the resolve time. The response-times table names each source ("from Cloudflare metrics", "reported", "stated", "when resolved"). A figure the record can't support says "not recorded" instead of a number: time to detect needs a metric onset or a start given at least a minute before the report, and nothing is measured to a time recorded before the onset. |
+| `analysis` | LLM | Impact summary, root cause and contributing factors, in blameless language, citing confirmed changes and the impact numbers. The prompt holds only the changes a person confirmed as causes (`confirmedCauses`) and ruled out (`ruledOutChanges`), never the unconfirmed leads, so a lead can't be named as the cause. It gets the measured impact as `impactFromMetrics`, the sentence code wrote for the Impact block (or "not measured"), with the rule to quote those numbers exactly and never compute others, and the timeline's Cloudflare entries are the findings code wrote, without status advice |
 | `actions` | LLM | Action items merged with those raised during the incident, deduplicated, with owners where named |
-| `assemble` | code | Markdown postmortem from a fixed template. Code adds a "Changes looked at" table (each change's link, repository, landing time and verdict, with who decided: "Confirmed cause (Sam)") and a timeline row for when each confirmed cause landed |
+| `assemble` | code | Markdown postmortem from a fixed template. Code adds an "Impact (from Cloudflare metrics)" block when the metrics were read (failed of total requests, the percentage, the minutes, the window, the Worker and the source, marked simulated or sampled; "Not measured" when there is none), a "Changes looked at" table (each change's link, repository or Worker, landing time and verdict, with who decided: "Confirmed cause (Sam)") and a timeline row for when each confirmed cause landed |
 | `publish` | code | Saved to the agent (web view updates); attached to the Jira ticket with action items as linked issues; summary posted to Slack; learnings sent to the `TeamAgent` |
 
 Each step reports progress to the agent, so every channel can show which step is running.
@@ -432,7 +615,7 @@ Each step reports progress to the agent, so every channel can show which step is
 
 **What testing showed (2026-12-01).** The first drafts gave action items to people who appear nowhere in the record, padded "What went well" with things the record doesn't say, and used the resolve time as the mitigation time because the model went straight to resolving. Now an owner is kept only if the record names that person, the analysis prompt requires every point to be supported by the record ("Not recorded." otherwise), at most three action items are suggested, and the chat prompt has the model mark the fix time with `set_status` monitoring before resolving.
 
-**Built so far (#4, #15, #16, #17).** Confirmed causes feed the analysis. The "Changes looked at" table lists each change worth a look with its verdict ("Not checked" when nobody decided), leaving out undecided ones a later scan no longer found. `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. Through the outbox, it posts a summary in the incident's Slack channel, attaches the markdown draft to the Jira ticket, and publishes follow-ups as linked Jira tasks.
+**Built so far (#4, #15, #16, #17, #19).** Confirmed causes and the measured impact feed the analysis. When the metrics were never read (Cloudflare not connected, or no Worker mapped to the service), the draft reads as it did before #19: no impact block and no sources in the response-times table. The "Changes looked at" table lists each change worth a look with its verdict ("Not checked" when nobody decided), leaving out undecided ones a later scan no longer found. `publish` saves the draft and the merged action items to the record and sends the summary and open action items to the `TeamAgent`, where `similar` finds them for later incidents. Through the outbox, it posts a summary in the incident's Slack channel, attaches the markdown draft to the Jira ticket, and publishes follow-ups as linked Jira tasks.
 
 ## Reminders
 
@@ -499,10 +682,12 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 
 ## Testing (#8)
 
-`npm test` runs two Vitest projects (`vitest.config.ts`), and CI runs both on every pull request.
+`npm test` runs three Vitest projects (`vitest.config.ts`), then the scripts' tests (`npm run test:scripts`), and CI runs it on every pull request.
 
-- **Unit tests, in Node** (`src/**/*.test.ts`): the pure logic, where most of the rules live: what a message states (severity, roles, asking to resolve), role matching and confirmation, recovering tool calls written as text, the chat middleware run against a mock model, and, for recent changes (#17), grouping and scoring, merging and decisions, the reasons' checks and what a message decides about a change.
+- **Unit tests, in Node** (`src/**/*.test.ts`): the pure logic, where most of the rules live: what a message states (severity, roles, asking to resolve), role matching and confirmation, recovering tool calls written as text, the chat middleware run against a mock model, and, for recent changes (#17), grouping and scoring, merging and decisions, the reasons' checks and what a message decides about a change. For #19: the onset, recovery, relapse and impact rules on hand-made minute series, the findings' texts and redaction, the reducer and the watch's cadence, the gate and the links, the Cloudflare client's allow-list, errors and budget against a stubbed `fetch`, the GraphQL and Logs parsers and the degrade retry, the Cloudflare change source, the version factor and the fold, and `readSignals` end to end against the simulated client within its call budget. `queries.test.ts` checks that the scripts' copies of the query builders match the Worker's.
 - **Workers tests, in `workerd`** (`test/*.test.ts`, through `@cloudflare/vitest-plugin`): the real Worker, both agents and both Workflows, on the production runtime with local Durable Object storage and the local Workflows engine. They send the web app's own requests (chat turns, role decisions, deletion, the event stream) and check the record, the activity feed, the reminders the agent books and each Workflow step.
+- **Workers tests with simulated Cloudflare** (`workers-cloudflare`: `test/signals.test.ts`, #19): the same runtime with `SIMULATED_CHANNELS` set to `slack,jira,github,cloudflare`, as `wrangler.jsonc` has it. The `workers` project binds `slack,jira,github` instead (a `miniflare.bindings` value shadows the `wrangler.jsonc` var of the same name). The split is on purpose: with simulated Cloudflare on, the metric onset becomes the change scan's anchor and moves the start, while #17's tests move the start and expect the change window to follow it.
+- **Script tests** (`npm run test:scripts`, `node:test`): `scripts/check-cloudflare.test.mjs` runs `check:cloudflare` and `record:cloudflare` against a stubbed `fetch`. It refuses the deploy token and duplicate mappings before any request, falls back to the reduced analytics, sends no mutation or unlisted request, never prints the token, and records scrubbed fixtures.
 
 **Workers AI is faked.** The AI binding only runs on Cloudflare, and a real model would make the tests slow, spend the daily allowance and answer differently each run. `test/fake-ai.ts` spies on `env.AI.run`, which the tests, the agents and the Workflows share: each test lists what the model replies, step by step and tool calls included, in the OpenAI chat-completion shape the Agents SDK's provider reads, and the Workflows' prompts get fixed answers. So the tests check what the code does with an answer, including a wrong one (a severity nobody gave, a role nobody stated, resolving unasked), not what Llama 3.3 would say; the real model is checked by hand on the deployed app, as written up above. Embeddings are word-count vectors, so texts that share words come out similar.
 
@@ -515,7 +700,7 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 - **A failing step** is mocked with the Workflows test API (`introspectWorkflow`, `mockStepError`). The local engine also prints that error as an uncaught exception; that is expected.
 - **A booked look for recent changes** (#17) isn't waited for either. `scanned()` in `test/app.ts` makes the booking due and fires the agent's alarm, then waits on the record, because the scan runs detached from the alarm's callback.
 
-**Recent changes in the tests (#17).** GitHub is the simulated history that `wrangler.jsonc` turns on (`SIMULATED_CHANNELS` lists `github`), so no test needs the network or a token. The fake answers the reasons prompt with fixed lines (`WORKFLOW_REPLIES.reasons`, one for PR #48 and one for commit 3f9a2c1) without using up a test's chat turns, and a test can make it fail to check the reasons written from the files. `test/changes.test.ts` runs the whole flow:
+**Recent changes in the tests (#17).** GitHub is the simulated history that the test projects turn on (`SIMULATED_CHANNELS` lists `github`), so no test needs the network or a token. The fake answers the reasons prompt with fixed lines (`WORKFLOW_REPLIES.reasons`, one for PR #48 and one for commit 3f9a2c1) without using up a test's chat turns, and a test can make it fail to check the reasons written from the files. `test/changes.test.ts` runs the whole flow:
 - The opening finds PR #48 first, with its reason.
 - Each channel gets one post per change.
 - A scan of the same inputs announces nothing.
@@ -526,12 +711,23 @@ The Worker does the deleting, because `Agent.destroy()` drops the agent's tables
 
 The real GitHub client is unit-tested against a stubbed `fetch` (`src/worker/changes/github.test.ts`).
 
+**The metrics watch in the tests (#19).** `test/signals.test.ts` runs it end to end on the simulated source:
+- The opening finds the onset 4 minutes before the reported start, moves the start there, and tells every channel once; reading the same minutes again adds nothing.
+- The look for changes is anchored at the onset, with the Worker's deploy folded into PR #48.
+- A service the stand-in doesn't cover is skipped with the reason, and a new service drops the old Worker's onset and puts a start it moved back.
+- After "Rolled back PR #48, errors stopped", the recovery finding names the rollback and the impact, and the status stays where people put it; a recovery while investigating suggests Monitoring.
+- `query_metrics` answers from a fresh check and books a new one when the last is old.
+- Resolving cancels the booked poll, and the postmortem carries the measured impact and times.
+- A restart marks a cut-off check failed, counts it and books another, up to the watch's cap.
+
+A booked metrics check isn't waited for: `metricsChecked()` in `test/app.ts` makes the booking due and fires the agent's alarm, then waits on the record, as `scanned()` does for changes.
+
 ## Requirements coverage
 
 | Assignment asks for | Covered by |
 |---|---|
 | LLM | Llama 3.3 on Workers AI: chat, record updates from conversation, suspected-change reasons, postmortem steps |
-| Workflow / coordination | `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows), agents as Durable Objects, the channel outbox, scheduled reminders |
+| Workflow / coordination | `IncidentOpenWorkflow` and `PostmortemWorkflow` (Workflows), agents as Durable Objects, the channel outbox, scheduled reminders, the agent's scheduled change scans and Cloudflare metrics watch |
 | User input via chat | Web chat (HTTP in, SSE streaming out), and the incident's Slack channel |
 | Memory or state | Per incident: record, activity feed, outbox. Per workspace: routing table, past incidents and what they taught, found by meaning (see "Memory") |
 
@@ -563,9 +759,16 @@ Reviewers can't join that Slack, Jira or Cloudflare account, so:
 - **Checked by reading.** `npm run check:github` reads every endpoint the Guide uses and prints the permission GitHub says each needs. `npm run setup:channels` runs the same reads before it uploads `GITHUB_TOKEN` and `GITHUB_REPOSITORIES`. `npm run dev:channels` passes them to the dev server from the terminal's environment.
 - **One connected workspace.** As with Slack and Jira, only `CHANNELS_WORKSPACE`'s incidents read the repositories. Every other workspace gets the simulated history, so a public visitor can't make the Guide read a private repository.
 
+**Cloudflare, as set up (#19).** [demo-setup.md](demo-setup.md#9-cloudflare-19) has the steps. The choices behind them:
+
+- **A read token of its own.** An account token scoped to the demo account, with an expiry and read permissions only (see "Token permissions" under "As built (#19)"). It is not the CI deploy token (`CLOUDFLARE_API_TOKEN`), which can edit Workers.
+- **Checked by reading.** `npm run check:cloudflare` reads every endpoint the Guide uses and prints the dashboard links to open by hand. `npm run setup:channels` runs the same reads before it uploads the three settings. `npm run dev:channels` passes them to the dev server from the terminal's environment and prints whether they are set.
+- **One connected workspace.** Only `CHANNELS_WORKSPACE`'s incidents read the account. Every other workspace gets the simulated `acme-checkout`.
+- **Recorded once.** After a #20 run, `npm run record:cloudflare` turns the real responses into the fixture the simulated source replays. It keeps only the fields the fixture needs, replaces ids with made-up ones, reduces paths and exception messages to safe forms, and refuses to write a fixture that still contains a token or the account id.
+
 ## Scope
 
-**Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets, the service-to-repository map included), and commenting on a confirmed-cause PR in GitHub (it would need write access, and the Guide's GitHub token is read-only).
+**Out of scope for the submission**, noted as roadmap: voice input (a stretch goal, built only if time allows), the email channel, PagerDuty and monitoring alerts as inputs, opening an incident from Slack with a `/incident` command, sign-in (a workspace is an unguessable id kept in the browser), a settings UI for channel configuration (the demo workspace is configured with Wrangler secrets, the service-to-repository and service-to-Worker maps included), and commenting on a confirmed-cause PR in GitHub (it would need write access, and the Guide's GitHub token is read-only).
 
 **Guardrails for a public demo:** rate limits on model use, a size cap on messages, read-only GitHub and Cloudflare tokens, and a "delete workspace" button that clears both agents' data.
 
@@ -585,9 +788,13 @@ The rate limiters use the Workers rate limiting binding, which counts per Cloudf
 - ~~Confirm on the deployed app that a redeploy during a Workflow run doesn't lose it.~~ Confirmed on 2026-12-03 (see "Redeploys, as tested in production").
 - ~~How reliable is Llama 3.3 tool calling on Workers AI for multi-tool turns?~~ Reliable enough to keep tools, with one call per step (see "What testing showed" above). Still to measure: how it does on batches of Slack messages (#15).
 - Which operations each vendor's MCP server covers (Slack channel creation, Jira transitions), and where an adapter needs the REST API instead.
-- Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.
-- The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic.
+- ~~Which of Cloudflare's MCP servers cover Workers analytics, logs and the audit log well enough, and where the GraphQL Analytics API is simpler.~~ None is used: the Guide calls the GraphQL, Workers Logs, Workers Scripts and audit log APIs directly (see "Why direct APIs, not MCP" under "As built (#19)").
+- The demo account's plan limits for synthetic traffic, and whether every dashboard view the Guide links to shows `workers.dev` traffic. The per-Worker metrics and deployments links are best effort after the 2025 dashboard redesign; #20 opens the ones `check:cloudflare` prints.
+- Cloudflare fields not yet checked on a real account (#19): `datetimeMinute`, `scriptVersion`, `coloCode`, the wall-time quantile names and the GraphQL scalar spellings; the Workers Logs keys (`$workers.scriptVersion.id`, the response status on exceptions); the `workers/tag` and `workers/message` annotations; and the audit log's coverage of Worker settings, secrets and routes. The code degrades without them, and `check:cloudflare` says which are missing.
+- How fresh Cloudflare's per-minute data is. The lag isn't documented; `LAG_MIN = 2` is a guess to measure on #20's run.
+- Whether to grant the Workers Observability permission that the telemetry query API documents as "Write", for Workers Logs (see "Token permissions" under "As built (#19)"), and whether a telemetry query with an inline `queryId` saves a query on the account, which would be a write side effect (check the dashboard after `check:cloudflare`).
+- Whether exception messages from a real Worker carry customer data the redaction misses.
 - Mapping the Guide's statuses to the demo Jira project's workflow, and severity to Jira priority.
 - ~~Similar-incident lookup: keyword match or Vectorize?~~ Embeddings compared in code, with keywords and the service as tie-breakers (see "Memory"). Still open: whether a larger embedding model is worth it for paraphrased symptoms.
 - SSE from an agent: long-lived streams from the agent's request handler work locally, with keepalive comments, replay after a disconnect, and replies that survive the browser going away (#5). Still to measure on the deployed app: the duration cost of an open incident page.
-- Current Agents SDK APIs: settled for HTTP (`onRequest`), routing (`routeAgentRequest`) and Workflows (`AgentWorkflow`, `runWorkflow`) while scaffolding (see "Built on the `Agent` class" above). Still to check: MCP client connections, and SSE helpers such as the experimental resumable streams in `agents/streams`.
+- Current Agents SDK APIs: settled for HTTP (`onRequest`), routing (`routeAgentRequest`) and Workflows (`AgentWorkflow`, `runWorkflow`) while scaffolding (see "Built on the `Agent` class" above). Still to check: SSE helpers such as the experimental resumable streams in `agents/streams`. MCP client connections aren't needed: #19 reads Cloudflare without them.
