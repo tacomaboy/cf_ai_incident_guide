@@ -9,15 +9,26 @@ import {
   type LatencyStat,
   type MetricSeries,
   type MinuteBucket,
+  type MissingPart,
   type ReadWindow,
   type ScopeData,
   type SeriesData,
 } from "./types";
 
+type Feature = keyof GraphQLFeatures;
+
 const MINUTE_MS = 60_000;
 const FILTER = "filter: { scriptName: $script, datetime_geq: $start, datetime_lt: $end }";
-const DOCUMENTED: GraphQLFeatures = { datetimeMinute: false, scriptVersion: false, coloCode: false, wallTime: false };
-const OPTIONAL_FIELDS = new Set(["datetimeMinute", "datetimeMinute_ASC", "scriptVersion", "coloCode", "wallTimeP50", "wallTimeP99"]);
+/** The feature each optional field name (as GraphQL errors name it) belongs to. */
+const OPTIONAL_FIELDS = new Map<string, Feature>([
+  ["datetimeMinute", "datetimeMinute"],
+  ["datetimeMinute_ASC", "datetimeMinute"],
+  ["scriptVersion", "scriptVersion"],
+  ["coloCode", "coloCode"],
+  ["wallTimeP50", "wallTime"],
+  ["wallTimeP99", "wallTime"],
+]);
+/** What the schema accepted so far in this isolate; a field it refused by name stays off. */
 let features: GraphQLFeatures = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
 
 function analyticsQuery(operation: GraphQLOperation, nodes: string[]): string {
@@ -58,7 +69,31 @@ export function scopeQuery({ scriptVersion, coloCode, wallTime }: GraphQLFeature
   return analyticsQuery(GRAPHQL_OPERATIONS.scope, nodes);
 }
 
-/** One schema rejection switches both operations to documented fields for this isolate. */
+/**
+ * The optional features to leave out of the retry after `error`, or none to rethrow it. A GraphQL
+ * error naming optional fields leaves out just those; one naming no field leaves out every
+ * optional field still on; one naming only other fields, or any other error, leaves out nothing.
+ */
+function refusedFeatures(selected: GraphQLFeatures, error: unknown): { off: Feature[]; named: boolean } {
+  // `fields` is set only when Cloudflare's GraphQL answered with errors.
+  if (!(error instanceof CloudflareError) || error.kind !== "query" || !error.fields) return { off: [], named: false };
+  const on = (Object.keys(selected) as Feature[]).filter((feature) => selected[feature]);
+  if (!error.fields.length) return { off: on, named: false };
+  const named = new Set(error.fields.flatMap((field) => OPTIONAL_FIELDS.get(field) ?? []));
+  return { off: on.filter((feature) => named.has(feature)), named: true };
+}
+
+function without(selected: GraphQLFeatures, off: readonly Feature[]): GraphQLFeatures {
+  return { ...selected, ...Object.fromEntries(off.map((feature) => [feature, false])) };
+}
+
+/**
+ * A query with the features the schema has accepted, and at most one retry when the schema
+ * refuses optional fields. Fields the errors named stay off for this isolate. Errors that name no
+ * field may have nothing to do with the schema (a passing fault, a limit sent as a GraphQL
+ * error), so that retry drops every optional field for this read only: a working documented query
+ * wouldn't show the full one was refused.
+ */
 async function readAnalytics<T>(
   client: CloudflareClient,
   { worker, from, to }: ReadWindow,
@@ -70,16 +105,12 @@ async function readAnalytics<T>(
   try {
     return await client.graphql<T>(operation, query(selected), variables);
   } catch (error) {
-    if (
-      selected === DOCUMENTED ||
-      !(error instanceof CloudflareError) ||
-      error.kind !== "query" ||
-      !error.fields?.some((field) => OPTIONAL_FIELDS.has(field))
-    ) {
-      throw error;
-    }
-    features = DOCUMENTED;
-    return client.graphql<T>(operation, query(DOCUMENTED), variables);
+    const { off, named } = refusedFeatures(selected, error);
+    if (!off.length) throw error;
+    // Another read may have turned other fields off meanwhile; they stay off.
+    const retry = without(features, off);
+    if (named) features = retry;
+    return client.graphql<T>(operation, query(retry), variables);
   }
 }
 
@@ -116,7 +147,7 @@ export async function readInvocationSeries(client: CloudflareClient, window: Rea
   return { ...window, source: "metrics", buckets, sampled };
 }
 
-type ScopeAccount = ScopeData["viewer"]["accounts"][number] & { overall?: Pick<InvocationRow, "quantiles">[] };
+type ScopeAccount = ScopeData["viewer"]["accounts"][number];
 
 function groupCounts(rows: InvocationRow[] | undefined, dimension: "scriptVersion" | "coloCode" | "status") {
   const countsByGroup = new Map<string, { requests: number; failed: number }>();
@@ -162,7 +193,7 @@ export async function readInvocationScope(
   // A node that came back as an empty list was read: the window had no traffic. Only a node that
   // is absent (refused or not asked for) or whose rows couldn't be used is missing.
   const unread = (rows: unknown, used: number) => !Array.isArray(rows) || (rows.length > 0 && used === 0);
-  const missing: string[] = [];
+  const missing: MissingPart[] = [];
   if (unread(account?.byVersion, versions.length)) missing.push("versions");
   if (unread(account?.byColo, locations.length)) missing.push("locations");
   if (unread(account?.byStatus, statuses.length)) missing.push("statuses");

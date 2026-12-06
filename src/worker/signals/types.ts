@@ -77,9 +77,15 @@ export type Breakdown = {
   statuses: StatusStat[];
   exceptions: ExceptionSample[];
   latency?: LatencyStat;
-  /** What couldn't be read, named for the finding: "locations", "versions", "paths", "exceptions", "latency". */
+  /** What couldn't be read (see MissingPart); findings.ts names each one in the finding. */
   missing: string[];
 };
+
+/**
+ * What graphql.ts and telemetry.ts can put in Breakdown.missing. findings.ts has a readable label
+ * for each, so add one there with any new value.
+ */
+export type MissingPart = "versions" | "locations" | "statuses" | "latency" | "wall time" | "paths" | "exceptions";
 
 /** A pooled baseline: Σfailed ÷ Σrequests over the active minutes in [i − 35, i − 5). */
 export type Baseline = {
@@ -193,9 +199,11 @@ export type GraphQLOperation = (typeof GRAPHQL_OPERATIONS)[keyof typeof GRAPHQL_
 export type GraphQLVariables = { accountTag: string; script: string; start: string; end: string };
 
 /**
- * The optional GraphQL fields the schema accepted (1.2). The client first sends them all; when
- * the errors name an unknown field it retries once with the documented set (`datetime`, `sum`,
- * `cpuTimeP50/P99`), buckets by minute itself, and keeps the reduced set for the isolate's life.
+ * The optional GraphQL fields the schema accepted (1.2). The client first sends them all. When
+ * the errors name unknown optional fields it retries once without just those, which then stay off
+ * for the isolate's life. When they name no field (the cause may not be the schema) it retries
+ * once with the documented set (`datetime`, `sum`, `cpuTimeP50/P99`) for that read only. Without
+ * `datetimeMinute` it buckets by minute itself.
  */
 export type GraphQLFeatures = { datetimeMinute: boolean; scriptVersion: boolean; coloCode: boolean; wallTime: boolean };
 
@@ -338,10 +346,18 @@ export type SeriesData = { viewer: { accounts: { workersInvocationsAdaptive?: In
 
 /**
  * `data` of IncidentGuideScope: one account, with aliased nodes over the whole window, grouped by
- * `scriptVersion`, `coloCode` and `status`. A node is left out when its field was refused.
+ * `scriptVersion`, `coloCode` and `status`, and `overall`, one ungrouped row whose quantiles are
+ * the window's latency. A node is left out when its field was refused.
  */
 export type ScopeData = {
-  viewer: { accounts: { byVersion?: InvocationRow[]; byColo?: InvocationRow[]; byStatus?: InvocationRow[] }[] };
+  viewer: {
+    accounts: {
+      byVersion?: InvocationRow[];
+      byColo?: InvocationRow[];
+      byStatus?: InvocationRow[];
+      overall?: Pick<InvocationRow, "quantiles">[];
+    }[];
+  };
 };
 
 // ---------------------------------------------------------------------------------------------

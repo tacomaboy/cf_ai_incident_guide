@@ -18,7 +18,7 @@ import type { ScanPlan } from "./config";
 import { simulatedGitHub } from "./fixture";
 import { cutShort, githubSource, MAX_CALLS, SCAN_DEADLINE_MS } from "./github";
 import { AFTER_GRACE_MIN, cloudflareScopes, linkWorkerDeploys, metricsFor, MIN_SCORE, PRE_LIMIT, PRE_MIN, rankChanges, scanAnchor, TOP } from "./score";
-import { GitHubError, type ChangeCandidate, type ChangeFiles, type ChangeSource } from "./types";
+import { GitHubError, type ChangeCandidate, type ChangeFiles, type ChangeList, type ChangeSource } from "./types";
 
 /** Cloudflare requests one scan may make: deployments, versions, 2 version details and 2 audit-log pages. */
 export const CLOUDFLARE_MAX_CALLS = 6;
@@ -75,7 +75,7 @@ export function defaultCloudflare(plan: ScanPlan, incident: Incident, now: numbe
 }
 
 /** What one source's list gave, or why it couldn't be read. */
-type Listed = { candidates: ChangeCandidate[]; partial: boolean } | { failed: unknown };
+type Listed = ChangeList | { failed: unknown };
 
 /**
  * The changes worth a look for `incident` under `plan`. Running out of GitHub calls or time, or a
@@ -192,11 +192,14 @@ export async function findChanges(
     : cloudflareFailed
       ? `; Cloudflare changes couldn't be read: ${failureText(cloudflareFailed.failed)}`
       : "";
+  // What Cloudflare's list read around, e.g. an audit log the token can't read: not a limit, so
+  // the scan isn't partial for it, but the detail says so.
+  const notes = [...new Set(cloudflareRead?.notes ?? [])].map((note) => `; ${note.replace(/\.$/, "")}`).join("");
   return {
     found,
     complete: limits.length === 0 && !githubFailed && !cloudflareFailed,
     checked: candidates.length,
-    detail: `${summary}${cut}${unread}`,
+    detail: `${summary}${cut}${unread}${notes}`,
   };
 }
 
@@ -219,8 +222,8 @@ async function listGitHub(source: ChangeSource, repos: readonly string[], since:
 /** The Worker's Cloudflare changes; any failure fails Cloudflare's part. */
 async function listCloudflare(source: ChangeSource, worker: string, since: number, until: number): Promise<Listed> {
   try {
-    const { candidates, partial } = await source.list(worker, since, until);
-    return { candidates, partial };
+    const { candidates, partial, notes } = await source.list(worker, since, until);
+    return { candidates, partial, ...(notes?.length ? { notes } : {}) };
   } catch (error) {
     return { failed: error };
   }

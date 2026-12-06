@@ -16,6 +16,19 @@ function schemaError(field: string): Response {
   return Response.json({ data: null, errors: [{ message: `Cannot query field "${field}" on type "WorkersDimensions".` }] });
 }
 
+/** A GraphQL error whose message names no field. */
+function unnamedError(): Response {
+  return Response.json({ data: null, errors: [{ message: "Something went wrong." }] });
+}
+
+/** A scope answer with every node and quantile. */
+const fullScope = {
+  byVersion: [row({ scriptVersion: "bad-version" }, 12, 7)],
+  byColo: [row({ coloCode: "DFW" }, 12, 7)],
+  byStatus: [row({ status: "scriptThrewException" }, 7, 7), row({ status: "success" }, 5, 0)],
+  overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 2500, wallTimeP50: 3800, wallTimeP99: 12_000 } }],
+};
+
 async function clients(...responses: Response[]) {
   const [{ cloudflareClient }, analytics] = await Promise.all([import("./cloudflare-api"), import("./graphql")]);
   const fetcher = vi.fn<typeof fetch>();
@@ -51,7 +64,7 @@ describe("Workers invocation analytics", () => {
     expect(query).toContain("datetime_geq: $start, datetime_lt: $end");
   });
 
-  it("retries one unknown optional field and switches both operations to documented fields", async () => {
+  it("retries without only the refused optional field and keeps it off for both operations", async () => {
     const documented = () => data({ workersInvocationsAdaptive: [
       row({ datetime: "2026-12-06T14:00:02Z" }, 12, 1),
       row({ datetime: "2026-12-06T14:00:59Z" }, 18, 2),
@@ -59,7 +72,7 @@ describe("Workers invocation analytics", () => {
     const { client, fetcher, sent, readInvocationSeries, readInvocationScope } = await clients(
       schemaError("datetimeMinute"),
       documented(),
-      data({ byStatus: [row({ status: "success" }, 30, 0)], overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 3000 } }] }),
+      data(fullScope),
       documented(),
     );
     const initial = await readInvocationSeries(client, window);
@@ -68,11 +81,74 @@ describe("Workers invocation analytics", () => {
     expect(sent(0).query).toContain("datetimeMinute_ASC");
     expect(sent(1).query).toContain("orderBy: [datetime_ASC]");
     expect(sent(1).query).toContain("dimensions { datetime }");
-    expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "wall time"]);
-    expect(sent(2).query).not.toMatch(/byVersion|byColo|wallTime/);
+    // The version split (and with it the version factor) survives a refused datetimeMinute.
+    expect((await readInvocationScope(client, window)).missing).toEqual([]);
+    for (const field of ["byVersion", "byColo", "wallTimeP50 wallTimeP99"]) expect(sent(2).query).toContain(field);
     expect(await readInvocationSeries(client, window)).toEqual(initial);
     expect(sent(3).query).toBe(sent(1).query);
     expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops only the refused scope fields and keeps the version split", async () => {
+    const { client, fetcher, sent, readInvocationScope, readInvocationSeries } = await clients(
+      schemaError("coloCode"),
+      data({ ...fullScope, byColo: undefined }),
+      data({ workersInvocationsAdaptive: [row({ datetimeMinute: window.from }, 20, 0)] }),
+    );
+    const scope = await readInvocationScope(client, window);
+    expect(scope.versions).toEqual([{ id: "bad-version", requests: 12, failed: 7 }]);
+    expect(scope.missing).toEqual(["locations"]);
+    expect(sent(0).query).toContain("byColo");
+    expect(sent(1).query).not.toContain("byColo");
+    expect(sent(1).query).toContain("byVersion: workersInvocationsAdaptive");
+    expect(sent(1).query).toContain("wallTimeP99");
+    await readInvocationSeries(client, window);
+    expect(sent(2).query).toContain("datetimeMinute_ASC");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries errors naming no field once with the documented fields, for that read only", async () => {
+    const { client, fetcher, sent, readInvocationSeries, readInvocationScope } = await clients(
+      unnamedError(),
+      data({ workersInvocationsAdaptive: [row({ datetime: window.from }, 20, 0)] }),
+      unnamedError(),
+      data({ byStatus: [row({ status: "success" }, 20, 0)], overall: [{ quantiles: { cpuTimeP50: 1000, cpuTimeP99: 3000 } }] }),
+      data(fullScope),
+    );
+    expect((await readInvocationSeries(client, window)).buckets).toEqual([{ minute: window.from, requests: 20, failed: 0 }]);
+    expect(sent(0).query).toContain("datetimeMinute_ASC");
+    expect(sent(1).query).toContain("orderBy: [datetime_ASC]");
+    expect((await readInvocationScope(client, window)).missing).toEqual(["versions", "locations", "wall time"]);
+    expect(sent(2).query).toMatch(/byVersion[\s\S]*byColo[\s\S]*wallTimeP99/);
+    expect(sent(3).query).not.toMatch(/byVersion|byColo|wallTime/);
+    // Such an error may be unrelated to the schema (a passing fault, a limit sent as a GraphQL
+    // error), so it turns nothing off for later reads: the version split comes back.
+    expect((await readInvocationScope(client, window)).missing).toEqual([]);
+    expect(sent(4).query).toBe(sent(2).query);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps the optional fields when the documented retry fails too", async () => {
+    const { client, fetcher, sent, readInvocationSeries } = await clients(
+      unnamedError(),
+      unnamedError(),
+      data({ workersInvocationsAdaptive: [] }),
+    );
+    await expect(readInvocationSeries(client, window)).rejects.toMatchObject({ kind: "query", fields: [] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await readInvocationSeries(client, window);
+    expect(sent(2).query).toContain("datetimeMinute_ASC");
+  });
+
+  it("doesn't retry a refusal made before any request", async () => {
+    const [{ cloudflareClient }, { readInvocationSeries }] = await Promise.all([import("./cloudflare-api"), import("./graphql")]);
+    const fetcher = vi.fn<typeof fetch>();
+    // An account id the allow-list refuses: a CloudflareError of kind "query" naming no fields.
+    const client = cloudflareClient({ ...target, accountId: "not-an-account" }, { maxCalls: 8, deadline: 30_000, now: () => 0, fetcher });
+    const graphql = vi.spyOn(client, "graphql");
+    await expect(readInvocationSeries(client, window)).rejects.toMatchObject({ kind: "query" });
+    expect(graphql).toHaveBeenCalledOnce();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("returns a second schema failure without retrying again", async () => {

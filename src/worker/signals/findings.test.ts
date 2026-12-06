@@ -58,6 +58,14 @@ describe("metrics finding text", () => {
     expect(text).not.toContain("name@example.test");
   });
 
+  it("names everything the parsers can report missing in words, once each", () => {
+    // Every MissingPart that graphql.ts and telemetry.ts produce; both can report statuses.
+    const missing = ["versions", "locations", "statuses", "latency", "wall time", "paths", "statuses", "exceptions"];
+    expect(onsetSummary(context, { onset, breakdown: { ...breakdown, missing } })).toContain(
+      "Unavailable: Worker versions, locations, status breakdown, CPU time, wall time, request paths, exception messages.",
+    );
+  });
+
   it("stores exception text unescaped, since Slack, Jira, the web app and the feed each escape it", () => {
     const text = onsetSummary(context, {
       onset, breakdown: { ...breakdown, exceptions: [{ message: "Unexpected token < in JSON & more", count: 1 }] },
@@ -149,7 +157,7 @@ describe("untrusted findings", () => {
     });
     const { html, hrefs } = rendered(notice);
     expect(hrefs).toEqual(["https://example.test/m"]);
-    expect(html.replaceAll("\u200B", "")).toContain("go to HTTP://evil.example or www.evil.example, mail bob@evil.example");
+    expect(html.replaceAll("\u2060", "")).toContain("go to HTTP://evil.example or www.evil.example, mail bob@evil.example");
     expect(html).toContain("/https&amp;colon;//evil.example &amp;#104;ttps://evil.example");
   });
 
@@ -161,6 +169,8 @@ describe("untrusted findings", () => {
     expect(text).not.toMatch(/example|192\.0\.2|db8|eth0|ed9e99b2|12345678|\n/);
     expect(redactLogText(text)).toBe(text);
     expect(redactLogText("x".repeat(200))).toHaveLength(120);
+    // Request paths go through it too, and keep the segments around an address.
+    expect(redactLogText("/users/ann.lee+x@example.test/orders")).toBe("/users/[redacted]/orders");
   });
 
   it("redacts an IPv6 address printed with a port or glued to a hex word", () => {

@@ -5,7 +5,7 @@ import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
 import { SignalsSection } from "./SignalsSection";
-import { STATUS_LABELS, changeTiming, orderForDisplay } from "../shared/suspects";
+import { STATUS_LABELS, changeTiming, httpsUrl, orderForDisplay } from "../shared/suspects";
 import { SuspectDecisionButtons, type SuspectDecider } from "./SuspectDecision";
 
 function capitalize(s: string): string {
@@ -286,9 +286,15 @@ export function RecordPanel({
             {orderForDisplay(incident.suspectedChanges).map((change) => {
               const timing = changeTiming(change.at, incident.startedAt);
               const earlier = change.status === "suspected" && change.outdated;
+              // Only https urls become links, as in SignalsSection.
+              const href = httpsUrl(change.url);
               return (
                 <li key={change.url} className={"suspect " + change.status + (earlier ? " outdated" : "")}>
-                  <a href={change.url} target="_blank" rel="noreferrer">{change.ref} {change.title}</a>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noopener noreferrer">{change.ref} {change.title}</a>
+                  ) : (
+                    <span>{change.ref} {change.title}</span>
+                  )}
                   <span className="muted">
                     {change.kind} · {change.where} · {formatTime(change.at)}
                     {timing && ` · ${timing}`}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import rawFixture from "./fixtures/checkout-5xx.json";
+import { readInvocationScope } from "./graphql";
 import { SIMULATED_WORKER, simulatedCloudflare, simulatedFaultAt } from "./simulated";
 import { GRAPHQL_OPERATIONS, TELEMETRY_KEYS, TELEMETRY_QUERY_IDS } from "./types";
 import type {
@@ -89,6 +90,17 @@ describe("simulated Cloudflare", () => {
       { dimensions: { status: "success" }, sum: { requests: 78, errors: 0 } },
       { dimensions: { status: "scriptThrewException" }, sum: { requests: 12, errors: 12 } },
     ]);
+    expect(scope.overall).toEqual([{ quantiles: { cpuTimeP50: 1800, cpuTimeP99: 4200, wallTimeP50: 96_000, wallTimeP99: 2_000_000 } }]);
+    const quiet = await client().graphql<ScopeData>(GRAPHQL_OPERATIONS.scope, "", { ...variables(-1, 2), script: "acme-other" });
+    expect(quiet.viewer.accounts[0]!.overall).toEqual([]);
+  });
+
+  it("answers every node the scope parser reads, so nothing is reported missing", async () => {
+    const window = { worker: SIMULATED_WORKER, from: iso(-1), to: iso(2) };
+    expect(await readInvocationScope(client(), window)).toMatchObject({
+      latency: { cpuP50Ms: 1.8, cpuP99Ms: 4.2, wallP50Ms: 96, wallP99Ms: 2000 },
+      missing: [],
+    });
   });
 
   it("returns minute calculations and path aggregates for the requested group keys", async () => {

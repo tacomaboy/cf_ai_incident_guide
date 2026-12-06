@@ -11,7 +11,7 @@ import type {
   VersionsResponse,
   WorkerVersion,
 } from "../signals/types";
-import type { ChangeCandidate, ChangeSource } from "./types";
+import type { ChangeCandidate, ChangeList, ChangeSource } from "./types";
 
 const WORKER_PAGE = 100;
 const AUDIT_PAGE = 500;
@@ -32,8 +32,6 @@ export type CloudflareChangeContext = {
   simulated: boolean;
 };
 
-type CloudflareList = Awaited<ReturnType<ChangeSource["list"]>> & { notes?: string[] };
-
 /** Changes from one Worker and its account, using at most six read calls. */
 export function cloudflareChanges(
   client: CloudflareClient,
@@ -47,7 +45,7 @@ export function cloudflareChanges(
     kind: "cloudflare",
     label: client.simulated ? "Cloudflare (simulated)" : "Cloudflare",
 
-    async list(worker, since, until): Promise<CloudflareList> {
+    async list(worker, since, until): Promise<ChangeList> {
       if (worker !== target.worker || !WORKER_NAME.test(worker) ||
           !Number.isFinite(since) || !Number.isFinite(until) || since > until) {
         return { candidates: [], partial: false };
@@ -82,7 +80,7 @@ async function readDeployments(
   until: string,
   within: (time: string | undefined) => boolean,
   context: CloudflareChangeContext,
-): Promise<CloudflareList> {
+): Promise<ChangeList> {
   const [deployPage, versionPage] = await Promise.all([
     client.get<DeploymentsResponse>(`${script}/deployments`, { since, until, per_page: WORKER_PAGE }),
     client.get<VersionsResponse>(`${script}/versions`, { per_page: WORKER_PAGE }),
@@ -170,7 +168,7 @@ async function readAudit(
   before: string,
   within: (time: string | undefined) => boolean,
   context: CloudflareChangeContext,
-): Promise<CloudflareList> {
+): Promise<ChangeList> {
   const query = { since, before, limit: AUDIT_PAGE, direction: "desc" };
   const entries = new Map<string, AuditEntry>();
   const candidates = () => auditCandidates([...entries.values()], context);
@@ -181,8 +179,10 @@ async function readAudit(
     try {
       response = await client.get<AuditLogResponse>("/logs/audit", cursor ? { ...query, cursor } : query);
     } catch (error) {
+      // A token without Audit Logs Read gets a 403 every time: that is a note, not a limit, so the
+      // scan isn't partial for it. Losing a later page does cut the list short.
       if (unavailable(error)) {
-        return { candidates: candidates(), partial: true, notes: ["Cloudflare audit log unavailable."] };
+        return { candidates: candidates(), partial: page > 0, notes: ["Cloudflare audit log unavailable."] };
       }
       if (stopped(error)) {
         return { candidates: candidates(), partial: true, notes: ["Cloudflare audit log read cut short."] };

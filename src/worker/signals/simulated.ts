@@ -188,10 +188,12 @@ function scopeData(rows: TimedMinute[]): ScopeData {
   const versions = new Map<string, InvocationRow>();
   const colos = new Map<string, InvocationRow>();
   const statuses = new Map<string, InvocationRow>();
+  const overall = new Map<string, InvocationRow>();
   for (const { row } of rows) {
     const { sum, quantiles } = row.graphql;
     const scriptVersion = fixture.versions[row.versionKey].id;
     addInvocation(versions, scriptVersion, { sum, quantiles, dimensions: { scriptVersion } });
+    addInvocation(overall, "", { sum, quantiles, dimensions: {} });
     for (const { colo, requests, errors } of row.colos) {
       addInvocation(colos, colo, { sum: { requests, errors }, dimensions: { coloCode: colo } });
     }
@@ -208,10 +210,21 @@ function scopeData(rows: TimedMinute[]): ScopeData {
       });
     }
   }
-  return { viewer: { accounts: [{ byVersion: [...versions.values()], byColo: [...colos.values()], byStatus: [...statuses.values()] }] } };
+  // The ungrouped node answers only its quantiles, and no row when the window had no traffic.
+  const latency = [...overall.values()].map(({ quantiles }) => (quantiles ? { quantiles } : {}));
+  return {
+    viewer: {
+      accounts: [{
+        byVersion: [...versions.values()],
+        byColo: [...colos.values()],
+        byStatus: [...statuses.values()],
+        overall: latency,
+      }],
+    },
+  };
 }
 
-/** Sum matching groups and retain the highest recorded minute quantiles in each version. */
+/** Sum matching groups and retain the highest recorded minute quantiles in each group. */
 function addInvocation(groups: Map<string, InvocationRow>, key: string, next: InvocationRow): void {
   const row = groups.get(key);
   if (!row) {
