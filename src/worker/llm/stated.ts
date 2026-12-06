@@ -28,7 +28,7 @@ function plain(text: string): string {
   return text.replace(/[\u2018\u2019]/g, "'");
 }
 
-const NEGATION = /\b(?:not|no|never|nobody)\b|n't\b/i;
+const NEGATION = /\b(?:not|no|never|nobody|cannot)\b|n't\b/i;
 /** Where a clause ends, so "No, SEV2" and "not SEV1 but SEV2" still give SEV2. */
 const CLAUSE_BREAK = /[.,;:!?]|\b(?:but|more like|rather|instead)\b/i;
 /** How many words before a severity a negation still applies to it ("don't think it's a SEV1"). */
@@ -843,11 +843,12 @@ export function statedButUnrecorded(
 // ---- Changes worth a look (#17) ----
 
 /**
- * Words that make a sentence tentative ("maybe", "I think", "if"), or a request to look ("check PR
- * 48", "can you look at the timeout deploy"). Such a sentence decides nothing about a change.
+ * Words that make a sentence tentative ("maybe", "I think", "if", "working theory", "Sam says",
+ * "I doubt"), or a request to look ("check PR 48", "can you look at the timeout deploy", "need to
+ * verify"). Such a sentence decides nothing about a change.
  */
 const HEDGES =
-  /\b(?:maybe|might|could|possibly|probably|perhaps|likely|unlikely|potentially|presumably|not sure|unsure|i think|i guess|i suspect|i believe|i wonder|wondering|seems?|looks like|appears?|if|whether|unless|in case)\b|(?:^|[,:]\s*|\b(?:you|we|i|i'll|we'll|let's|let me|please|to|should|can|will|still|go)\s+)(?:check|look(?:ing)?\s+(?:at|into))\b/i;
+  /\b(?:maybe|might|could|possibl[ey]|probabl[ey]|perhaps|likely|unlikely|potential(?:ly)?|presumably|candidate|not sure|unsure|thinks?|guess(?:ing)?|i suspect|believes?|wonder(?:ing)?|seems?|looks like|appears?|if|whether|unless|in case|theory|hypothes[ie]s|assum(?:e|es|ing)|suppos(?:e|es|ing)|says|said|claims?|claimed|doubts?|need(?:s|ed)?\s+to|verify(?:ing)?|pending|suspected\s+(?:root\s+)?cause)\b|(?:^|[,:]\s*|\b(?:you|we|i|i'll|we'll|let's|let me|please|to|should|can|will|still|go)\s+)(?:check|look(?:ing)?\s+(?:at|into))\b/i;
 
 /** A sentence that asks even without a question mark: "Was it PR 48", "Could the timeout deploy be it". */
 const QUESTION_OPENER = /^\s*(?:is|are|was|were|could|would|should|did|does|do|has|have|might|may|will|can(?!\s+confirm))\b/i;
@@ -865,9 +866,86 @@ const RULE_OUT = /\brul(?:e|ed|es|ing)\s+(?:(?:it|that|this|them|those|these|bot
 /** Putting a change back on the list: "reopen", "put it back". Counts only when not negated. */
 const REOPEN = /\breopen(?:ed|s|ing)?\b|\bput\s+(?:(?:it|that|this|them)\s+)?back\b|\bback on the list\b|\bstill (?:a )?suspect(?:ed)?\b/gi;
 
-/** Confirming a change as a cause: "confirm", "was the cause", "the culprit". Counts only when not negated. */
-const CONFIRM =
-  /\bconfirm(?:ed|s|ing)?\b|(?:\b(?:is|was|are|were|be|been|as)|'s)\s+(?:(?:definitely|clearly|certainly|really|actually|indeed)\s+)?(?:(?:the|a|one|our)\s+)?(?:(?:root|main|real|actual)\s+)?cause\b|\b(?:root\s+)?cause\s+(?:is|was)\b|\bculprit\b|\bcaused\b|\bto blame\b|\bthat'?s (?:it|the one)\b|\bthis is (?:it|the one)\b/gi;
+/**
+ * "Confirm" and its forms; "confirming" only with a cause after it ("confirming PR 48 as the
+ * cause"), since "confirming PR 48 now" is a check under way. Counts only when not negated, and
+ * only when the message says nothing else (see confirmsOnly): "PR #48 is confirmed deployed" and
+ * "I confirmed PR #48 is safe" confirm something other than a cause.
+ */
+const CONFIRM = /\bconfirm(?:ed|s)?\b|\bconfirming\b(?=.*\b(?:cause|culprit)\b)/gi;
+const CONFIRM_FORMS = /\bconfirm(?:ed|s|ing)?\b/gi;
+/** "Mark PR 48 as the root cause": a bare confirm too, read the same way. */
+const AS_CAUSE = /\bas\s+(?:(?:the|a|an|one|our)\s+)?(?:confirmed\s+)?(?:(?:root|main|real|actual)\s+)?(?:cause|culprit)\b/gi;
+
+/**
+ * Words that may stand around a bare confirm: who confirms ("I", "we"), "can", "please", "is",
+ * "mark ... as", "the root cause", and the like. Any other word says what was confirmed
+ * ("deployed", "safe"), who did ("Sam", "you"), or that it hasn't happened yet ("will", "let me",
+ * "being"), so the message decides nothing.
+ */
+const CONFIRM_WORDS = new Set(
+  (
+    "i we i'm we're i've we've can please pls plz yes yep yeah yup ok okay sure go ahead so and also too then now " +
+    "just finally officially definitely actually both well it this that it's that's is was are were been has have " +
+    "'s the a as mark set record cause culprit root problem issue responsible thanks thx ty asap , & + /"
+  ).split(" "),
+);
+
+/** Words the Guide adds when it offers or asks to confirm: "Would you like me to confirm PR #48?", "Let me know if I should". */
+const OFFER_WORDS = new Set([
+  ...CONFIRM_WORDS,
+  ..."you me i'll i'd you'd will would should shall could do does want like to let know if ready for be".split(" "),
+]);
+
+/** After a bare confirm and a break, a follow-up: "PR 48 confirmed, rolling back", "Confirmed PR 48 so we're reverting". */
+const FOLLOW_UP = new Set("rolling roll back reverting revert it now we're i'm we'll i'll we i will going to asap".split(" "));
+
+/** Where a follow-up may start once the confirm is said: a comma, dash or full stop, "so", "and". */
+const BREAK = /^(?:\s-\s|[,;:.!?—–\n]|so|and|then)$/;
+
+/** Slack writes emoji as ":white_check_mark:", and "+1" is a thumbs up: neither says anything. */
+const SLACK_EMOJI = /:[a-z0-9_+'-]+:|(?<![\w+])\+1\b|\bthank you\b/gi;
+
+/** What a cause is of: "the root cause of the 5xx errors", "the cause for this incident". */
+const CAUSE_OF = /\b(cause|culprit)\s+(?:of|for)\s+((?:[\p{L}\p{N}'-]+\s*){1,4})(?=[.,;:!?)]|$)/giu;
+/** Words that end what a cause is of and say more: "the cause once the rollback recovers", "the root cause would be premature". */
+const NOT_AN_OBJECT = new Set(
+  "is was are were be been would will should could can might may must once after when until before while if unless then but which who that so and yet later pending premature not no never".split(
+    " ",
+  ),
+);
+
+/** A change kind in how the change is named: "Deploy 3f9a2c1 confirmed" may say the deploy went out. */
+const KIND_NOUN = /\b(?:deploy(?:s|ment)?|release|tag|updates?|rollout)\b/i;
+/** A command to the Guide: "confirm the timeout deploy", "mark release v1.8.0 as confirmed". */
+const COMMANDS = new Set(["confirm", "mark", "set", "record"]);
+const LEAD_INS = new Set("yes yep yeah yup ok okay sure so and then now just please pls plz actually go ahead".split(" "));
+
+/**
+ * Saying the change just before is the cause: "PR 48 was the cause", "PR 48 is our confirmed root
+ * cause", "#48 caused it", "PR 48 is to blame", "PR 48 — that's it". Not "caused no errors", or
+ * "that's it for PR 48". Counts only when not negated.
+ */
+const CAUSE_AFTER =
+  /(?:\b(?:is|was|are|were|be|been)|'s)\s+(?:(?:definitely|clearly|certainly|really|actually|indeed)\s+)?(?:(?:the|a|one|our)\s+)?(?:confirmed\s+)?(?:(?:root|main|real|actual)\s+)?(?:cause|culprit)\b|\bcaused\b(?!\s+(?:no|zero|nothing|none)\b)|\bto blame\b|\b(?:that'?s|this is) (?:it|the one)\b(?!\s*[\p{L}\p{N}])/giu;
+/** Saying the cause is the change just after: "the root cause is PR 48", "caused by PR 48". Counts only when not negated. */
+const CAUSE_BEFORE = /\b(?:root\s+)?(?:cause|culprit)\s+(?:is|was)\b|\bcaused\s+by\b/gi;
+/** What may stand between a change and the cause phrase after it: "PR 48 is definitely the cause", "PR 48 is what caused it". */
+const BETWEEN_AFTER = new Set("it itself alone definitely clearly certainly really actually indeed also too then now confirmed is was what".split(" "));
+/** What may stand between a cause phrase and the change after it: "the root cause is confirmed to be PR 48". */
+const BETWEEN_BEFORE = new Set("confirmed to be definitely clearly certainly really actually indeed now officially the our".split(" "));
+/** What may follow the change after a cause phrase: not "the cause is PR 48 not deploying". */
+const TRAILING = new Set("too then now itself alone definitely confirmed indeed actually again".split(" "));
+
+/** Words that are any sign of a cause, in the Guide's question: "Should I mark it as the cause?". */
+const CAUSE_WORD = /\b(?:cause|culprit|caused|to blame)\b/i;
+
+/**
+ * Right before a change, words that say it isn't what was confirmed: "the cause is not PR 48",
+ * "the provider rather than PR #48", "reverting PR 48 caused a second spike".
+ */
+const NOT_THIS =
+  /(?:\b(?:not|never|no|nor|than|except|besides|instead\s+of|revert(?:ing|ed)?|roll(?:ing|ed)?\s+back|rollback|undo(?:ing)?)|n't)(?:\s+(?:of|the))*\s*$/i;
 
 /** In the Guide's question, what it asked to do with a change. */
 const ASKED: Record<SuspectStatus, RegExp> = {
@@ -962,10 +1040,21 @@ export function suspectDecisionStated(
   listed: readonly SuspectedChange[],
 ): SuspectStatus | null {
   const titles = titleWords(listed);
+  // A bare "confirm" counts only when the message says nothing else, and the Guide didn't just
+  // ask to confirm something other than a cause ("Can you confirm PR #48 is deployed?").
+  let bare: boolean | undefined;
+  const confirms = () =>
+    (bare ??= confirmsOnly(message, change, listed, titles) && !askedElse(previousGuideReply, change, listed, titles));
   let stated: SuspectStatus | null = null;
-  for (const clause of decisionClauses(message)) stated = clauseDecision(clause, change, listed, titles) ?? stated;
+  for (const clause of decisionClauses(message)) {
+    const decision = clauseDecision(clause, change, listed, titles);
+    stated = (decision === "said_confirm" ? (confirms() ? "confirmed" : null) : decision) ?? stated;
+  }
   return stated ?? agreedTo(message, previousGuideReply, change, listed, titles);
 }
+
+/** A decision read from part of a message. "said_confirm" is a bare "confirm", which counts only as confirmsOnly says. */
+type Decision = SuspectStatus | "said_confirm";
 
 /** Sentences and the halves of "X but Y". A "." splits only before a space, so "v1.8.0" stays whole. */
 function decisionClauses(text: string): string[] {
@@ -981,15 +1070,32 @@ function clauseDecision(
   change: SuspectedChange,
   listed: readonly SuspectedChange[],
   titles: Map<string, string[]>,
-): SuspectStatus | null {
+): Decision | null {
+  const parts = decide(clause, listed, titles);
+  let stated: Decision | null = null;
+  // Only a mention that can't be another listed change counts for it.
+  parts?.mentions.forEach((mention, i) => {
+    if (namesOnly(mention, change)) stated = parts.decided[i] ?? stated;
+  });
+  return stated;
+}
+
+/**
+ * What a clause decides about each change it names: its mentions, the stretch each one's decision
+ * is read from, and that decision. Null for a question or a hedge.
+ */
+function decide(
+  clause: string,
+  listed: readonly SuspectedChange[],
+  titles: Map<string, string[]>,
+): { mentions: Mention[]; segments: { start: number; end: number }[]; decided: (Decision | null)[] } | null {
   if (clause.includes("?") || QUESTION_OPENER.test(clause) || HEDGES.test(clause)) return null;
   const mentions = mentionsIn(clause, listed, titles);
-  // Only a mention that can't be another listed change counts for it.
-  if (!mentions.some((mention) => namesOnly(mention, change))) return null;
-
   const masked = blanked(clause, mentions);
   const segments = segmentsOf(clause, mentions);
-  const own = segments.map(({ start, end }) => statedIn(masked.slice(start, end)));
+  const own = segments.map(({ start, end }, i) =>
+    statedIn(masked.slice(start, end), { start: mentions[i]!.start - start, end: mentions[i]!.end - start }),
+  );
   const bare = segments.map(({ start, end }) => wordsOf(masked.slice(start, end)).every((word) => BARE_WORDS.has(word)));
   const joined = (i: number) =>
     wordsOf(clause.slice(mentions[i]!.end, mentions[i + 1]!.start)).every((word) => JOINERS.has(word));
@@ -1004,22 +1110,98 @@ function clauseDecision(
   for (let i = decided.length - 2; i >= 0; i -= 1) {
     if (decided[i] === null && bare[i] && joined(i)) decided[i] = decided[i + 1] ?? null;
   }
-  let stated: SuspectStatus | null = null;
-  for (let i = 0; i < mentions.length; i += 1) {
-    if (namesOnly(mentions[i]!, change)) stated = decided[i] ?? stated;
-  }
-  return stated;
+  return { mentions, segments, decided };
 }
 
-/** The decision a stretch of text states, with the change it is about blanked out. */
-function statedIn(text: string): SuspectStatus | null {
+/**
+ * The decision a stretch of text states, with the change it is about blanked out at `at`. A cause
+ * phrase counts only next to the change (see namesCause), and nothing confirms a change that has
+ * "not", "rather than" or "reverting" right before it.
+ */
+function statedIn(text: string, at: { start: number; end: number }): Decision | null {
   if (NOT_RULED_OUT.test(text)) return "suspected";
   if (NOT_IT.test(text)) return "ruled_out";
   const said = (pattern: RegExp) => [...text.matchAll(pattern)].some((match) => !negated(text, match.index));
   if (said(RULE_OUT)) return "ruled_out";
   if (said(REOPEN)) return "suspected";
-  if (said(CONFIRM)) return "confirmed";
-  return null;
+  if (NOT_THIS.test(text.slice(0, at.start))) return null;
+  if (namesCause(text, at)) return "confirmed";
+  return said(CONFIRM) || said(AS_CAUSE) ? "said_confirm" : null;
+}
+
+/**
+ * Whether the text says the change at `at` is the cause, with nothing between them: "PR 48 was
+ * the cause", "#48 caused it", "the root cause is confirmed to be PR 48". Not "Root cause was the
+ * provider and PR 48 just exposed it" or "Only PR 48 went out today and that's it".
+ */
+function namesCause(text: string, at: { start: number; end: number }): boolean {
+  const unnegated = (pattern: RegExp) => [...text.matchAll(pattern)].filter((match) => !negated(text, match.index));
+  const onlyWords = (stretch: string, allowed: Set<string>) => wordsOf(stretch).every((word) => allowed.has(word));
+  return (
+    unnegated(CAUSE_AFTER).some((match) => match.index >= at.end && onlyWords(text.slice(at.end, match.index), BETWEEN_AFTER)) ||
+    unnegated(CAUSE_BEFORE).some((match) => {
+      const end = match.index + match[0].length;
+      return end <= at.start && onlyWords(text.slice(end, at.start), BETWEEN_BEFORE) && onlyWords(text.slice(at.end), TRAILING);
+    })
+  );
+}
+
+/**
+ * Whether a bare "confirm" about `change` is all the message says. With the changes blanked out,
+ * and leaving out what it decides about other changes ("rule out commit 3f9a2c1"), every word must
+ * stand around the confirm ("Yes, PR 48 is confirmed", "please confirm PR 48 as the root cause of
+ * the 5xx errors") or, after a break once the confirm is said, be a follow-up ("PR 48 confirmed,
+ * rolling back"). So "I confirmed PR #48, it's safe", "Sam, please confirm PR 48" and "Confirmed PR
+ * 48 and commit 3f9a2c1 both went out at 10:02" decide nothing. Neither do "Deploy 3f9a2c1
+ * confirmed" or "the timeout deploy is confirmed": a change named as a deploy or release is
+ * confirmed only by a command ("confirm deploy 3f9a2c1", "mark the timeout deploy as confirmed").
+ */
+function confirmsOnly(
+  message: string,
+  change: SuspectedChange,
+  listed: readonly SuspectedChange[],
+  titles: Map<string, string[]>,
+): boolean {
+  const kept: string[] = [];
+  let kindNamed = false;
+  for (const clause of decisionClauses(message)) {
+    const parts = decide(clause, listed, titles);
+    const mentions = parts?.mentions ?? mentionsIn(clause, listed, titles);
+    let text = blanked(clause, mentions);
+    parts?.decided.forEach((decision, i) => {
+      if (decision === null || decision === "said_confirm") return;
+      const { start, end } = parts.segments[i]!;
+      text = text.slice(0, start) + " ".repeat(end - start) + text.slice(end);
+    });
+    for (const mention of mentions) {
+      if (!mention.urls.includes(change.url)) continue;
+      kindNamed ||= KIND_NOUN.test(clause.slice(mention.start, mention.end));
+      text = text.slice(0, mention.start) + "\u0000" + text.slice(mention.start + 1);
+    }
+    kept.push(text.replace(CAUSE_OF, causeOf));
+  }
+  const tokens = kept.join(" . ").replace(SLACK_EMOJI, " ").toLowerCase().match(/\u0000|[\p{L}\p{N}']+|\s-\s|[,;:.!?—–\n]/gu) ?? [];
+
+  let confirmed = false;
+  let named = false;
+  let followUp = false;
+  // The first word after "yes", "please" and the like, to tell a command from a statement.
+  let first: string | undefined;
+  for (const token of tokens) {
+    if (first === undefined && !BREAK.test(token) && !LEAD_INS.has(token)) first = token;
+    if (token === "\u0000") named = true;
+    else if (BREAK.test(token)) followUp ||= confirmed && named;
+    else if (/^(?:confirm(?:ed|s|ing)?|cause|culprit)$/.test(token)) confirmed = true;
+    else if (!CONFIRM_WORDS.has(token) && !(followUp && FOLLOW_UP.has(token))) return false;
+  }
+  if (kindNamed && !COMMANDS.has(first ?? "")) return false;
+  return confirmed && named;
+}
+
+/** "cause of the 5xx errors" reads as "cause", but not "cause of the outage would be premature". */
+function causeOf(phrase: string, noun: string, object: string): string {
+  const words = object.trim().toLowerCase().split(/\s+/);
+  return words.some((word) => NOT_AN_OBJECT.has(word) || word.endsWith("n't")) ? phrase : noun;
 }
 
 /**
@@ -1058,7 +1240,9 @@ function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Ma
     for (let at = text.indexOf(change.url); change.url && at >= 0; at = text.indexOf(change.url, at + 1)) {
       // Only the whole link: ".../pull/4" isn't the start of ".../pull/48".
       if (/^\.?\w/.test(text.slice(at + change.url.length))) continue;
-      links.push({ start: at, end: at + change.url.length, urls: [change.url] });
+      // The rest of the link is part of it: ".../pull/48/files".
+      const rest = /^[/?#][^\s,;)]*/.exec(text.slice(at + change.url.length))?.[0].length ?? 0;
+      links.push({ start: at, end: at + change.url.length + rest, urls: [change.url] });
     }
   }
   const found: Mention[] = [];
@@ -1154,7 +1338,8 @@ function titleWords(listed: readonly SuspectedChange[]): Map<string, string[]> {
 /**
  * A plain "yes" right after the Guide named only this change and asked one thing about it ("Should
  * I confirm PR #48 as a cause?"): what it asked. Not when the question offered a choice ("confirm
- * it or rule it out?"), named the change in a way that could be another ("PR #48" with two
+ * it or rule it out?"), asked to confirm something other than a cause ("Can you confirm PR #48 is
+ * deployed?"), named the change in a way that could be another ("PR #48" with two
  * repositories' PR #48 listed), or the answer hedges, negates or asks back. What it asked is read
  * with the changes blanked out, so "v1.8.0" doesn't split a sentence and a repository's words
  * aren't read as the question.
@@ -1172,11 +1357,68 @@ function agreedTo(
   const named = mentionsIn(question, listed, titles);
   if (!named.some((mention) => namesOnly(mention, change))) return null;
   if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
-  const asked = sentences(blanked(question, named))
-    .filter((sentence) => sentence.asks || /\blet me know\b/i.test(sentence.text))
-    .map((sentence) => sentence.text)
-    .join(" ");
+  const asking = askingIn(question, named, change);
+  const asked = asking.map((sentence) => sentence.text).join(" ");
   if (/\bor\b/i.test(asked)) return null;
-  const what = (Object.keys(ASKED) as SuspectStatus[]).filter((status) => ASKED[status].test(asked));
+  const what = (Object.keys(ASKED) as SuspectStatus[]).filter(
+    (status) => ASKED[status].test(asked) && (status !== "confirmed" || asking.some((sentence) => sentence.about === "cause")),
+  );
   return what.length === 1 ? what[0]! : null;
+}
+
+/**
+ * Whether the Guide's last reply asked something about `change` other than whether it is a cause
+ * ("Can you confirm PR #48 is deployed?", "Did PR #48 reach production?"), and nothing about a
+ * cause: then "PR 48 confirmed" answers that question.
+ */
+function askedElse(
+  reply: string,
+  change: SuspectedChange,
+  listed: readonly SuspectedChange[],
+  titles: Map<string, string[]>,
+): boolean {
+  const question = plain(reply);
+  const named = mentionsIn(question, listed, titles);
+  if (!named.some((mention) => mention.urls.includes(change.url))) return false;
+  const asking = askingIn(question, named, change);
+  return asking.some((sentence) => sentence.about === "else") && !asking.some((sentence) => sentence.about === "cause");
+}
+
+/**
+ * The Guide's sentences that ask something ("?", or "let me know"), with the changes blanked out,
+ * each with what it asks about `change` (see askedOf).
+ */
+function askingIn(question: string, named: Mention[], change: SuspectedChange): { text: string; about: "cause" | "else" | null }[] {
+  return [...blanked(question, named).matchAll(/[^.!?;\n]+[.!?;\n]*/g)]
+    .filter(([text]) => text.includes("?") || /\blet me know\b/i.test(text))
+    .map(({ 0: text, index }) => {
+      const inside = named.filter((mention) => mention.start >= index && mention.start < index + text.length);
+      const at = inside.filter((mention) => mention.urls.includes(change.url)).map((mention) => mention.start - index);
+      return { text, about: askedOf(text, at, inside.length > at.length) };
+    });
+}
+
+/**
+ * What one of the Guide's asking sentences asks about the change it names at `at`: to confirm it
+ * as a cause ("Should I confirm PR #48?", "Want me to mark it as the cause?", "Was PR #48 the
+ * cause?"), or something else ("Can you confirm PR #48 is deployed?", "Did PR #48 reach
+ * production?", "Is the cause the provider rather than PR #48?"). Null when it asks about
+ * something or someone else, or to rule the change out or reopen it. A bare "Can you confirm?" or
+ * "confirm it" may point back at a statement about anything ("PR #48 went live at 10:02. Can you
+ * confirm?"), so it asks about a cause only with "as a cause".
+ */
+function askedOf(sentence: string, at: number[], others: boolean): "cause" | "else" | null {
+  if (at.some((index) => NOT_THIS.test(sentence.slice(0, index)))) return "else";
+  const confirm = sentence.search(/\bconfirm/i);
+  if (confirm >= 0) {
+    // A lead-in before a comma isn't part of the request: "Given the timing, should I confirm PR #48?"
+    const from = sentence.lastIndexOf(",", confirm) + 1;
+    const part = sentence.slice(from);
+    const words = wordsOf(part.replace(SLACK_EMOJI, " ").replace(CAUSE_OF, causeOf).replace(CONFIRM_FORMS, " "));
+    const only = words.every((word) => OFFER_WORDS.has(word));
+    if (only && (at.some((index) => index >= from) || CAUSE_WORD.test(part))) return "cause";
+    return at.length > 0 || (only && !others) ? "else" : null;
+  }
+  if (CAUSE_WORD.test(sentence)) return at.length > 0 || /\b(?:it|that|this)\b/i.test(sentence) ? "cause" : null;
+  return at.length > 0 && !Object.values(ASKED).some((asks) => asks.test(sentence)) ? "else" : null;
 }
