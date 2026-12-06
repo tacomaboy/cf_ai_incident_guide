@@ -1,37 +1,199 @@
-/**
- * Workers Logs (#19): POST …/workers/observability/telemetry/query, the only per-Worker source of
- * the request path and HTTP status on workers.dev.
- * - Series (fallback, plan 1.2): `view: "calculations"`, grouped by `$workers.outcome` (string)
- *   and `$workers.event.response.status` (number); failed means an outcome other than "ok" or a
- *   status of 500 or more. `granularity` is the minutes in the window.
- * - Paths: grouped by `$workers.event.request.path` and status, `chartType: "aggregate"`.
- * - Exceptions: `view: "events"`, `limit: 20`, filtered on `$metadata.error exists`; the top 3
- *   distinct messages, redacted with redactLogText.
- * `$metadata.service eq <worker>` is always the first filter, and `timeframe` is in milliseconds.
- * A `sampleInterval` above 1 marks the numbers sampled.
- */
-import type { Breakdown, CloudflareClient, MetricSeries, ReadWindow, TelemetryQueryBody } from "./types";
+import { redactLogText } from "./findings";
+import {
+  TELEMETRY_KEYS,
+  TELEMETRY_QUERY_IDS,
+  type Breakdown,
+  type CloudflareClient,
+  type ExceptionSample,
+  type MetricSeries,
+  type MinuteBucket,
+  type PathStat,
+  type ReadWindow,
+  type TelemetryAggregate,
+  type TelemetryCalculation,
+  type TelemetryEvent,
+  type TelemetryFilter,
+  type TelemetryQueryBody,
+  type TelemetryQueryResponse,
+} from "./types";
 
-export async function readLogSeries(_client: CloudflareClient, _window: ReadWindow): Promise<MetricSeries> {
-  throw new Error("not built: #19 WP2");
+const MINUTE_MS = 60_000;
+const COUNT_ALIAS = "requests";
+
+function timeframe({ from, to }: ReadWindow): TelemetryQueryBody["timeframe"] {
+  return { from: Date.parse(from), to: Date.parse(to) };
+}
+
+function serviceFilter(worker: string): TelemetryFilter {
+  return { key: TELEMETRY_KEYS.service, operation: "eq", type: "string", value: worker };
+}
+
+/** Granularity is the number of buckets, so one bucket per minute uses the window length. */
+export function seriesBody(window: ReadWindow): TelemetryQueryBody {
+  const range = timeframe(window);
+  return {
+    queryId: TELEMETRY_QUERY_IDS.series,
+    timeframe: range,
+    view: "calculations",
+    chartType: "timeseries",
+    granularity: Math.max(1, Math.ceil((range.to - range.from) / MINUTE_MS)),
+    limit: 2000,
+    parameters: {
+      filters: [serviceFilter(window.worker)],
+      calculations: [{ operator: "count", alias: COUNT_ALIAS }],
+      groupBys: [
+        { type: "string", value: TELEMETRY_KEYS.outcome },
+        { type: "number", value: TELEMETRY_KEYS.status },
+      ],
+    },
+  };
+}
+
+export function pathsBody(window: ReadWindow): TelemetryQueryBody {
+  return {
+    queryId: TELEMETRY_QUERY_IDS.paths,
+    timeframe: timeframe(window),
+    view: "calculations",
+    chartType: "aggregate",
+    limit: 2000,
+    parameters: {
+      filters: [serviceFilter(window.worker)],
+      calculations: [{ operator: "count", alias: COUNT_ALIAS }],
+      groupBys: [
+        { type: "string", value: TELEMETRY_KEYS.path },
+        { type: "number", value: TELEMETRY_KEYS.status },
+      ],
+      orderBy: { value: COUNT_ALIAS, order: "desc" },
+    },
+  };
+}
+
+export function exceptionsBody(window: ReadWindow): TelemetryQueryBody {
+  return {
+    queryId: TELEMETRY_QUERY_IDS.exceptions,
+    timeframe: timeframe(window),
+    view: "events",
+    limit: 20,
+    parameters: {
+      filters: [serviceFilter(window.worker), { key: TELEMETRY_KEYS.error, operation: "exists", type: "string" }],
+    },
+  };
+}
+
+function calculation(response: TelemetryQueryResponse): TelemetryCalculation | undefined {
+  const values = response?.result?.calculations;
+  if (!Array.isArray(values)) return undefined;
+  return values.find((value) => value?.alias === COUNT_ALIAS) ??
+    values.find((value) => typeof value?.calculation === "string" && value.calculation.toLowerCase() === "count") ??
+    (values.length === 1 ? values[0] : undefined);
+}
+
+function group(row: TelemetryAggregate, key: string): unknown {
+  return Array.isArray(row?.groups) ? row.groups.find((entry) => entry?.key === key)?.value : undefined;
+}
+
+function httpStatus(row: TelemetryAggregate): number | undefined {
+  const raw = group(row, TELEMETRY_KEYS.status);
+  const status = typeof raw === "string" && /^\d{3}$/.test(raw) ? Number(raw) : raw;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100) return status;
+}
+
+function nonnegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** Cloudflare's count already estimates matched events. */
+function matchingEvents(row: TelemetryAggregate): number | undefined {
+  if (nonnegative(row?.count)) return row.count;
+  if (nonnegative(row?.value)) return row.value;
+}
+
+export async function readLogSeries(client: CloudflareClient, window: ReadWindow): Promise<MetricSeries> {
+  const body = seriesBody(window);
+  const response = await client.telemetry<TelemetryQueryResponse>("query", body);
+  const series = calculation(response)?.series;
+  const { from, to } = body.timeframe;
+  const minutes = new Map<number, MinuteBucket>();
+  let sampled = false;
+  for (const slice of Array.isArray(series) ? series : []) {
+    const time = slice?.time;
+    const at = typeof time === "number" ? time : typeof time === "string" ? Date.parse(time) : Number.NaN;
+    if (!(at >= from && at < to) || !Array.isArray(slice?.data)) continue;
+    const start = Math.floor(at / MINUTE_MS) * MINUTE_MS;
+    const bucket = minutes.get(start) ?? { minute: new Date(start).toISOString(), requests: 0, failed: 0 };
+    for (const row of slice.data) {
+      const requests = matchingEvents(row);
+      const outcome = group(row, TELEMETRY_KEYS.outcome);
+      const status = httpStatus(row);
+      const hasOutcome = typeof outcome === "string" && outcome.length > 0;
+      if (requests === undefined || (!hasOutcome && status === undefined)) continue;
+      bucket.requests += requests;
+      if ((hasOutcome && outcome !== "ok") || (status !== undefined && status >= 500)) bucket.failed += requests;
+      if (nonnegative(row.sampleInterval) && row.sampleInterval > 1) sampled = true;
+      minutes.set(start, bucket);
+    }
+  }
+  const buckets = [...minutes.values()].sort((a, b) => a.minute.localeCompare(b.minute));
+  return { ...window, source: "logs", buckets, sampled };
+}
+
+function pathStats(aggregates: TelemetryAggregate[] | undefined) {
+  const paths = new Map<string, PathStat>();
+  const statuses = new Map<number, number>();
+  for (const row of Array.isArray(aggregates) ? aggregates : []) {
+    const requests = matchingEvents(row);
+    if (requests === undefined) continue;
+    const status = httpStatus(row);
+    if (status !== undefined) statuses.set(status, (statuses.get(status) ?? 0) + requests);
+    const path = group(row, TELEMETRY_KEYS.path);
+    if (typeof path !== "string" || !path) continue;
+    const stat = paths.get(path) ?? { path, requests: 0, failed: 0 };
+    stat.requests += requests;
+    if (status !== undefined && status >= 500) stat.failed += requests;
+    paths.set(path, stat);
+  }
+  return {
+    paths: [...paths.values()],
+    statuses: [...statuses].map(([status, requests]) => ({ status: String(status), requests, source: "logs" as const })),
+  };
+}
+
+function exceptionSamples(events: TelemetryEvent[] | undefined): ExceptionSample[] {
+  const messages = new Map<string, { count: number; versions: Set<string> }>();
+  for (const event of Array.isArray(events) ? events.slice(0, 20) : []) {
+    const { error, message } = event?.$metadata ?? {};
+    const text = typeof error === "string" && error.trim() ? error : message;
+    if (typeof text !== "string" || !text.trim()) continue;
+    const redacted = redactLogText(text.trim());
+    if (!redacted) continue;
+    const sample = messages.get(redacted) ?? { count: 0, versions: new Set<string>() };
+    sample.count += 1;
+    const version = event?.$workers?.scriptVersion?.id;
+    if (typeof version === "string" && version) sample.versions.add(version);
+    messages.set(redacted, sample);
+  }
+  return [...messages].sort((a, b) => b[1].count - a[1].count).slice(0, 3).map(([message, { count, versions }]) => {
+    const [versionId] = versions;
+    return { message, count, ...(versions.size === 1 ? { versionId } : {}) };
+  });
 }
 
 export async function readLogScope(
-  _client: CloudflareClient,
-  _window: ReadWindow,
+  client: CloudflareClient,
+  window: ReadWindow,
 ): Promise<Pick<Breakdown, "paths" | "statuses" | "exceptions" | "versions" | "missing">> {
-  throw new Error("not built: #19 WP2");
-}
-
-/** The series query's body; exported for the drift test against scripts/check-cloudflare.mjs. */
-export function seriesBody(_window: ReadWindow): TelemetryQueryBody {
-  throw new Error("not built: #19 WP2");
-}
-
-export function pathsBody(_window: ReadWindow): TelemetryQueryBody {
-  throw new Error("not built: #19 WP2");
-}
-
-export function exceptionsBody(_window: ReadWindow): TelemetryQueryBody {
-  throw new Error("not built: #19 WP2");
+  const [pathRead, eventRead] = await Promise.allSettled([
+    client.telemetry<TelemetryQueryResponse>("query", pathsBody(window)),
+    client.telemetry<TelemetryQueryResponse>("query", exceptionsBody(window)),
+  ]);
+  if (pathRead.status === "rejected" && eventRead.status === "rejected") throw pathRead.reason;
+  const aggregates = pathRead.status === "fulfilled" ? calculation(pathRead.value)?.aggregates : undefined;
+  const events = eventRead.status === "fulfilled" ? eventRead.value?.result?.events?.events : undefined;
+  const { paths, statuses } = pathStats(aggregates);
+  const missing: string[] = [];
+  if (!Array.isArray(aggregates) || (aggregates.length && !paths.length)) missing.push("paths");
+  if (!Array.isArray(aggregates) || (aggregates.length && !statuses.length)) missing.push("statuses");
+  if (!Array.isArray(events)) missing.push("exceptions");
+  // Sampled exception events can name a version but cannot supply version traffic totals.
+  return { paths, statuses, exceptions: exceptionSamples(events), versions: [], missing };
 }

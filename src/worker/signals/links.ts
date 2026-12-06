@@ -12,6 +12,24 @@ import type { CloudflareTarget, DashboardLinks } from "./types";
 export const SIMULATED_FIXTURE_URL =
   "https://github.com/tacomaboy/cf_ai_incident_guide/blob/main/src/worker/signals/fixtures/checkout-5xx.json";
 
-export function dashboardLinks(_target: CloudflareTarget): DashboardLinks {
-  throw new Error("not built: #19 WP5");
+export function dashboardLinks(target: CloudflareTarget): DashboardLinks {
+  if (target.source === "simulated") {
+    return {
+      metrics: SIMULATED_FIXTURE_URL,
+      logs: SIMULATED_FIXTURE_URL,
+      deployments: SIMULATED_FIXTURE_URL,
+      auditLog: SIMULATED_FIXTURE_URL,
+      workers: SIMULATED_FIXTURE_URL,
+    };
+  }
+  const dashboard = "https://dash.cloudflare.com";
+  const worker = `${dashboard}/${encodeURIComponent(target.accountId)}/workers/services/view/${encodeURIComponent(target.worker)}/production`;
+  const account = `${dashboard}/?to=/:account`;
+  return {
+    metrics: `${worker}/metrics`,
+    logs: `${account}/workers-and-pages/observability`,
+    deployments: `${worker}/deployments`,
+    auditLog: `${account}/audit-log`,
+    workers: `${account}/workers-and-pages`,
+  };
 }
