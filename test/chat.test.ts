@@ -243,6 +243,56 @@ describe("changes worth a look (#17)", () => {
     expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Ana" });
   });
 
+  it("moves the status and adds action items only when the person said so (#53)", async () => {
+    fakeWorkersAI([
+      { text: "Which service is it?" },
+      // As in testing on 2026-12-05: identified on a timing match, then monitoring and a rollback
+      // item on a turn that only confirmed the cause.
+      { calls: [{ name: "set_status", args: { status: "identified" } }] },
+      { text: "PR #48 landed 2 minutes before the start." },
+      { calls: [{ name: "mark_suspect", args: { change: "PR #48", status: "confirmed" } }] },
+      { calls: [{ name: "set_status", args: { status: "monitoring" } }] },
+      { calls: [{ name: "add_action_item", args: { text: "Roll back PR #48" } }] },
+      { text: "Should I set the status to identified?" },
+      { calls: [{ name: "set_status", args: { status: "identified" } }] },
+      { text: "Done." },
+      { calls: [{ name: "set_status", args: { status: "monitoring" } }] },
+      { text: "Watching." },
+      { calls: [{ name: "add_action_item", args: { text: "Raise the payment provider timeout back to 10s", owner: "Sam" } }] },
+      { text: "Added." },
+    ]);
+    const id = newId();
+    await withSuspects(id);
+
+    const linesUp = await chat(id, "PR #48 lines up with when it started", { author: "Sam" });
+    expect(linesUp.body).toContain("Nobody said the cause is known.");
+    expect((await record(id)).status).toBe("investigating");
+
+    const confirmed = await chat(id, "Confirm PR #48 as the cause, the timeout change broke payments", { author: "Sam" });
+    expect(confirmed.body).toContain("Sam confirmed PR #48 as a cause.");
+    expect(confirmed.body).toContain("Nobody said a fix, rollback or mitigation is in place.");
+    expect(confirmed.body).toContain("Nobody named follow-up work.");
+    const afterConfirm = await record(id);
+    expect(afterConfirm.suspectedChanges[0]).toMatchObject({ status: "confirmed" });
+    expect(afterConfirm).toMatchObject({ status: "investigating", actionItems: [] });
+    expect(afterConfirm.mitigatedAt).toBeUndefined();
+    expect(afterConfirm.timeline.filter((entry) => entry.kind === "status")).toEqual([]);
+
+    // "yes" to the Guide's question about that move is the person saying so.
+    await chat(id, "yes", { author: "Sam" });
+    expect((await record(id)).status).toBe("identified");
+
+    await chat(id, "Rolled back PR #48, errors stopped", { author: "Sam" });
+    const mitigated = await record(id);
+    expect(mitigated.status).toBe("monitoring");
+    expect(mitigated.mitigatedAt).toBeDefined();
+
+    await chat(id, "Follow-up for Sam: raise the payment provider timeout back to 10s", { author: "Ana" });
+    expect((await record(id)).actionItems).toEqual([
+      expect.objectContaining({ text: "Raise the payment provider timeout back to 10s", owner: "Sam", done: false }),
+    ]);
+  });
+
   it("asks for the service before checking recent changes", async () => {
     fakeWorkersAI([
       { text: "Which service is it?" },

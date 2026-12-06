@@ -1120,3 +1120,267 @@ function agreedTo(
   const what = (Object.keys(ASKED) as SuspectStatus[]).filter((status) => ASKED[status].test(asked));
   return what.length === 1 ? what[0]! : null;
 }
+
+// ---- Status and follow-up work (#53) ----
+
+/**
+ * The statuses only a person's statement may move the incident to: identified says the cause is
+ * known, and the first move to monitoring is the mitigation time the postmortem reports. Moving
+ * back to investigating claims neither, so it needs no statement (see docs/DESIGN.md).
+ */
+export const STATED_STATUSES = ["identified", "monitoring"] as const;
+export type StatedStatus = (typeof STATED_STATUSES)[number];
+
+/** A sentence that asks even without a question mark: "Is the fix out", "What caused it". */
+const ASKS_OPENER =
+  /^\s*(?:is|are|was|were|could|would|should|did|does|do|has|have|had|might|may|will|can(?!\s+confirm)|what|why|how|which|who|where)\b/i;
+
+/** A request to the Guide phrased as a question: "Can you move it to monitoring?", "Please add a follow-up?". */
+const REQUEST_OPENER = /^\s*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+)/i;
+
+/**
+ * Words that make a statement tentative: "maybe", "I think", "looks like", "might". Unlike HEDGES,
+ * "check" and "look at" aren't here: "Rolled back, let me check the graphs" still says it is rolled back.
+ */
+const TENTATIVE =
+  /\b(?:maybe|might|may|could|possibly|probably|perhaps|likely|unlikely|potentially|presumably|hopefully|apparently|supposedly|not sure|unsure|i think|i guess|i suspect|i believe|i wonder|wondering|seems?|looks like|appears?)\b/i;
+
+/** Words that put a statement off until something happens: "if the rollback works", "once the fix is out". */
+const CONDITION = /\b(?:if|unless|until|till|once|when|whenever|as soon as|in case|assuming|provided)\b/i;
+
+/** "When" or "once" telling what happened rather than setting a condition: "errors stopped when we rolled back". */
+const PAST_WHEN = /\b(?:when|once)\s+(?:we|i|they|you|he|she|someone|somebody)\s+\w+ed\b/gi;
+
+/** Words before a statement that say it is still to come: "we'll have the fix deployed", "about to". */
+const INTENT =
+  /\b(?:will|won't|shall|should|would|going to|gonna|about to|plan(?:ning)? to|wants? to|needs? to|have to|has to|let's|let me|try(?:ing)? to|waiting|wait for|soon)\b|'ll\b|'d\b/i;
+
+/** Where one clause of a sentence ends and the next begins. */
+const STATUS_CLAUSE_BREAK = /[,;]|\s[-–—]\s|[–—]|\b(?:but|because|since|though|although|while)\b/i;
+
+/**
+ * The clauses of a message that can state something. A sentence that asks ("?", "Is the fix out",
+ * "What caused it") states nothing, nor does one that opens with a hedge ("I think …", "Maybe …")
+ * or, when `conditions`, with a condition ("If the rollback works, …"). A request to the Guide
+ * phrased as a question ("Can you move it to monitoring?") is returned apart, without its "can you",
+ * for the moves and items it asks for by name.
+ */
+function statedClauses(text: string, { conditions }: { conditions: boolean }): { clauses: string[]; requests: string[] } {
+  const clauses: string[] = [];
+  const requests: string[] = [];
+  for (const sentence of sentences(text)) {
+    const body = sentence.text.replace(/[.!?;\n]+$/, "").trim();
+    if (!body) continue;
+    if (sentence.asks || ASKS_OPENER.test(body)) {
+      const request = body.match(REQUEST_OPENER);
+      if (request) requests.push(...body.slice(request[0].length).split(STATUS_CLAUSE_BREAK));
+      continue;
+    }
+    if (TENTATIVE.test(body.split(STATUS_CLAUSE_BREAK)[0]!.split(/\s+/).slice(0, 3).join(" "))) continue;
+    if (conditions && /^\s*(?:if|unless|once|when|whenever|until|as soon as|in case|assuming|provided)\b/i.test(body) && !opensWithPastWhen(body)) {
+      continue;
+    }
+    clauses.push(...body.split(STATUS_CLAUSE_BREAK));
+  }
+  return { clauses: clauses.map((clause) => clause.trim()).filter(Boolean), requests: requests.map((clause) => clause.trim()).filter(Boolean) };
+}
+
+function opensWithPastWhen(text: string): boolean {
+  return [...text.matchAll(PAST_WHEN)].some((match) => match.index === text.search(/\S/));
+}
+
+/** "When" asking for a time rather than setting a condition: "when did it take effect?". */
+const ASKS_WHEN = /\bwhen\s+(?:did|does|do|was|were|is|are|will|would|can|could|should|has|have|had)\b/gi;
+
+/** Whether a clause sets a condition on what it says, "when we rolled back" and "when did it" aside. */
+function hasCondition(clause: string): boolean {
+  return CONDITION.test(clause.replace(PAST_WHEN, " ").replace(ASKS_WHEN, " "));
+}
+
+/**
+ * Whether a clause states what `patterns` match: not tentative, not on a condition, the match not
+ * negated ("haven't rolled back"), and, when `intent`, not something still to come ("we'll have the
+ * fix deployed").
+ */
+function statesIn(clause: string, patterns: readonly RegExp[], { intent }: { intent: boolean }): boolean {
+  if (TENTATIVE.test(clause) || hasCondition(clause)) return false;
+  return patterns.some((pattern) =>
+    [...clause.matchAll(pattern)].some(
+      (match) => !negated(clause, match.index) && !(intent && INTENT.test(clause.slice(0, match.index))),
+    ),
+  );
+}
+
+/** Things that fix or mitigate: "the fix", "a hotfix", "the rollback", "the revert". */
+const FIX_NOUNS = "fix|hotfix|patch|rollback|roll-back|revert|mitigation|workaround|failover";
+
+/** Saying a fix, rollback or mitigation is in place or took effect, or that the errors stopped. */
+const MITIGATED: readonly RegExp[] = [
+  // "rolled back", "rolled PR 48 back", "reverted PR 48", "failed over", "mitigated"
+  /\brolled\s+(?:[\w#'-]+\s+){0,3}?back\b|\breverted\b|\bfailed\s+over\b|\bmitigated\b/gi,
+  // "deployed the fix", "pushed a hotfix", "shipped the revert"
+  new RegExp(
+    `\\b(?:deployed|shipped|pushed|released|applied|rolled out|landed|merged)\\s+(?:[\\w#'-]+\\s+){0,3}?(?:${FIX_NOUNS})(?:es|s)?\\b`,
+    "gi",
+  ),
+  // "the fix is out", "rollback is done", "mitigation is in place", "the revert has landed", "fix deployed"
+  new RegExp(
+    `\\b(?:${FIX_NOUNS})(?:es|s)?(?:(?:\\s+(?:is|are|was|were|has been|have been|got)|'s)\\s+(?:now\\s+|already\\s+|finally\\s+|fully\\s+)?` +
+      `(?:out|in(?!\\s+(?:progress|review|the\\b|a\\b|an\\b|flight|testing|staging|ci\\b|\\d))|live|deployed|done|complete|completed|finished|shipped|merged|applied|rolled out|released|working|holding)` +
+      `|\\s+(?:has|have|had)\\s+(?:now\\s+|already\\s+)?(?:finished|completed|landed|worked|gone out|shipped|taken effect|kicked in|deployed|rolled out)` +
+      `|\\s+(?:now\\s+)?(?:done|complete|completed|finished|deployed|shipped|applied|live|landed|worked|took effect|kicked in))\\b` +
+      `(?!\\s+to\\s+(?:staging|dev|test|canary|preview))`,
+    "gi",
+  ),
+  // "disabled the flag", "turned off the new feature"
+  /\b(?:disabled|turned off|switched off|flipped|killed)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:flag|feature|toggle|kill switch)\b/gi,
+  // "errors stopped", "error rate is back to normal", "5xx dropped to zero", "checkout recovered"
+  /\b(?:errors?|error rate|5xxs?|500s|failures?|timeouts?)\s+(?:have\s+|has\s+|are\s+|is\s+)?(?:now\s+|already\s+|finally\s+|all\s+)?(?:stopped|gone|cleared|subsided|recovered|disappeared|went away|dropped (?:to|back)|back to|down to (?:zero|0|nothing|baseline|normal))\b|\bback to (?:normal|baseline)\b|\brecovered\b|\bworking again\b/gi,
+];
+
+/** Saying the fix hasn't worked: "the rollback didn't help", "errors are still happening". Nothing is in place yet. */
+const NOT_WORKING =
+  /\b(?:didn't|did not|doesn't|does not|hasn't|has not|haven't|have not|isn't|is not|wasn't|was not)\s+(?:help|work|fix|change|stop|improve|recover|make a difference)|\bstill\s+(?:fail|error|broken|down|seeing|getting|happen|timing out|throw|spik|high|elevated|5\d\d)|\b(?:errors?|failures?|5xxs?|500s|timeouts?)\s+(?:continue|persist|keep|are still|is still|(?:came|are|is) back(?!\s+(?:to|down)\b))|\bno (?:change|improvement|difference|effect)\b/i;
+
+/** Saying the cause is known: "PR 48 was the cause", "caused by", "found it", "the timeout change broke payments". */
+const CAUSE_KNOWN: readonly RegExp[] = [
+  // "PR 48 was the cause", "confirm PR 48 as the root cause", "that's the cause"
+  /(?:\b(?:is|was|are|were|been|as)|'s)\s+(?:(?:definitely|clearly|certainly|really|actually|indeed)\s+)?(?:(?:the|a|one|our)\s+)?(?:(?:root|main|real|actual)\s+)?cause\b/gi,
+  // "the cause is the timeout change", "root cause: PR 48"
+  /\bcause\s*(?:is|was|:|=)\s*(?!(?:still\s+)?(?:unknown|unclear|not\b|n't|a mystery|tbd|being|under|uncertain|undetermined))/gi,
+  // "PR 48 caused it", "caused by the timeout change", "the culprit", "to blame"
+  /\bcaused\b|\bculprit\b|\bto blame\b/gi,
+  // "the timeout change broke payments", "PR 48 broke checkout"
+  /\b(?:change|deploy|deployment|pr|commit|release|config|update|merge|migration|patch|\d+)\s+broke\b/gi,
+  // "found it", "found the bug", "identified the cause", "tracked it down", "we know why"
+  /\bfound\s+(?:it\b|the\s+(?:root\s+)?(?:cause|culprit|bug|problem|issue|regression)\b)|\bidentified\s+(?:the\s+)?(?:root\s+)?(?:cause|culprit|problem|issue|bug)\b|\b(?:tracked|pinned|nailed)\s+(?:it\s+)?down\b|\b(?:root\s+)?cause\s+(?:is\s+|has been\s+)?(?:identified|found|known|confirmed)\b|\b(?:we|i)\s+(?:now\s+)?know\s+(?:why|what\s+(?:it\s+is|caused|broke|happened)|the\s+(?:root\s+)?cause)\b/gi,
+];
+
+/** A clause about ruling something out, or still looking: "rule out PR 48 as the cause", "no idea what caused it". */
+const CAUSE_UNKNOWN =
+  /\brul(?:e|ed|es|ing)\s+(?:\S+\s+){0,4}?out\b|\bunrelated\b|\bred herring\b|\beliminat\w*|\bexclud\w*|\bunknown\b|\bunclear\b|\bno idea\b|\bnot (?:yet )?(?:known|clear)\b|\bfigur(?:e|ing) out\b|\b(?:look|looking|search|searching|hunt|hunting)\s+(?:for|into)\b|\btrying to\b|\binvestigat\w*|\bnarrow(?:ing)?\s+(?:it\s+)?down\b/i;
+
+/**
+ * Asking for a status by name: "move it to monitoring", "set the status to identified", "status:
+ * monitoring", "we're in monitoring".
+ */
+const MOVE_TO =
+  /\b(?:move|moved|moving|set|change|changed|switch|switched|put|mark|marked|update|updated|flip|go|going|bump)\b(?:\s+[\w']+){0,4}?\s+(?:to|as|into|in)\s+(?:the\s+)?(?:status\s+)?["']?(identified|monitoring)\b|\bstatus\s*(?:is|to|:|=|->|→|of)\s*["']?(identified|monitoring)\b|\b(?:we're|we are|it's|it is|now)\s+in\s+(identified|monitoring)\b/gi;
+
+/**
+ * Words that put a move asked for by name off until later: "we'll move to monitoring", "after the
+ * deploy finishes", "in 10 minutes". "Let's" and "should" still ask for it now.
+ */
+const MOVE_LATER = /\b(?:will|won't|going to|gonna|about to|plan(?:ning)? to|soon|later|after|in \d+)\b|'ll\b/i;
+
+/** The statuses a clause asks for by name. */
+function movesIn(clause: string): StatedStatus[] {
+  if (TENTATIVE.test(clause) || hasCondition(clause) || MOVE_LATER.test(clause)) return [];
+  return [...clause.matchAll(MOVE_TO)]
+    .filter((match) => !negated(clause, match.index))
+    .map((match) => match.slice(1).find(Boolean)!.toLowerCase() as StatedStatus);
+}
+
+/**
+ * The statuses the incident may move to, from the person's latest message: identified when it says
+ * the cause is known ("PR 48 was the cause", "found it: the timeout change"), monitoring when it
+ * says a fix, rollback or mitigation is in place or took effect ("rolled back", "the fix is out",
+ * "errors stopped after the revert"), and either when it asks for it by name ("move it to
+ * monitoring"). "Working on a fix" is neither. Questions, hedges, conditions, negations and steps
+ * still to come count for nothing, and a message saying the fix didn't work gives no monitoring.
+ * The other way is agreeing ("yes") right after the Guide asked about that one move, or, for
+ * monitoring, whether the fix took effect ("Is the rollback in place?"). Llama 3.3
+ * moved the status on guesses (#53), so set_status may only move to what this returns.
+ */
+export function statusesStated(message: string, previousGuideReply: string): StatedStatus[] {
+  const { clauses, requests } = statedClauses(message, { conditions: true });
+  const found = new Set<StatedStatus>();
+  for (const clause of [...clauses, ...requests]) for (const status of movesIn(clause)) found.add(status);
+  const working = !NOT_WORKING.test(plain(message));
+  for (const clause of clauses) {
+    if (!CAUSE_UNKNOWN.test(clause) && statesIn(clause, CAUSE_KNOWN, { intent: true })) found.add("identified");
+    if (working && statesIn(clause, MITIGATED, { intent: true })) found.add("monitoring");
+  }
+  const asked = askedToMove(previousGuideReply);
+  if (asked && agrees(message)) found.add(asked);
+  return STATED_STATUSES.filter((status) => found.has(status));
+}
+
+/** A plain "yes": agreeing, without asking back, hedging or negating. */
+function agrees(message: string): boolean {
+  const text = plain(message);
+  return AGREES.test(text) && !text.includes("?") && !TENTATIVE.test(text) && !NEGATION.test(text);
+}
+
+/** What the Guide's reply asks, sentence by sentence: its questions, and sentences such as "Let me know if …". */
+function askedIn(reply: string): string[] {
+  return sentences(plain(reply))
+    .filter((sentence) => sentence.asks || /\b(?:let me know|want me to|shall i|should i)\b/i.test(sentence.text))
+    .map((sentence) => sentence.text);
+}
+
+/**
+ * A question whether a fix took effect: "Is the rollback in place?", "Has the fix been deployed?",
+ * "Did the revert help?". Not one about work on a fix ("Is anyone working on a fix?").
+ */
+const ASKED_FIX_IN = new RegExp(
+  `^\\s*(?:is|are|has|have|did|was|were)\\b(?!.*\\b(?:working on|anyone|someone|there)\\b).*\\b(?:${FIX_NOUNS})(?:es|s)?\\b.*` +
+    `\\b(?:in place|in(?!\\s+(?:progress|review|the works|flight|testing|staging))|out|done|complete|completed|finished|deployed|live|landed|applied|rolled out|working|holding|work|worked|help|helped|take effect|taken effect|kick in|kicked in)\\b`,
+  "i",
+);
+
+/**
+ * The one status the Guide's reply asks about, so that a "yes" moves to it: a move by name ("Should
+ * I set the status to monitoring?"), or, for monitoring, whether the fix took effect ("Is the
+ * rollback in place?"). Not when the question offers a choice ("…, or wait?") or sets a condition:
+ * a "yes" to "When the rollback takes effect, should the status be set to monitoring?" agrees to a
+ * move later, not now.
+ */
+function askedToMove(reply: string): StatedStatus | null {
+  const named = new Set<StatedStatus>();
+  for (const sentence of askedIn(reply)) {
+    // The first clause of "Is the rollback in place, and if so, when did it take effect?".
+    const fixIn = ASKED_FIX_IN.test(sentence.split(",")[0]!);
+    const moves = /\bstatus\b|\b(?:move|set|change|switch|mark|put|update)\b/i.test(sentence)
+      ? STATED_STATUSES.filter((status) => new RegExp(`\\b${status}\\b`, "i").test(sentence))
+      : [];
+    if (!fixIn && moves.length === 0) continue;
+    if (/\bor\b/i.test(sentence) || hasCondition(sentence.replace(/\b(?:and\s+)?if so\b/gi, " "))) return null;
+    if (fixIn) named.add("monitoring");
+    for (const status of moves) named.add(status);
+  }
+  return named.size === 1 ? [...named][0]! : null;
+}
+
+/**
+ * Naming follow-up work: "action item: add retries", "a follow-up to raise the timeout", "file a
+ * ticket for the alert", "after the incident, add a canary", "so this doesn't happen again".
+ */
+const FOLLOW_UP =
+  /\baction[\s-]?items?\b|\bfollow[\s-]?ups?\b|\bto-?dos?\b|\bpostmortem items?\b|\b(?:file|open|create|raise|log|cut|add)\s+(?:a|an)\s+(?:[\w-]+\s+)?(?:ticket|jira|issue|task)\b|\b(?:ticket|jira|task)\s+(?:for|to)\b|\bafter\s+(?:the|this)\s+(?:incident|outage)\s*(?:is\s+(?:over|resolved|done)\b|[,.]|$)|\bafter\s+this\s+is\s+(?:over|resolved|done)\b|\bonce\s+(?:this|the\s+incident|the\s+outage|things)\s+(?:is|are)\s+(?:over|resolved|done|stable|calm)\b|\bpost[\s-]?incident\b|\b(?:next (?:week|sprint)|long[\s-]term|longer[\s-]term|going forward|in (?:the )?future|permanent fix|proper fix|real fix)\b|\bso (?:this|it) (?:doesn't|does not|won't|can't|never) happens? again\b|\bto prevent (?:this|it|a repeat|recurrence)\b|\bremind (?:me|us) to\b/gi;
+
+/** Saying there is nothing to follow up: "no action item needed", "not needed". */
+const NOT_NEEDED = /\b(?:not needed|unnecessary|not required|no need|nothing to (?:do|track|follow))\b/i;
+
+/** Whether the Guide's reply asks about adding follow-up work ("Should I add that as an action item?"), offering no choice. */
+function askedAboutFollowUp(reply: string): boolean {
+  const asked = askedIn(reply).filter((sentence) => /\baction[\s-]?items?\b|\bfollow[\s-]?ups?\b|\bto-?dos?\b|\btrack\b/i.test(sentence));
+  return asked.length > 0 && !asked.some((sentence) => /\bor\b/i.test(sentence));
+}
+
+/**
+ * Whether the person's latest message names follow-up work: an action item, a follow-up, a ticket,
+ * or work for after the incident (see FOLLOW_UP). A request phrased as a question counts ("Can you
+ * add an action item for retries?"); other questions, hedges and negations ("no follow-up needed")
+ * don't. The other way is agreeing ("yes") right after the Guide asked whether to add it. Llama 3.3
+ * added "Roll back PR #48" when nobody asked (#53), so add_action_item works only when this holds.
+ */
+export function actionItemStated(message: string, previousGuideReply: string): boolean {
+  const { clauses, requests } = statedClauses(message, { conditions: false });
+  const names = (clause: string) =>
+    !TENTATIVE.test(clause) &&
+    !NOT_NEEDED.test(clause) &&
+    [...clause.matchAll(FOLLOW_UP)].some((match) => !negated(clause, match.index));
+  if ([...clauses, ...requests].some(names)) return true;
+  return askedAboutFollowUp(previousGuideReply) && agrees(message);
+}

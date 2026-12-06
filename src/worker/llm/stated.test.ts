@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SuspectedChange } from "../../shared/incident";
-import { roleStated, severitiesStated, statedButUnrecorded, suspectDecisionStated } from "./stated";
+import {
+  actionItemStated,
+  roleStated,
+  severitiesStated,
+  statedButUnrecorded,
+  statusesStated,
+  suspectDecisionStated,
+} from "./stated";
 
 const suggestion = "I'd call this SEV1: every customer is affected. Who is running the incident?";
 const askIc = "Who is running the incident?";
@@ -831,5 +838,187 @@ describe("suspectDecisionStated", () => {
     expect(stated("yes", pr48, "Should I confirm PR #48 or commit 3f9a2c1 as the cause?")).toBeNull();
     expect(stated("yes, I'm not sure", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
     expect(stated("maybe", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
+  });
+});
+
+describe("statusesStated (#53)", () => {
+  it.each([
+    // What testing showed on 2026-12-05: a cause stated, but no fix.
+    ["Confirm PR #48 as the cause, the timeout change broke payments", ["identified"]],
+    ["PR 48 was the cause", ["identified"]],
+    ["Found it: the timeout change", ["identified"]],
+    ["The root cause is the payment timeout", ["identified"]],
+    ["Root cause: PR 48", ["identified"]],
+    ["It was caused by the timeout change", ["identified"]],
+    ["PR 48 broke checkout", ["identified"]],
+    ["We know why: the timeout is 2s now", ["identified"]],
+    ["Rolled back", ["monitoring"]],
+    ["We rolled back PR 48 at 10:50", ["monitoring"]],
+    ["the fix is out", ["monitoring"]],
+    ["Errors stopped after the revert", ["monitoring"]],
+    ["Rollback is in and we are monitoring", ["monitoring"]],
+    ["Reverted PR 48, errors are back to normal", ["monitoring"]],
+    ["Mitigation is in place", ["monitoring"]],
+    ["Deployed the hotfix", ["monitoring"]],
+    ["Errors stopped when we reverted", ["monitoring"]],
+    ["Rolled back, let me check the graphs", ["monitoring"]],
+    ["Rolled back PR 48 because it caused the 5xx errors", ["identified", "monitoring"]],
+    ["Move the status to identified", ["identified"]],
+    ["Status: monitoring", ["monitoring"]],
+    ["Can you move it to monitoring?", ["monitoring"]],
+    ["Let's move to monitoring", ["monitoring"]],
+    ["We should move to monitoring", ["monitoring"]],
+  ])("reads %j as %j", (message, want) => {
+    expect(statusesStated(message, "")).toEqual(want);
+  });
+
+  it.each([
+    // What testing showed on 2026-12-05: a timing match isn't a known cause.
+    "PR #48 lines up with when it started",
+    "Working on a fix",
+    "We're rolling back now",
+    // Live on 2026-12-05, the model tried monitoring on this.
+    "We are working on a fix, rolling back PR #48 now",
+    "We'll roll back PR 48",
+    "Let's roll back PR 48",
+    "Roll back PR #48",
+    "The fix should be out in 10 minutes",
+    "We'll have the fix deployed by 11",
+    "The fix is in progress",
+    "Rollback in 5 minutes",
+    "Checkout broke at 10:40",
+    "Something broke checkout",
+    "The payments page is down for everyone.",
+  ])("reads no status in %j", (message) => {
+    expect(statusesStated(message, "")).toEqual([]);
+  });
+
+  it.each([
+    "We haven't rolled back yet",
+    "Not rolled back yet",
+    "The fix isn't out yet",
+    "The fix is not out",
+    "Errors haven't stopped",
+    "PR 48 is not the cause",
+    "PR 48 isn't the cause",
+    "Rule out PR 48 as the cause",
+    "We still don't know the cause",
+    "No idea what caused it",
+    "We haven't found it yet",
+    "Don't move to monitoring yet",
+    "The rollback didn't help",
+    "Rolled back but errors are still happening",
+  ])("reads no status in the negation %j", (message) => {
+    expect(statusesStated(message, "")).toEqual([]);
+  });
+
+  it.each([
+    "Is the fix out?",
+    "Did the rollback finish",
+    "Was PR 48 the cause?",
+    "What caused it",
+    "Should we move to monitoring?",
+    "Is it fixed?",
+  ])("reads no status in the question %j", (message) => {
+    expect(statusesStated(message, "")).toEqual([]);
+  });
+
+  it.each([
+    "Maybe PR 48 was the cause",
+    "PR 48 might be the cause",
+    "PR 48 could have caused it",
+    "Probably the timeout change broke it",
+    "I think the rollback worked",
+    "Looks like errors stopped",
+    "If the rollback works, move to monitoring",
+    "Once the fix is out, we can move to monitoring",
+    "Move to monitoring once errors stay down",
+    "We're going to move to monitoring after the deploy finishes",
+    "Move it to monitoring in 10 minutes",
+  ])("reads no status in the hedge or condition %j", (message) => {
+    expect(statusesStated(message, "")).toEqual([]);
+  });
+
+  it.each([
+    ["Should I set the status to monitoring?", ["monitoring"]],
+    ["Should the status be set to monitoring?", ["monitoring"]],
+    ["Should I set the status to monitoring? When did the rollback take effect?", ["monitoring"]],
+    ["PR #48 is confirmed. Should I set the status to identified?", ["identified"]],
+    // Whether the fix took effect: a yes says it did.
+    ["Is the fix out?", ["monitoring"]],
+    ["Has the fix been deployed?", ["monitoring"]],
+    ["Did the revert help?", ["monitoring"]],
+    // Asked live on 2026-12-05 after a refused move.
+    ["Is the rollback in place, and if so, when did it take effect?", ["monitoring"]],
+  ])("takes yes after the Guide asked %j", (reply, want) => {
+    expect(statusesStated("yes", reply)).toEqual(want);
+    expect(statusesStated("Sounds good", reply)).toEqual(want);
+  });
+
+  it.each([
+    ["yes", "Should I move to monitoring, or wait until errors stay down?"],
+    // Asked live on 2026-12-05 after "rolling back PR #48 now": a move for later, not now.
+    ["yes", "When the rollback of PR #48 takes effect, should the status be set to monitoring?"],
+    ["yes", "Are you monitoring the error rate?"],
+    ["yes", "Is anyone working on a fix?"],
+    ["yes", "Is the fix ready?"],
+    ["yes", "Is the rollback done, or still running?"],
+    ["yes", "Do you know the cause?"],
+    ["yes?", "Should I set the status to monitoring?"],
+    ["Yes, but not yet", "Should I set the status to monitoring?"],
+    ["no", "Should I set the status to monitoring?"],
+  ])("takes no %j after %j", (message, reply) => {
+    expect(statusesStated(message, reply)).toEqual([]);
+  });
+});
+
+describe("actionItemStated (#53)", () => {
+  it.each([
+    "Action item: add retries to the payment client",
+    "Add a follow-up to raise the payment timeout",
+    "Can you add an action item for an alert on checkout errors?",
+    "We need an alert on checkout errors so this doesn't happen again",
+    "After the incident, add a canary stage to deploys",
+    "File a ticket for the timeout config",
+    "Sam will fix the timeout properly next week",
+    "We need a proper fix for the timeout",
+  ])("reads follow-up work in %j", (message) => {
+    expect(actionItemStated(message, "")).toBe(true);
+  });
+
+  it.each([
+    // What testing showed on 2026-12-05: confirming a cause names no follow-up work.
+    "Confirm PR #48 as the cause, the timeout change broke payments",
+    "Roll back PR #48",
+    "We need to roll back PR 48",
+    // Live on 2026-12-05, the model added "Roll back PR 48" and "Page the payments team" from this.
+    "We should roll back PR 48 and page the payments team",
+    "We are working on a fix, rolling back PR #48 now",
+    "PR #48 lines up with when it started",
+    "No action items for now",
+    "No follow-up needed",
+    "Action item not needed",
+    "Should we add an action item?",
+    "Is there a ticket for this?",
+    "Maybe a follow-up to add retries",
+    "What do we need to do next?",
+  ])("reads no follow-up work in %j", (message) => {
+    expect(actionItemStated(message, "")).toBe(false);
+  });
+
+  it.each([
+    "Should I add \"Add an alert on checkout errors\" as an action item?",
+    // Asked live on 2026-12-05 after its own item was refused.
+    "Should paging the payments team be added as a follow-up action item?",
+  ])("takes yes after the Guide asked %j", (reply) => {
+    expect(actionItemStated("yes", reply)).toBe(true);
+  });
+
+  it.each([
+    ["yes", "Should I add it as an action item, or leave it for the postmortem?"],
+    ["yes", "Is checkout back?"],
+    ["no thanks", "Should I add that as an action item?"],
+  ])("takes no %j after %j", (message, reply) => {
+    expect(actionItemStated(message, reply)).toBe(false);
   });
 });
