@@ -832,4 +832,101 @@ describe("suspectDecisionStated", () => {
     expect(stated("yes, I'm not sure", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
     expect(stated("maybe", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
   });
+
+  it("reads a tag in the Guide's question as one word", () => {
+    expect(stated("yes", release, "Should I rule out v1.8.0?")).toBe("ruled_out");
+  });
+
+  it("takes a repository before a ref as part of it", () => {
+    expect(stated("Rule out acme/checkout commit 3f9a2c1", health)).toBe("ruled_out");
+    expect(stated("acme/checkout v1.8.0 is unrelated", release)).toBe("ruled_out");
+    expect(stated("ACME/Checkout PR 48 was the cause", pr48)).toBe("confirmed");
+    // Another repository's PR 48, not this one.
+    expect(stated("acme/billing PR #48 was the cause", pr48)).toBeNull();
+    // The repository's words aren't the decision: "confirm" here is part of its name.
+    const confirmApi: SuspectedChange = { ...pr48, where: "acme/confirm-api", ref: "PR #7", url: "https://github.com/acme/confirm-api/pull/7" };
+    expect(suspectDecisionStated("acme/confirm-api PR #7 is still deploying", "", confirmApi, [confirmApi])).toBeNull();
+  });
+
+  it("reads no repository in a date or at the end of a sentence", () => {
+    expect(stated("12/05 deploy 3f9a2c1 was the cause", health)).toBe("confirmed");
+    const reply = "Top change in acme/checkout.\nPR #48 merged 6 minutes before. Should I confirm it as a cause?";
+    expect(stated("yes", pr48, reply)).toBe("confirmed");
+    expect(stated("yes", pr48, reply.replace("\n", " "))).toBe("confirmed");
+  });
+
+  it("counts a title word and a ref that overlap only for a change both could be", () => {
+    // "pricing" is only in v1.8.0's title, and the ref is PR 48: neither is named.
+    expect(stated("the pricing PR 48 was the cause", pr48)).toBeNull();
+    expect(stated("the pricing PR 48 was the cause", release)).toBeNull();
+    expect(stated("the timeout PR 48 was the cause", pr48)).toBe("confirmed");
+  });
+
+  it("takes a listed change's link only whole", () => {
+    const pr4: SuspectedChange = { ...pr48, ref: "PR #4", title: "Retry once", url: "https://github.com/acme/checkout/pull/4" };
+    const only4 = (message: string) => suspectDecisionStated(message, "", pr4, [pr4]);
+    expect(only4("https://github.com/acme/checkout/pull/48 was the cause")).toBeNull();
+    expect(only4("https://github.com/acme/checkout/pull/4 was the cause")).toBe("confirmed");
+    expect(only4("https://github.com/acme/checkout/pull/4/files was the cause")).toBe("confirmed");
+  });
+
+  describe("with the same PR number in two repositories", () => {
+    // Its title has "checkout", the other repository's name, in it.
+    const platform48: SuspectedChange = {
+      ...pr48,
+      where: "acme/platform",
+      title: "Route checkout traffic through the new gateway",
+      url: "https://github.com/acme/platform/pull/48",
+    };
+    const both = [pr48, platform48, health];
+    const decided = (message: string, change: SuspectedChange, previous = "") =>
+      suspectDecisionStated(message, previous, change, both);
+
+    it("decides only for the repository named", () => {
+      expect(decided("Confirm acme/checkout PR #48 as a cause", pr48)).toBe("confirmed");
+      expect(decided("Confirm acme/checkout PR #48 as a cause", platform48)).toBeNull();
+
+      const each = "Confirm acme/checkout PR #48 as a cause, rule out acme/platform PR #48";
+      expect(decided(each, pr48)).toBe("confirmed");
+      expect(decided(each, platform48)).toBe("ruled_out");
+
+      expect(decided("acme/checkout#48 was the cause", pr48)).toBe("confirmed");
+      expect(decided("acme/checkout#48 was the cause", platform48)).toBeNull();
+      expect(decided("acme/platform #48 is unrelated", platform48)).toBe("ruled_out");
+      expect(decided("acme/platform pr 48 is unrelated", pr48)).toBeNull();
+    });
+
+    it("decides nothing when the ref could be either", () => {
+      expect(decided("Confirm PR #48 as a cause", pr48)).toBeNull();
+      expect(decided("Confirm PR #48 as a cause", platform48)).toBeNull();
+      expect(decided("Confirm acme/billing PR #48 as a cause", pr48)).toBeNull();
+      expect(decided("Confirm acme/billing PR #48 as a cause", platform48)).toBeNull();
+      // The change listed next to it still takes the shared words.
+      expect(decided("Rule out PR 48 and commit 3f9a2c1", health)).toBe("ruled_out");
+      expect(decided("Rule out PR 48 and commit 3f9a2c1", pr48)).toBeNull();
+    });
+
+    it("doesn't take another repository's name as a title word", () => {
+      for (const message of [
+        "acme/checkout's PR #48 was the cause",
+        "acme/checkout: PR #48 was the cause",
+        "Confirm the checkout PR #48 as a cause",
+        "Rule out the checkout change",
+      ]) {
+        expect(decided(message, pr48)).toBeNull();
+        expect(decided(message, platform48)).toBeNull();
+      }
+      expect(decided("yes", platform48, "Should I confirm the checkout PR #48 as a cause?")).toBeNull();
+      // A word of its own title still narrows the ref to it.
+      expect(decided("the gateway PR #48 was the cause", platform48)).toBe("confirmed");
+      expect(decided("the gateway PR #48 was the cause", pr48)).toBeNull();
+    });
+
+    it("takes yes only when the Guide named the repository", () => {
+      expect(decided("yes", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
+      expect(decided("yes", platform48, "Should I confirm PR #48 as a cause?")).toBeNull();
+      expect(decided("yes", pr48, "Should I confirm acme/checkout PR #48 as a cause?")).toBe("confirmed");
+      expect(decided("yes", platform48, "Should I confirm acme/checkout PR #48 as a cause?")).toBeNull();
+    });
+  });
 });

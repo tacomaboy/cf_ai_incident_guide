@@ -80,7 +80,10 @@ export async function findChanges(
   const context = { anchorMs: anchor, scopes: plan.scopes };
   const first = rankChanges(candidates, context, { min: PRE_MIN, limit: PRE_LIMIT });
   const enriched = await Promise.all(
-    first.map(async ({ change }) => ({ ...change, files: await source.files(change.repo, change).catch(() => null) })),
+    first.map(async ({ change }): Promise<ChangeCandidate> => {
+      const read = await source.files(change.repo, change).catch(() => null);
+      return { ...change, files: read?.names ?? null, ...(read && !read.complete ? { filesIncomplete: true as const } : {}) };
+    }),
   );
   const top = rankChanges(enriched, context, { min: MIN_SCORE, limit: TOP });
 

@@ -180,8 +180,11 @@ describe("simulatedGitHub", () => {
   it("gives files from the record, and none for a release", async () => {
     const { candidates } = await source.list("acme/checkout", T - 24 * HOUR, T);
     const byRef = new Map(candidates.map((change) => [change.ref, change]));
-    expect(await source.files("acme/checkout", byRef.get("PR #47")!)).toEqual(["README.md"]);
-    expect(await source.files("acme/checkout", byRef.get("PR #48")!)).toEqual(["src/checkout/payment-client.ts", "wrangler.jsonc"]);
+    expect(await source.files("acme/checkout", byRef.get("PR #47")!)).toEqual({ names: ["README.md"], complete: true });
+    expect(await source.files("acme/checkout", byRef.get("PR #48")!)).toEqual({
+      names: ["src/checkout/payment-client.ts", "wrangler.jsonc"],
+      complete: true,
+    });
     expect(await source.files("acme/checkout", byRef.get("v1.8.0")!)).toBeNull();
   });
 
@@ -190,7 +193,7 @@ describe("simulatedGitHub", () => {
     const { candidates } = await source.list("acme/checkout", T - 24 * HOUR, T + 10 * 60_000);
     const first = rankChanges(candidates, ctx, { min: PRE_MIN, limit: PRE_LIMIT });
     const enriched = await Promise.all(
-      first.map(async ({ change }) => ({ ...change, files: await source.files(change.repo, change) })),
+      first.map(async ({ change }) => ({ ...change, files: (await source.files(change.repo, change))?.names ?? null })),
     );
     const kept = rankChanges(enriched, ctx, { min: MIN_SCORE, limit: TOP });
     expect(kept.map(({ change, score }) => [change.ref, score])).toEqual([

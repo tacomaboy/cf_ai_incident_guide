@@ -213,18 +213,48 @@ describe("githubSource", () => {
       files: null,
       ...fields,
     });
-    expect(await gitHub.files(REPO, change({ kind: "deploy", prNumber: 48, sha: SHA48 }))).toEqual([
-      "src/checkout/payment-client.ts",
-      "wrangler.jsonc",
-    ]);
-    expect(await gitHub.files(REPO, change({ sha: SHA_HEALTH }))).toEqual(["src/health.ts"]);
+    expect(await gitHub.files(REPO, change({ kind: "deploy", prNumber: 48, sha: SHA48 }))).toEqual({
+      names: ["src/checkout/payment-client.ts", "wrangler.jsonc"],
+      complete: true,
+    });
+    expect(await gitHub.files(REPO, change({ sha: SHA_HEALTH }))).toEqual({ names: ["src/health.ts"], complete: true });
     expect(await gitHub.files(REPO, change({ kind: "release", ref: "v1.8.0" }))).toBeNull();
     expect(await gitHub.files(REPO, change({ sha: SHA_OLD }))).toBeNull();
     expect(calls.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
-      `/repos/${REPO}/pulls/48/files?per_page=30`,
-      `/repos/${REPO}/commits/${SHA_HEALTH}?per_page=30`,
-      `/repos/${REPO}/commits/${SHA_OLD}?per_page=30`,
+      `/repos/${REPO}/pulls/48/files?per_page=100`,
+      `/repos/${REPO}/commits/${SHA_HEALTH}?per_page=100`,
+      `/repos/${REPO}/commits/${SHA_OLD}?per_page=100`,
     ]);
+  });
+
+  it("marks a full page of files incomplete and a shorter one complete, for PRs and commits", async () => {
+    const page = (count: number) => Array.from({ length: count }, (_, i) => ({ filename: `src/file-${i}.ts` }));
+    const calls = fakeGitHub((path) => {
+      if (path === "pulls/48/files") return Response.json(page(100));
+      if (path === `commits/${SHA_HEALTH}`) return Response.json({ sha: SHA_HEALTH, files: page(100) });
+      if (path === `commits/${SHA_OLD}`) return Response.json({ sha: SHA_OLD, files: page(99) });
+      return undefined;
+    });
+    const gitHub = source();
+    const change = (fields: Partial<ChangeCandidate>): ChangeCandidate => ({
+      repo: REPO,
+      kind: "commit",
+      ref: "commit x",
+      title: "",
+      description: "",
+      url: "",
+      at: before(1),
+      files: null,
+      ...fields,
+    });
+    const pr = await gitHub.files(REPO, change({ kind: "pr", prNumber: 48, sha: SHA48 }));
+    expect(pr).toMatchObject({ complete: false });
+    expect(pr!.names).toHaveLength(100);
+    expect(await gitHub.files(REPO, change({ sha: SHA_HEALTH }))).toMatchObject({ complete: false });
+    const short = await gitHub.files(REPO, change({ sha: SHA_OLD }));
+    expect(short).toMatchObject({ complete: true });
+    expect(short!.names).toHaveLength(99);
+    expect(calls.map(({ url }) => url.searchParams.get("per_page"))).toEqual(["100", "100", "100"]);
   });
 
   it("reports the primary rate limit with its reset time", async () => {

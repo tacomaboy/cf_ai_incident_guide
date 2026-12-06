@@ -26,6 +26,8 @@ export type ChangeCandidate = {
   environment?: string;
   /** Changed files once fetched; null until then, or when unknown. */
   files: string[] | null;
+  /** The files were cut short, so there may be more than are listed. Set only with `files`. */
+  filesIncomplete?: true;
   /** From the recorded stand-in history, not a real repository. */
   simulated?: true;
 };
@@ -95,8 +97,11 @@ export type ChangeSource = {
   /** The repo's changes between `since` and `until` (epoch milliseconds). */
   list(repo: string, since: number, until: number): Promise<{ candidates: ChangeCandidate[]; partial: boolean }>;
   /** A change's files, or null when they can't be read. */
-  files(repo: string, change: ChangeCandidate): Promise<string[] | null>;
+  files(repo: string, change: ChangeCandidate): Promise<ChangeFiles | null>;
 };
+
+/** What a source read of a change's files; `complete` is false when more may follow the names. */
+export type ChangeFiles = { names: string[]; complete: boolean };
 
 export type GitHubErrorKind =
   | "rate_limited"

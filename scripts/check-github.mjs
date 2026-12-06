@@ -183,13 +183,15 @@ function report(repo, label, shown, result) {
 }
 
 // The lists the Guide reads, one page each, and what it reads next from a list's first item
-// (`then`, at the path `next` gives, or false when there is no first item to read it from).
+// (`then`, at the path `next` gives, with `thenQuery`, as the Guide asks; `next` is false when
+// there is no first item to read it from).
 const LISTS = [
   {
     label: "commits",
     path: "/commits",
     query: { per_page: 1 },
     then: { label: "a commit's files", shown: "/repos/{repo}/commits/{sha}" },
+    thenQuery: { per_page: 100 },
     next: (first) => /^[0-9a-f]{7,64}$/i.test(String(first?.sha ?? "")) && `/commits/${first.sha}`,
   },
   {
@@ -197,6 +199,7 @@ const LISTS = [
     path: "/pulls",
     query: { state: "closed", per_page: 1 },
     then: { label: "a pull request's files", shown: "/repos/{repo}/pulls/{number}/files" },
+    thenQuery: { per_page: 100 },
     next: (first) => Number.isSafeInteger(first?.number) && `/pulls/${first.number}/files`,
   },
   { label: "releases", path: "/releases", query: { per_page: 1 } },
@@ -205,6 +208,7 @@ const LISTS = [
     path: "/deployments",
     query: { per_page: 1 },
     then: { label: "a deployment's statuses", shown: "/repos/{repo}/deployments/{id}/statuses" },
+    thenQuery: { per_page: 10 },
     next: (first) => Number.isSafeInteger(first?.id) && `/deployments/${first.id}/statuses`,
   },
 ];
@@ -237,7 +241,7 @@ async function checkRepository(token, repo) {
       out("skip", `${repo}: ${list.then.label} (GET ${list.then.shown}) wasn't tried: there are no ${list.label} to read it from`);
       continue;
     }
-    if ((await check(list.then.label, path, list.then.shown, { per_page: 1 })).outcome === "stop") return "stop";
+    if ((await check(list.then.label, path, list.then.shown, list.thenQuery)).outcome === "stop") return "stop";
   }
   return allOk ? "ok" : "fix";
 }

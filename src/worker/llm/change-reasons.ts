@@ -118,7 +118,7 @@ export function fallbackReason(change: ChangeCandidate): string {
   const { repo } = change;
   if (change.kind === "release") return `Release ${change.ref} of ${repo}.`;
   const files = change.files ?? [];
-  if (files.length > 0) return `Changes ${fileList(files)} in ${repo}.`;
+  if (files.length > 0) return `Changes ${fileList(files, change.filesIncomplete === true)} in ${repo}.`;
   const environment = change.environment ?? "production";
   const short = change.sha?.slice(0, 7);
   switch (change.kind) {
@@ -133,8 +133,13 @@ export function fallbackReason(change: ChangeCandidate): string {
   }
 }
 
-/** "a", "a and b", "a, b and c", "a, b, c and 2 more". */
-function fileList(files: readonly string[]): string {
+/**
+ * "a", "a and b", "a, b and c", "a, b, c and 2 more". A list cut short ends "and more": the
+ * count of the files left unread isn't known.
+ */
+function fileList(files: readonly string[], incomplete = false): string {
+  if (incomplete && files.length > NAMED_FILES) return `${files.slice(0, NAMED_FILES).join(", ")} and more`;
+  if (incomplete) return `${files.join(", ")} and more`;
   if (files.length > NAMED_FILES) return `${files.slice(0, NAMED_FILES).join(", ")} and ${files.length - NAMED_FILES} more`;
   if (files.length === 1) return files[0]!;
   return `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}`;
