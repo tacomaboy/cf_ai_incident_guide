@@ -1,4 +1,4 @@
-﻿import type { Incident } from "../../shared/incident";
+import type { Incident } from "../../shared/incident";
 import fixtureJson from "./fixtures/checkout-5xx.json";
 import { CloudflareError, GRAPHQL_OPERATIONS, TELEMETRY_KEYS, TELEMETRY_QUERY_IDS } from "./types";
 import type {

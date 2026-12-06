@@ -202,17 +202,111 @@ describe("Cloudflare audit candidates", () => {
     expect(requests.filter(({ path }) => path === "/logs/audit").map(({ query }) => query.cursor)).toEqual([undefined, "second"]);
   });
 
-  it("marks a full versions page partial even if the audit log has no cursor", async () => {
-    const { client } = fakeClient((path) => {
-      if (path === `${script}/deployments`) return envelope({ deployments: [] });
-      if (path === `${script}/versions`) return envelope({
-        items: Array.from({ length: 100 }, (_, number) => version(`version-${number}`, number)),
+  it("marks a full versions page partial only when it lacks a deployed version", async () => {
+    const full = Array.from({ length: 100 }, (_, number) => version(`version-${number}`, number));
+    const listWith = async (deployments: Deployment[]) => {
+      const { client } = fakeClient((path) => {
+        if (path === `${script}/deployments`) return envelope({ deployments });
+        if (path === `${script}/versions`) return envelope({ items: full });
+        if (path.startsWith(`${script}/versions/`)) throw new CloudflareError("not_found", "No such version.");
+        if (path === "/logs/audit") return envelope([]);
+        throw new Error(`Unexpected GET ${path}`);
       });
-      if (path === "/logs/audit") return envelope([]);
+      return cloudflareChanges(client, { worker, service: "checkout" }, links).list(worker, since, Date.parse(iso(10)));
+    };
+    // A long-lived Worker always fills the first page; that alone loses nothing.
+    expect(await listWith([])).toEqual({ candidates: [], partial: false });
+    expect((await listWith([deploy("known", 2, "version-99")])).partial).toBe(false);
+    expect((await listWith([deploy("unknown", 2, bad)])).partial).toBe(true);
+  });
+
+  it("isn't partial when a full first audit page is followed by a last one", async () => {
+    const { client, requests } = fakeClient((path, query) => {
+      if (path === `${script}/deployments`) return envelope({ deployments: [] });
+      if (path === `${script}/versions`) return envelope({ items: [] });
+      if (path === "/logs/audit") {
+        return query.cursor
+          ? envelope([audit("last-page")])
+          : envelope(Array.from({ length: 500 }, (_, index) => audit(`full-${index}`)), { count: 500, cursor: "next" });
+      }
       throw new Error(`Unexpected GET ${path}`);
     });
     const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
       .list(worker, since, Date.parse(iso(10)));
-    expect(result).toEqual({ candidates: [], partial: true });
+    expect(requests.filter(({ path }) => path === "/logs/audit")).toHaveLength(2);
+    expect(result.partial).toBe(false);
+  });
+});
+
+describe("Cloudflare rollbacks at the window's edge", () => {
+  /** A client that honours since and until, as the API documents, newest first. */
+  function windowedClient(deployments: Deployment[], versions: WorkerVersion[], details: Record<string, WorkerVersion> = {}) {
+    return fakeClient((path, query) => {
+      if (path === `${script}/deployments`) {
+        const from = typeof query.since === "string" ? Date.parse(query.since) : -Infinity;
+        const to = typeof query.until === "string" ? Date.parse(query.until) : Infinity;
+        return envelope({ deployments: deployments
+          .filter(({ created_on }) => Date.parse(created_on) >= from && Date.parse(created_on) <= to)
+          .sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on)) });
+      }
+      if (path === `${script}/versions`) return envelope({ items: versions });
+      const id = path.slice(`${script}/versions/`.length);
+      if (details[id]) return envelope(details[id]);
+      if (path.startsWith(`${script}/versions/`)) throw new CloudflareError("not_found", "No such version.");
+      if (path === "/logs/audit") return envelope([]);
+      throw new Error(`Unexpected GET ${path}`);
+    });
+  }
+
+  it("names a rollback against the deployment just before the window", async () => {
+    const { client, requests } = windowedClient(
+      [deploy("stable", -1500, good), deploy("bad-deploy", -30, bad), deploy("rollback", 5, good)],
+      [version(bad, 42), version(good, 41)],
+    );
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
+      .list(worker, since, Date.parse(iso(10)));
+    expect(result.candidates).toMatchObject([{ ref: "deploy 41a0000", title: "Rolled back acme-checkout to version 41", at: iso(5) }]);
+    expect(result.partial).toBe(false);
+    expect(requests.length).toBeLessThanOrEqual(6);
+    expect(requests).toContainEqual({
+      path: `${script}/deployments`, query: { until: new Date(since - 1).toISOString(), per_page: 100 },
+    });
+  });
+
+  it("names a rollback of a split that started before the window", async () => {
+    const split = deploy("split", -30, bad, 10);
+    split.versions.unshift({ version_id: good, percentage: 90 });
+    const { client } = windowedClient([split, deploy("rollback", 5, good)], [version(bad, 42), version(good, 41)]);
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
+      .list(worker, since, Date.parse(iso(10)));
+    expect(result.candidates.map(({ title }) => title)).toEqual(["Rolled back acme-checkout to version 41"]);
+  });
+
+  it("spends no call on the deployment before the window when no newer version existed", async () => {
+    const { client, requests } = windowedClient([deploy("stable", -30, good), deploy("bad-deploy", 3, bad)], [version(bad, 42), version(good, 41)]);
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
+      .list(worker, since, Date.parse(iso(10)));
+    expect(result.candidates.map(({ title }) => title)).toEqual(["Deployed version 42 of acme-checkout"]);
+    expect(requests.filter(({ path }) => path === `${script}/deployments`)).toHaveLength(1);
+  });
+
+  it("spends version-detail calls on deployments, not on rollbacks", async () => {
+    const made = (id: string, number: number, minute: number): WorkerVersion => ({
+      ...version(id, number), metadata: { created_on: iso(minute), source: "workersci" },
+    });
+    const tagged = (id: string, number: number, minute: number, tag: string): WorkerVersion => ({
+      ...made(id, number, minute), annotations: { "workers/tag": tag, "workers/message": `version ${number}` },
+    });
+    const { client, requests } = windowedClient(
+      [deploy("stable", -1500, good), deploy("bad-deploy", 3, bad), deploy("rollback", 6, good), deploy("fix", 8, third)],
+      [made(third, 43, 7), made(bad, 42, 2), made(good, 41, -1500)],
+      { [bad]: tagged(bad, 42, 2, "9c4e7b2"), [good]: tagged(good, 41, -1500, "1a2b3c4"), [third]: tagged(third, 43, 7, "5d6e7f8") },
+    );
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links)
+      .list(worker, since, Date.parse(iso(10)));
+    expect(result.candidates.map(({ ref, sha }) => [ref, sha])).toEqual([
+      ["deploy 7f3a9c1", "9c4e7b2"], ["deploy 41a0000", undefined], ["deploy 43a0000", "5d6e7f8"],
+    ]);
+    expect(requests.map(({ path }) => path)).not.toContain(`${script}/versions/${good}`);
   });
 });
