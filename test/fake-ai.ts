@@ -39,14 +39,20 @@ export const WORKFLOW_REPLIES = {
     "- Detection was slow.",
   ].join("\n"),
   actions: "- Add an alert on checkout error rate\n- Add a canary stage to deploys",
+  /** One line per new change worth a look: simulated GitHub's PR #48, then commit 3f9a2c1. */
+  reasons: [
+    "1: Lowers the payment provider timeout below its usual latency, so checkout calls could now fail with 5xx errors.",
+    "2: Only touches the health endpoint; nothing links it to checkout beyond timing.",
+  ].join("\n"),
 };
 
 /**
  * Replaces Workers AI until vi.restoreAllMocks(). Chat turns take their replies from `turns` in
  * order, one per model step (a tool call and the reply after it are two steps), and an Error
- * there fails that call; once they run out, the model says "Noted.". The Workflows' prompts (title, analysis, action items) get
- * `workflow`'s answers, or an error where one is an Error. Embeddings are word-count vectors, so
- * texts that share words come out similar.
+ * there fails that call; once they run out, the model says "Noted.". The Workflows' prompts (title, analysis, action items) and
+ * the reasons for recent changes get `workflow`'s answers, or an error where one is an Error;
+ * they never use up the chat turns. Embeddings are word-count vectors, so texts that share words
+ * come out similar.
  */
 export function fakeWorkersAI(
   turns: (ModelReply | Error)[] = [],
@@ -69,7 +75,9 @@ export function fakeWorkersAI(
         ? answers.analysis
         : system.startsWith("You turn a postmortem into follow-up work")
           ? answers.actions
-          : null;
+          : system.startsWith("You explain recent code changes")
+            ? answers.reasons
+            : null;
     if (prompt instanceof Error) throw prompt;
     if (prompt !== null) return Response.json(completion({ text: prompt }));
     chats.push(request);

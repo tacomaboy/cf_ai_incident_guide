@@ -204,3 +204,45 @@ describe("real Slack channel", () => {
     await expect(adapter.deliver(linked, { type: "status_changed", from: "investigating", to: "monitoring" }, { id: 10, attempt: 1 })).resolves.toBeUndefined();
   });
 });
+
+describe("Slack change notices", () => {
+  const change = {
+    source: "github" as const, where: "acme/checkout", kind: "deploy" as const, ref: "PR #48", title: "Lower <timeout> & retries",
+    url: "https://github.com/acme/checkout/pull/48", at: "2026-12-05T10:00:00.000Z", score: 0.9,
+    reason: "Changes the payment client's timeout.", status: "suspected" as const,
+  };
+
+  it("names a change by ref, says when it landed, gives its reason and labels simulated history", async () => {
+    const calls = fakeSlack(() => ({ ts: "1.1" }));
+    const adapter = slackOutbound(TOKEN);
+    const linked = { ...incident, links: { slackChannelId: channel.id } };
+    await adapter.deliver(linked, { type: "suspect_found", change: { ...change, simulated: true } }, { id: 1, attempt: 1 });
+    await adapter.deliver(
+      { ...linked, timeZone: "America/New_York" },
+      { type: "suspect_found", change: { ...change, url: "javascript:alert(1)" } },
+      { id: 2, attempt: 1 },
+    );
+    expect(calls[0]?.args.text).toBe(
+      "*Change worth a look:* <https://github.com/acme/checkout/pull/48|PR #48 Lower &lt;timeout&gt; &amp; retries> _(simulated)_ · deployed 2026-12-05 10:00 UTC\nChanges the payment client's timeout.",
+    );
+    expect(calls[1]?.args.text).toBe(
+      "*Change worth a look:* PR #48 Lower &lt;timeout&gt; &amp; retries · deployed 2026-12-05 05:00 EST\nChanges the payment client's timeout.",
+    );
+  });
+
+  it("says who confirmed or ruled out a change", async () => {
+    const calls = fakeSlack(() => ({ ts: "1.1" }));
+    const adapter = slackOutbound(TOKEN);
+    const linked = { ...incident, links: { slackChannelId: channel.id } };
+    const plain = { ...change, title: "Lower timeout" };
+    const link = "<https://github.com/acme/checkout/pull/48|PR #48 Lower timeout>";
+    await adapter.deliver(linked, { type: "suspect_updated", change: { ...plain, status: "confirmed", decidedBy: "Sam" } }, { id: 1, attempt: 1 });
+    await adapter.deliver(linked, { type: "suspect_updated", change: { ...plain, status: "ruled_out" } }, { id: 2, attempt: 1 });
+    await adapter.deliver(linked, { type: "suspect_updated", change: plain }, { id: 3, attempt: 1 });
+    expect(calls.map((call) => call.args.text)).toEqual([
+      `${link}: confirmed as a cause by Sam.`,
+      `${link}: ruled out.`,
+      `${link}: under suspicion again.`,
+    ]);
+  });
+});

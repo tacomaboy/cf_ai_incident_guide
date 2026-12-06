@@ -1,7 +1,7 @@
 import { routeAgentRequest } from "agents";
 import { handleDashboardShare } from "./dashboard-share";
 import { handleDeletion } from "./deletion";
-import { checkAiLimit } from "./limits";
+import { checkAiLimit, checkDecisionLimit } from "./limits";
 import { handleWebhook } from "./webhooks";
 
 export { IncidentAgent } from "./agents/incident-agent";
@@ -27,8 +27,9 @@ export default {
     const deletion = await handleDeletion(request, env, pathname);
     if (deletion) return deletion;
 
-    // Routes that spend Workers AI are rate limited per client before they reach an agent.
-    const limited = await checkAiLimit(request, env, pathname);
+    // Routes that spend Workers AI, and decisions every channel hears about, are rate limited per
+    // client before they reach an agent.
+    const limited = (await checkAiLimit(request, env, pathname)) ?? (await checkDecisionLimit(request, env, pathname));
     if (limited) return limited;
 
     // /agents/incident-agent/:id and /agents/team-agent/:id, over plain HTTP only. The app never

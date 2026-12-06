@@ -22,6 +22,8 @@ const TOOL_LABELS: Record<string, string> = {
   set_impact: "Impact",
   add_action_item: "Action item",
   resolve_incident: "Resolve",
+  find_recent_changes: "Changes",
+  mark_suspect: "Change",
 };
 
 /** One entry in the feed: a saved activity item, or a message still in flight in this browser. */

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Sets the deployed Worker's Slack and Jira secrets (#18), checking each value as it is pasted.
-// It asks for each value in the terminal (secrets don't show on screen), checks it against Slack
-// and Jira straight away, and asks again if it is wrong. It also makes the Jira webhook's secret
-// and reads the Jira account id from the sign-in. At the end it uploads them all in one go with
+// Sets the deployed Worker's Slack, Jira and GitHub secrets (#18, #17), checking each value as it
+// is pasted. It asks for each value in the terminal (secrets don't show on screen), checks it
+// against Slack, Jira and GitHub straight away, and asks again if it is wrong. It also makes the
+// Jira webhook's secret and reads the Jira account id from the sign-in. GitHub is only read, with
+// GET requests (scripts/check-github.mjs). At the end it uploads them all in one go with
 // `wrangler secret bulk`, piped in: nothing is written to disk.
 //
 // Run:  npm run setup:channels -- --url https://<app>
@@ -29,6 +30,7 @@ import {
   slackTokenProblem,
   webhookStatus,
 } from "./check-channels.mjs";
+import { GITHUB_READ_PERMISSIONS, checkGitHubAccess, githubTokenProblem } from "./check-github.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
@@ -147,6 +149,27 @@ async function askJira(prompter, url) {
   }
 }
 
+// GitHub (#17): a fine-grained, read-only token and the services' repositories, checked together
+// by reading every endpoint the Guide uses for each repository (GET only). A classic token is
+// refused. Returns the values that passed, or none.
+async function askGitHub(prompter) {
+  hint("A fine-grained token (github_pat_...) limited to the services' repositories, with");
+  hint(`${GITHUB_READ_PERMISSIONS} set to Read-only and nothing else (docs/demo-setup.md, section 8).`);
+  hint("Enter skips GitHub, and incidents keep the simulated change history.");
+  for (;;) {
+    const token = await askUntilRight(prompter, "GITHUB_TOKEN", true, shape(githubTokenProblem));
+    if (!token) return {};
+    hint("Which repositories each service lives in, as in checkout=acme/checkout; payments=acme/payments");
+    const repositories = await prompter.ask("GITHUB_REPOSITORIES", true);
+    if (!repositories) {
+      out("skip", "GitHub needs the token and the repositories together: skipping GitHub");
+      return {};
+    }
+    if (await checkGitHubAccess(token, repositories)) return { GITHUB_TOKEN: token, GITHUB_REPOSITORIES: repositories };
+    hint("Fix the token's access in GitHub or the repositories, then enter both again, or press Enter to skip GitHub.");
+  }
+}
+
 // Uploads the secrets in one request (one new version of the Worker), piping them to Wrangler.
 export function uploadSecrets(secrets, wrangler = WRANGLER) {
   return new Promise((done) => {
@@ -174,7 +197,7 @@ async function main() {
     return;
   }
 
-  console.log(`Sets the Slack and Jira secrets of the Worker at ${url}.`);
+  console.log(`Sets the Slack, Jira and GitHub secrets of the Worker at ${url}.`);
   console.log("Paste each value when it is asked for. Each is checked straight away, secrets don't show as you");
   console.log("paste them, and nothing is written to disk. Enter alone skips a setting, which leaves the Worker's");
   console.log("value as it is. Nothing is uploaded until you say yes at the end.");
@@ -219,6 +242,9 @@ async function main() {
 
   heading("Jira");
   Object.assign(values, await askJira(prompter, url));
+
+  heading("GitHub");
+  Object.assign(values, await askGitHub(prompter));
 
   heading("Upload");
   const names = Object.keys(values).filter((name) => values[name]);

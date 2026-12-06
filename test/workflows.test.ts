@@ -48,6 +48,8 @@ describe("IncidentOpenWorkflow", () => {
       "changes skipped",
       "similar done",
     ]);
+    // No turn recorded a service, so there was nothing to look for changes in.
+    expect(state.opening.steps.find((step) => step.name === "changes")?.detail).toBe("Waiting for the affected service");
     expect(state.opening.steps.at(-1)?.detail).toBe("INC-1");
     expect(state.similarIncidents).toEqual([
       expect.objectContaining({ id: "past-checkout", number: 1, openActionItems: ["Add a canary stage to deploys"] }),

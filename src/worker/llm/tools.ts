@@ -1,23 +1,28 @@
 import { tool } from "ai";
 import { z } from "zod";
 import {
+  normalizeService,
   ROLES,
   SEVERITIES,
+  SUSPECT_STATUSES,
   type Incident,
   type Role,
   type Severity,
   type Source,
+  type SuspectedChange,
+  type SuspectStatus,
   type TimelineEntry,
   type TimelineKind,
 } from "../../shared/incident";
 import { proposeRole } from "../../shared/roles";
+import { decideSuspect, findSuspect, STATUS_DECISION } from "../../shared/suspects";
 
 /**
  * The record tools the model may call. Each one is validated in code before it touches the
  * record (see "How the LLM updates the record" in docs/DESIGN.md), and a rejected call returns
  * the reason so the model can correct itself.
  *
- * Still to come: query_metrics (#19), find_recent_changes and mark_suspect (#17).
+ * Still to come: query_metrics (#19).
  */
 
 /** What the tools need from the agent. */
@@ -25,6 +30,11 @@ export interface RecordAccess {
   read(): Incident;
   /** Applies the change and whatever it triggers (reminders, the postmortem). */
   write(next: Incident): Promise<void>;
+  /**
+   * Asks for a look at recent changes (#17). Never scans inside the turn: it answers from a scan
+   * of the same inputs made in the last two minutes, or books one and says so at once.
+   */
+  requestChangeScan(): ToolResult;
 }
 
 /**
@@ -41,9 +51,11 @@ export type ToolContext = {
   severitiesStated: Severity[];
   /** Whether the person's latest message gives this role to this person (see roleStated). */
   mayAssignRole: (role: Role, person: string) => boolean;
+  /** What the person's latest message says about a change worth a look (see suspectDecisionStated). */
+  suspectDecision: (change: SuspectedChange) => SuspectStatus | null;
 };
 
-type ToolResult = { ok: true; message: string } | { ok: false; error: string };
+export type ToolResult = { ok: true; message: string } | { ok: false; error: string };
 
 const MAX_TEXT = 500;
 const MAX_NAME = 80;
@@ -188,8 +200,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       description: "Record which service is affected, by its short name, e.g. checkout.",
       inputSchema: z.object({ service: z.string() }),
       execute: async ({ service }): Promise<ToolResult> => {
-        const name = service.trim().toLowerCase().replace(/[\s_]+/g, "-");
-        if (!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name)) {
+        const name = normalizeService(service);
+        if (!name) {
           return { ok: false, error: "service must be a short name of letters, digits and dashes, e.g. checkout." };
         }
         await update((incident) => ({ ...incident, service: name }));
@@ -259,6 +271,41 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       },
     }),
 
+    find_recent_changes: tool({
+      description:
+        "Check GitHub for merged pull requests, commits, releases and deployments to the affected service shortly before the incident started. Use when someone asks what changed.",
+      inputSchema: z.object({}),
+      // Never scans inside the turn: it answers from a scan just made, or books one (#17).
+      execute: async (): Promise<ToolResult> => record.requestChangeScan(),
+    }),
+
+    mark_suspect: tool({
+      description:
+        "Record what someone said about a change in changesWorthALook: confirmed (it is a cause), ruled_out (it isn't), or suspected (back on the list). Only when they said so.",
+      inputSchema: z.object({
+        change: z.string().describe("The change's ref from changesWorthALook, e.g. PR #48"),
+        status: z.enum(SUSPECT_STATUSES),
+      }),
+      execute: async ({ change, status }): Promise<ToolResult> => {
+        const current = record.read();
+        const found = findSuspect(current.suspectedChanges, change);
+        if (!found.ok) return { ok: false, error: found.error };
+        const target = found.change;
+        const result = decideSuspect(current, target.url, STATUS_DECISION[status], context.author, now().toISOString());
+        if (!result.ok) return { ok: false, error: result.error };
+        if (!result.changed) return { ok: true, message: result.message };
+        // Only a decision a person stated, never the model's reading of the evidence (#17).
+        if (context.suspectDecision(target) !== status) {
+          return {
+            ok: false,
+            error: `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`,
+          };
+        }
+        await record.write(result.incident);
+        return { ok: true, message: result.message };
+      },
+    }),
+
     resolve_incident: tool({
       description:
         "Resolve the incident once the user says it is resolved or the fix is confirmed. Only when the user asks or clearly confirms.",
@@ -287,6 +334,12 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     }),
   };
 }
+
+const SUSPECT_STATUS_SAID: Record<SuspectStatus, string> = {
+  confirmed: "is a cause",
+  ruled_out: "is ruled out",
+  suspected: "should be back on the list",
+};
 
 /**
  * A status change dated before the incident started can't be right: usually the start was

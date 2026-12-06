@@ -1,5 +1,6 @@
 import { ROLE_PHRASES } from "../../shared/roles";
-import type { Incident, Severity, Status, TimelineKind } from "../../shared/incident";
+import { changeLanded, escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
+import type { Incident, Severity, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
 import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
 
 /**
@@ -96,9 +97,9 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
           case "suspect_found":
-            return `Change worth a look: [${event.change.title}](${event.change.url})`;
+            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
-            return `${event.change.title}: ${suspectStatus(event.change.status)}.`;
+            return `${suspectLabel(event.change, false)}: ${suspectVerdict(event.change)}.`;
           case "reminder":
             return event.kind === "status_update_due"
               ? "A status update is due."
@@ -149,9 +150,9 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Linked issue created: ${event.item.text}`;
           case "suspect_found":
-            return `Comment: change worth a look, [${event.change.title}](${event.change.url}).`;
+            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
-            return `Comment: ${event.change.title}, ${suspectStatus(event.change.status)}.`;
+            return `Comment: ${suspectLabel(event.change, false)}, ${suspectVerdict(event.change)}.`;
           case "postmortem_ready":
             return "Postmortem attached to the ticket.";
           default:
@@ -163,8 +164,22 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
   );
 }
 
-function suspectStatus(status: "suspected" | "confirmed" | "ruled_out"): string {
-  if (status === "confirmed") return "confirmed as a cause";
-  if (status === "ruled_out") return "ruled out";
-  return "under suspicion again";
+/**
+ * When a change landed, after `separator`, as Slack and Jira show it: absolute, in the incident's
+ * time zone, so it stays right when the start moves. Empty when the time is unreadable.
+ */
+function landedText(change: SuspectedChange, incident: Incident, separator: string): string {
+  const landed = changeLanded(change, incident.timeZone);
+  return landed ? `${separator}${escapeMarkdown(landed)}` : "";
+}
+
+/**
+ * A change as the feed names it: its ref and title, linked when the url is https (GitHub titles
+ * are untrusted, so they are escaped), with a "(simulated)" label on the recorded stand-in history.
+ */
+function suspectLabel(change: SuspectedChange, withLabel = true): string {
+  const text = escapeMarkdown(`${change.ref} ${change.title}`);
+  const url = httpsUrl(change.url);
+  const named = url ? `[${text}](${url})` : text;
+  return withLabel && change.simulated ? `${named} (simulated)` : named;
 }

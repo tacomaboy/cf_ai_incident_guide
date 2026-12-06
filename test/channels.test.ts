@@ -322,6 +322,7 @@ describe("delivery", () => {
       "changes skipped",
       "similar done",
     ]);
+    expect(state.opening.steps.find((step) => step.name === "changes")?.detail).toBe("Waiting for the affected service");
     expect(state.opening.steps.find((step) => step.name === "pager")).toMatchObject({
       label: "Page the on-call",
       detail: "Paged the on-call",

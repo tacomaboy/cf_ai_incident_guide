@@ -5,6 +5,8 @@
 // secret comes from the workspace id, so only the webhook URL changes each run. A different
 // workspace id gives a different Jira secret. It starts
 // the dev server with those values in its environment and prints the tunnel's address for Slack and Jira.
+// GitHub's settings (#17), GITHUB_TOKEN, GITHUB_REPOSITORIES and CHANGE_WINDOW_HOURS, aren't asked
+// for: set them in this terminal's environment and they reach the dev server too.
 //
 // Run:  npm run dev:channels        (Ctrl+C stops the tunnel and the dev server)
 //       npm run dev:channels -- --jira
@@ -17,6 +19,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { UUID_PATTERN, checkJiraAccount, createPrompter, heading, jiraAuth, jiraBaseProblem, jiraKeyProblem, out, slackTokenProblem } from "./check-channels.mjs";
+import { githubTokenProblem } from "./check-github.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VITE = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
@@ -27,7 +30,8 @@ const TUNNEL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const SIGNING_SECRET_PATTERN = /^[0-9a-f]{32}$/;
 // Keep system and dev tool settings, including Wrangler's sign-in for remote Workers AI.
 // CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, if set for Wrangler, also reach the Worker as its Cloudflare settings (#19).
-const VITE_ENV_PATTERN = /^(path|pathext|systemroot|systemdrive|windir|comspec|os|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|username|userdomain|user|logname|shell|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|commonprogramfiles|commonprogramfiles\(x86\)|commonprogramw6432|allusersprofile|public|number_of_processors|processor_architecture|processor_identifier|lang|language|lc_[a-z]+|tz|term|term_program|colorterm|force_color|no_color|wt_session|ci|xdg_[a-z_]+|(http|https|all|no)_proxy|node_options|node_extra_ca_certs|node_use_system_ca|ssl_cert_file|ssl_cert_dir|(cloudflare|wrangler|miniflare)_[a-z0-9_]+)$/i;
+// GITHUB_TOKEN, GITHUB_REPOSITORIES and CHANGE_WINDOW_HOURS, if set in this terminal, reach it as its GitHub settings (#17).
+const VITE_ENV_PATTERN = /^(path|pathext|systemroot|systemdrive|windir|comspec|os|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|username|userdomain|user|logname|shell|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|commonprogramfiles|commonprogramfiles\(x86\)|commonprogramw6432|allusersprofile|public|number_of_processors|processor_architecture|processor_identifier|lang|language|lc_[a-z]+|tz|term|term_program|colorterm|force_color|no_color|wt_session|ci|xdg_[a-z_]+|(http|https|all|no)_proxy|node_options|node_extra_ca_certs|node_use_system_ca|ssl_cert_file|ssl_cert_dir|(cloudflare|wrangler|miniflare)_[a-z0-9_]+|github_token|github_repositories|change_window_hours)$/i;
 
 const children = [];
 
@@ -246,6 +250,19 @@ async function main() {
   if (connectJira && !jira.JIRA_ACCOUNT_ID) out("skip", "This session will use simulated Jira posts.");
 
   prompter.close();
+
+  // GitHub (#17) isn't asked for: its settings come from this terminal's environment, if set there.
+  heading("GitHub");
+  const githubToken = process.env.GITHUB_TOKEN?.trim();
+  if (!githubToken) {
+    out("skip", "No GITHUB_TOKEN in this terminal's environment: incidents get the simulated change history for checkout");
+  } else if (githubTokenProblem(githubToken)) {
+    out("FIX", `${githubTokenProblem(githubToken)}. Until then the Guide skips GitHub.`);
+  } else if (!process.env.GITHUB_REPOSITORIES?.trim()) {
+    out("FIX", "GITHUB_TOKEN is set but GITHUB_REPOSITORIES isn't, so no service has a repository to read");
+  } else {
+    out("ok", "GITHUB_TOKEN and GITHUB_REPOSITORIES from this terminal: this workspace's incidents read real GitHub (npm run check:github checks them)");
+  }
 
   // The same workspace gives Jira the same secret each run, so only the webhook URL changes.
   // The secret is as private as the workspace id, and nothing is stored.

@@ -7,8 +7,8 @@
 # Jira secret from the workspace id, so only the webhook URL changes each run. A different workspace
 # id, such as after clearing the local app's storage, gives a different secret. Never put the
 # deployed app's values here.
-# Production: `npm run setup:channels -- --url <app>` sets the Slack and Jira ones, checking each;
-# any one can also be set with `npx wrangler secret put NAME`.
+# Production: `npm run setup:channels -- --url <app>` sets the Slack, Jira and GitHub ones, checking
+# each; any one can also be set with `npx wrangler secret put NAME`.
 #
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
 # stands in for it (see "Demo environment" in docs/DESIGN.md).
@@ -34,8 +34,24 @@ JIRA_WEBHOOK_SECRET=
 # Required for outbound Jira. The integration user's account id keeps the Guide's updates from echoing back.
 JIRA_ACCOUNT_ID=
 
-# GitHub (#17): a read-only fine-grained token for the services' repositories.
+# GitHub (#17): a read-only fine-grained token (github_pat_...) for the services' repositories.
+# The token and repositories apply only to CHANNELS_WORKSPACE's incidents; every other
+# workspace gets the simulated history for the checkout service (SIMULATED_CHANNELS in
+# wrangler.jsonc lists "github").
+# Make it under Settings > Developer settings > Fine-grained tokens, with an expiry, limited to
+# the mapped repositories, and with these repository permissions, all Read-only, and nothing else:
+#   Metadata, Contents, Pull requests, Deployments
+# Classic tokens (ghp_...) are refused. `npm run check:github` reads every endpoint the Guide uses
+# with it (GET only) and prints the permission GitHub says each one needs (docs/demo-setup.md, section 8).
 GITHUB_TOKEN=
+# Which repositories each service lives in, separated by ";": service=owner/repo, at most two
+# repositories per service, with an optional :path for a service's folder in a shared repository.
+# Service names match the record's, so "Checkout API" is checkout-api.
+# Example: GITHUB_REPOSITORIES=checkout=acme/checkout; payments=acme/payments,acme/platform:services/payments
+GITHUB_REPOSITORIES=
+# How many hours before the start to look for changes: 1 to 168 (default 24). Unlike the two
+# settings above, this one applies to every workspace, the simulated history included.
+CHANGE_WINDOW_HOURS=
 
 # Cloudflare (#19): a read-only API token for analytics, Workers observability and the audit log.
 CLOUDFLARE_ACCOUNT_ID=

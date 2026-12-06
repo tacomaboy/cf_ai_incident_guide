@@ -10,6 +10,7 @@ import { FeedEntryView, type FeedEntry } from "./Feed";
 import { PortalMembership } from "./PortalMembership";
 import { RecordPanel } from "./RecordPanel";
 import { useRoleDecider } from "./RoleConfirm";
+import { useSuspectDecider } from "./SuspectDecision";
 import { useIncidentStream, type StreamState } from "./useIncidentStream";
 
 const STREAM_LABELS: Record<StreamState, string> = {
@@ -25,6 +26,7 @@ export function IncidentPage({ id, name }: { id: string; name: string }) {
   const membershipChannels = channels.filter(({ id, simulated }) => !simulated && (id === "slack" || id === "jira"));
   const [tab, setTab] = useState<"chat" | "record">("chat");
   const decider = useRoleDecider(id, name);
+  const suspectDecider = useSuspectDecider(id, name);
   const responding = state === "live" && requestedResponders.some((person) => isNamed(person, name));
 
   useEffect(() => {
@@ -167,6 +169,7 @@ export function IncidentPage({ id, name }: { id: string; name: string }) {
               incident={incident}
               channels={channels}
               decider={state === "deleted" ? undefined : decider}
+              suspectDecider={state === "deleted" ? undefined : suspectDecider}
               onRetryOpening={state === "deleted" ? undefined : () => retryOpening(id)}
             />
           ) : (
