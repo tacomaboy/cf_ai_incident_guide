@@ -243,6 +243,21 @@ describe("changes worth a look (#17)", () => {
     expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Ana" });
   });
 
+  it("confirms a change when the reason for it follows the confirm (#55)", async () => {
+    fakeWorkersAI([
+      { text: "Which service is it?" },
+      { calls: [{ name: "mark_suspect", args: { change: "PR #48", status: "confirmed" } }] },
+      { text: "Marked PR #48 as a confirmed cause." },
+    ]);
+    const id = newId();
+    await withSuspects(id);
+
+    // The message from #17's live test: the reason after the comma says what PR #48 broke.
+    const confirmed = await chat(id, "Confirm PR #48 as the cause, the timeout change broke payments", { author: "Sam" });
+    expect(confirmed.body).toContain("Sam confirmed PR #48 as a cause.");
+    expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "confirmed", decidedBy: "Sam" });
+  });
+
   it("asks for the service before checking recent changes", async () => {
     fakeWorkersAI([
       { text: "Which service is it?" },

@@ -903,6 +903,27 @@ const FOLLOW_UP = new Set("rolling roll back reverting revert it now we're i'm w
 /** Where a follow-up may start once the confirm is said: a comma, dash or full stop, "so", "and". */
 const BREAK = /^(?:\s-\s|[,;:.!?—–\n]|so|and|then)$/;
 
+/** In what confirmsOnly reads, the change being decided, and any other change named. */
+const THIS_CHANGE = "\u0000";
+const OTHER_CHANGE = "\u0001";
+
+/**
+ * After a confirm and a break, or "because", the reason for it (#55): "Confirm PR #48 as the
+ * cause, the timeout change broke payments", "PR 48 confirmed, it caused the 5xx errors". It starts
+ * with the change itself or a word pointing back at it, and says what the change caused (see
+ * reasonEnd).
+ */
+const REASON_SUBJECTS = new Set([THIS_CHANGE, "it", "it's", "this", "that", "that's", "which"]);
+/** What may stand between a reason's subject and its verb: "it's what caused", "it has been causing", "it definitely broke". */
+const REASON_BETWEEN = new Set("is was has have had been definitely clearly certainly really actually indeed also obviously just what".split(" "));
+/** A reason's verb, with the word it needs after it: "caused", "broke", "took down", "led to". */
+const REASON_VERBS = new Map<string, string>([
+  ..."caused causes causing broke breaks breaking triggered triggers triggering".split(" ").map((verb) => [verb, ""] as const),
+  ..."took takes taking brought brings bringing".split(" ").map((verb) => [verb, "down"] as const),
+  ..."led leads leading".split(" ").map((verb) => [verb, "to"] as const),
+  ..."resulted results resulting".split(" ").map((verb) => [verb, "in"] as const),
+]);
+
 /** Slack writes emoji as ":white_check_mark:", and "+1" is a thumbs up: neither says anything. */
 const SLACK_EMOJI = /:[a-z0-9_+'-]+:|(?<![\w+])\+1\b|\bthank you\b/gi;
 
@@ -1381,9 +1402,10 @@ function causedBefore(stretch: string): string {
  * and leaving out what it decides about other changes ("rule out commit 3f9a2c1"), every word must
  * stand around the confirm ("Yes, PR 48 is confirmed", "please confirm PR 48 as the root cause of
  * the 5xx errors") or, after a break once the confirm is said, be a follow-up ("PR 48 confirmed,
- * rolling back"). So "I confirmed PR #48, it's safe", "Sam, please confirm PR 48" and "Confirmed PR
- * 48 and commit 3f9a2c1 both went out at 10:02" decide nothing. Neither do "Deploy 3f9a2c1
- * confirmed" or "the timeout deploy is confirmed": a change named as a deploy or release is
+ * rolling back") or the reason for it ("Confirm PR #48 as the cause, the timeout change broke
+ * payments", see reasonEnd). So "I confirmed PR #48, it's safe", "Sam, please confirm PR 48" and
+ * "Confirmed PR 48 and commit 3f9a2c1 both went out at 10:02" decide nothing. Neither do "Deploy
+ * 3f9a2c1 confirmed" or "the timeout deploy is confirmed": a change named as a deploy or release is
  * confirmed only by a command ("confirm deploy 3f9a2c1", "mark the timeout deploy as confirmed").
  */
 function confirmsOnly(
@@ -1399,6 +1421,10 @@ function confirmsOnly(
     const parts = decide(clause, listed, titles);
     const mentions = parts?.mentions ?? mentionsIn(clause, listed, titles);
     let text = blanked(clause, mentions);
+    // Another change stays marked, so nothing it did reads as this one's reason ("the health change broke payments").
+    for (const mention of mentions) {
+      if (!mention.urls.includes(change.url)) text = text.slice(0, mention.start) + OTHER_CHANGE + text.slice(mention.start + 1);
+    }
     parts?.decided.forEach((decision, i) => {
       if (decision === null || decision === "said_confirm") return;
       const { start, end } = parts.segments[i]!;
@@ -1407,26 +1433,86 @@ function confirmsOnly(
     for (const mention of mentions) {
       if (!mention.urls.includes(change.url)) continue;
       kindNamed ||= KIND_NOUN.test(clause.slice(mention.start, mention.end));
-      text = text.slice(0, mention.start) + "\u0000" + text.slice(mention.start + 1);
+      text = text.slice(0, mention.start) + THIS_CHANGE + text.slice(mention.start + 1);
     }
     kept.push(text.replace(CAUSE_OF, causeOf(effects)));
   }
-  const tokens = kept.join(" . ").replace(SLACK_EMOJI, " ").toLowerCase().match(/\u0000|[\p{L}\p{N}']+|\s-\s|[,;:.!?—–\n]/gu) ?? [];
+  // A time ("10:02") is one word, so a reason's "at 10:02" isn't split at its colon.
+  const tokens =
+    kept.join(" . ").replace(SLACK_EMOJI, " ").toLowerCase().match(/[\u0000\u0001]|\b\d{1,2}:\d{2}\b|[\p{L}\p{N}']+|\s-\s|[,;:.!?—–\n]/gu) ?? [];
 
   let confirmed = false;
   let named = false;
   let followUp = false;
   // The first word after "yes", "please" and the like, to tell a command from a statement.
   let first: string | undefined;
-  for (const token of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    // Another change named says nothing about this one, as when it was blanked out.
+    if (token === OTHER_CHANGE) continue;
     if (first === undefined && !BREAK.test(token) && !LEAD_INS.has(token)) first = token;
-    if (token === "\u0000") named = true;
-    else if (BREAK.test(token)) followUp ||= confirmed && named;
-    else if (/^(?:confirm(?:ed|s|ing)?|cause|culprit)$/.test(token)) confirmed = true;
+    if (token === THIS_CHANGE) named = true;
+    else if (BREAK.test(token) || token === "because") {
+      // Once the confirm is said, the reason for it may follow: "Confirm PR #48 as the cause, the timeout change broke payments".
+      const opens = confirmed && named;
+      const reason = opens ? reasonEnd(tokens, i + 1, effects) : -1;
+      if (reason > i + 1) i = reason - 1;
+      else if (token === "because") return false;
+      followUp ||= opens;
+    } else if (/^(?:confirm(?:ed|s|ing)?|cause|culprit)$/.test(token)) confirmed = true;
     else if (!CONFIRM_WORDS.has(token) && !(followUp && FOLLOW_UP.has(token))) return false;
   }
   if (kindNamed && !COMMANDS.has(first ?? "")) return false;
   return confirmed && named;
+}
+
+/**
+ * Where a reason for a confirm that starts at `from` ends: at the next break, or -1 when the words
+ * there aren't one. Its subject is the change ("the timeout change") or "it", "this", "that" or
+ * "which"; its verb says the change caused something ("caused", "broke", "took down", "led to"),
+ * with only small words between ("it's what caused"); and it says what the change caused, which
+ * must be able to be this incident, as for a stated cause (see isEffect): "payments", "the 5xx
+ * errors", "checkout at 10:02", "payments and checkout". Not "it broke" (the change itself may have
+ * failed), "it broke the build", "it caused yesterday's outage", "it broke payments on canary", "it
+ * caused the failures in PR 50", "it didn't break payments", "it was caused by the provider", or
+ * anything said of another change or person ("the health change broke payments", "Sam broke
+ * payments").
+ */
+function reasonEnd(tokens: string[], from: number, effects: Set<string>): number {
+  let i = from;
+  if (tokens[i] === "the" && tokens[i + 1] === THIS_CHANGE) i += 1;
+  if (!REASON_SUBJECTS.has(tokens[i] ?? "")) return -1;
+  i += 1;
+  while (REASON_BETWEEN.has(tokens[i] ?? "")) i += 1;
+  const particle = REASON_VERBS.get(tokens[i] ?? "");
+  if (particle === undefined) return -1;
+  i += 1;
+  if (particle !== "") {
+    if (tokens[i] !== particle) return -1;
+    i += 1;
+  }
+  // "it was caused by the provider" says what caused the failure, not what the change caused.
+  if (tokens[i] === "by") return -1;
+  let end = effectEnd(tokens, i, effects);
+  // More of what it caused after "and" or a comma: "broke payments and checkout", but not "broke payments, rolling back".
+  while (end >= 0 && (tokens[end] === "and" || tokens[end] === ",")) {
+    const more = effectEnd(tokens, end + 1, effects);
+    if (more < 0) break;
+    end = more;
+  }
+  return end;
+}
+
+/**
+ * Where what a change caused, starting at `from`, ends: at the next break. -1 when there is
+ * nothing there, it names a change, or it couldn't be this incident (see isEffect).
+ */
+function effectEnd(tokens: string[], from: number, effects: Set<string>): number {
+  let end = from;
+  while (end < tokens.length && !BREAK.test(tokens[end]!)) end += 1;
+  const caused = tokens.slice(from, end);
+  if (caused.length === 0 || caused.some((token) => token === THIS_CHANGE || token === OTHER_CHANGE)) return -1;
+  return isEffect(caused.join(" "), effects) ? end : -1;
 }
 
 /**
@@ -1526,7 +1612,8 @@ function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Ma
       continue;
     }
     const between = previous ? text.slice(previous.end, mention.start) : "";
-    if (previous && sameTargets(previous, mention) && !new RegExp(SPLITTER.source, "i").test(between)) {
+    // A reason names the change again: "Confirm PR 48 as the cause because the timeout change broke payments" (#55).
+    if (previous && sameTargets(previous, mention) && !new RegExp(`${SPLITTER.source}|\\bbecause\\b`, "i").test(between)) {
       previous.end = mention.end;
     } else {
       mentions.push({ ...mention });
