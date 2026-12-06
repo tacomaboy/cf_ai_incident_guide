@@ -12,44 +12,52 @@ export const SETTINGS = ["CLOUDFLARE_READ_TOKEN", "CLOUDFLARE_READ_ACCOUNT_ID", 
 export const FULL_FEATURES = { datetimeMinute: true, scriptVersion: true, coloCode: true, wallTime: true };
 export const REDUCED_FEATURES = { datetimeMinute: false, scriptVersion: false, coloCode: false, wallTime: false };
 
-const VARIABLES = "($accountTag: string!, $script: string!, $start: Time!, $end: Time!)";
-const FILTER = "{scriptName: $script, datetime_geq: $start, datetime_lt: $end}";
-const ACCOUNT = "viewer { accounts(filter: {accountTag: $accountTag})";
+const FILTER = "filter: { scriptName: $script, datetime_geq: $start, datetime_lt: $end }";
+
+// The query builders below are copies of the Worker's, character for character, so the check
+// sends what the Guide sends. src/worker/signals/queries.test.ts fails when they drift apart.
 
 // As in src/worker/signals/graphql.ts
-export function seriesQuery(features) {
-  const time = features.datetimeMinute ? "datetimeMinute" : "datetime";
-  return `query IncidentGuideSeries${VARIABLES} {
-  ${ACCOUNT} {
-    workersInvocationsAdaptive(limit: 5000, filter: ${FILTER}, orderBy: [${time}_ASC]) {
-      sum { requests errors }
-      dimensions { ${time} }
+function analyticsQuery(operation, nodes) {
+  return `query ${operation}($accountTag: string!, $script: string!, $start: Time!, $end: Time!) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      ${nodes.join("\n      ")}
     }
-  } }
+  }
 }`;
 }
 
 // As in src/worker/signals/graphql.ts
-export function scopeQuery(features) {
-  const quantiles = features.wallTime ? "cpuTimeP50 cpuTimeP99 wallTimeP50 wallTimeP99" : "cpuTimeP50 cpuTimeP99";
-  const nodes = [
-    ...(features.scriptVersion ? [["byVersion", "scriptVersion"]] : []),
-    ...(features.coloCode ? [["byColo", "coloCode"]] : []),
-    ["byStatus", "status"],
-  ];
-  return `query IncidentGuideScope${VARIABLES} {
-  ${ACCOUNT} {
-${nodes.map(([alias, field]) => `    ${alias}: workersInvocationsAdaptive(limit: 5000, filter: ${FILTER}) {
-      sum { requests errors }
-      quantiles { ${quantiles} }
-      dimensions { ${field} }
-    }`).join("\n")}
-  } }
-}`;
+export function seriesQuery({ datetimeMinute }) {
+  const time = datetimeMinute ? "datetimeMinute" : "datetime";
+  return analyticsQuery("IncidentGuideSeries", [
+    `workersInvocationsAdaptive(limit: 5000, ${FILTER}, orderBy: [${time}_ASC]) {
+        sum { requests errors }
+        dimensions { ${time} }
+      }`,
+  ]);
+}
+
+// As in src/worker/signals/graphql.ts
+export function scopeQuery({ scriptVersion, coloCode, wallTime }) {
+  const grouped = (alias, dimension) =>
+    `${alias}: workersInvocationsAdaptive(limit: 5000, ${FILTER}) {
+        sum { requests errors }
+        dimensions { ${dimension} }
+      }`;
+  const nodes = [];
+  if (scriptVersion) nodes.push(grouped("byVersion", "scriptVersion"));
+  if (coloCode) nodes.push(grouped("byColo", "coloCode"));
+  nodes.push(grouped("byStatus", "status"));
+  nodes.push(`overall: workersInvocationsAdaptive(limit: 1, ${FILTER}) {
+        quantiles { cpuTimeP50 cpuTimeP99${wallTime ? " wallTimeP50 wallTimeP99" : ""} }
+      }`);
+  return analyticsQuery("IncidentGuideScope", nodes);
 }
 
 export const TIME_SETTINGS_QUERY = `query IncidentGuideSettings($accountTag: string!) {
-  ${ACCOUNT} { settings { workersInvocationsAdaptive { maxDuration maxPageSize notOlderThan } } } }
+  viewer { accounts(filter: { accountTag: $accountTag }) { settings { workersInvocationsAdaptive { maxDuration maxPageSize notOlderThan } } } }
 }`;
 
 export const TELEMETRY_KEYS = {
@@ -71,13 +79,14 @@ function serviceFilter(worker) {
 
 // As in src/worker/signals/telemetry.ts
 export function seriesBody(window) {
-  const times = timeframe(window);
+  const range = timeframe(window);
   return {
     queryId: "incident-guide-series",
-    timeframe: times,
+    timeframe: range,
     view: "calculations",
-    granularity: Math.max(1, Math.ceil((times.to - times.from) / MINUTE)),
     chartType: "timeseries",
+    granularity: Math.max(1, Math.ceil((range.to - range.from) / MINUTE)),
+    limit: 2000,
     parameters: {
       filters: [serviceFilter(window.worker)],
       calculations: [{ operator: "count", alias: "requests" }],
@@ -96,6 +105,7 @@ export function pathsBody(window) {
     timeframe: timeframe(window),
     view: "calculations",
     chartType: "aggregate",
+    limit: 2000,
     parameters: {
       filters: [serviceFilter(window.worker)],
       calculations: [{ operator: "count", alias: "requests" }],
@@ -103,6 +113,7 @@ export function pathsBody(window) {
         { type: "string", value: TELEMETRY_KEYS.path },
         { type: "number", value: TELEMETRY_KEYS.status },
       ],
+      orderBy: { value: "requests", order: "desc" },
     },
   };
 }

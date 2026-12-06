@@ -1,5 +1,6 @@
 import type { Incident, SuspectedChange } from "../../shared/incident";
 import { changeLanded, httpsUrl, suspectVerdict } from "../../shared/suspects";
+import { unlinkable } from "../signals/findings";
 import { channelSettings, simulates } from "./config";
 import { SlackApiError, slackApi } from "./slack-api";
 import { slackInbound } from "./slack-inbound";
@@ -286,8 +287,10 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
     case "suspect_updated":
       return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;
     case "signal_found": {
+      // The summary carries request paths and exception messages from Workers Logs, which anyone
+      // can write: Slack links bare URLs and emails, so unlinkable breaks them up.
       const { summary, dashboardUrl, simulated } = event.signal;
-      return [`*Metrics:* ${escapeSlack(summary)}`, simulated ? "_(simulated)_" : undefined, link(httpsUrl(dashboardUrl), "Dashboard")]
+      return [`*Metrics:* ${escapeSlack(unlinkable(summary))}`, simulated ? "_(simulated)_" : undefined, link(httpsUrl(dashboardUrl), "Dashboard")]
         .filter(Boolean).join(" ");
     }
     case "reminder":

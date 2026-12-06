@@ -162,7 +162,7 @@ describe("Cloudflare audit candidates", () => {
     ]);
   });
 
-  it.each(["forbidden", "not_found"] as const)("keeps deployments when the audit log is %s", async (kind) => {
+  it.each(["forbidden", "not_found"] as const)("keeps deployments and notes, without a partial list, an audit log that is %s", async (kind) => {
     const { client } = fakeClient((path) => {
       if (path === `${script}/deployments`) return envelope({ deployments: [{
         ...deploy("one", 1, bad),
@@ -175,6 +175,21 @@ describe("Cloudflare audit candidates", () => {
     const source = cloudflareChanges(client, { worker, service: "checkout" }, links);
     const result = await source.list(worker, since, Date.parse(iso(10)));
     expect(result.candidates).toHaveLength(1);
+    // A token without Audit Logs Read would otherwise make every scan "partial: Cloudflare limit reached".
+    expect(result.partial).toBe(false);
+    expect(result.notes).toEqual(["Cloudflare audit log unavailable."]);
+  });
+
+  it("marks the list partial when a later audit page is refused", async () => {
+    const { client } = fakeClient((path, query) => {
+      if (path === `${script}/deployments`) return envelope({ deployments: [] });
+      if (path === `${script}/versions`) return envelope({ items: [] });
+      if (path === "/logs/audit" && !query.cursor) return envelope([audit("first")], { count: 1, cursor: "next" });
+      if (path === "/logs/audit") throw new CloudflareError("forbidden", "Audit data unavailable.");
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    const result = await cloudflareChanges(client, { worker, service: "checkout" }, links).list(worker, since, Date.parse(iso(10)));
+    expect(result.candidates.map(({ ref }) => ref)).toEqual(["config first"]);
     expect(result.partial).toBe(true);
     expect(result.notes).toEqual(["Cloudflare audit log unavailable."]);
   });

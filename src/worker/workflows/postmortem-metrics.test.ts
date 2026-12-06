@@ -40,6 +40,13 @@ describe("Cloudflare data in postmortems", () => {
     expect(text).toContain("| Mitigated | 2026-12-06 06:22 PST (from Cloudflare metrics) | 21 min |");
   });
 
+  it("names a simulated read as simulated in the onset and mitigation notes", () => {
+    const text = document({ metrics: { ...metrics, simulated: true }, detectedAt: start });
+    expect(text).toContain("| Onset | 2026-12-06 06:01 PST (from simulated Cloudflare metrics) | |");
+    expect(text).toContain("| Mitigated | 2026-12-06 06:22 PST (from simulated Cloudflare metrics) | 21 min |");
+    expect(document({ metrics: { ...metrics, source: "logs", simulated: true } })).toContain("06:22 PST (from simulated Workers Logs)");
+  });
+
   it("keeps an earlier reported start and falls back to the stated or resolved time", () => {
     const read = { ...metrics, onset: "2026-12-06T14:06:00.000Z", recoveredAt: undefined };
     const record = { ...incident, metrics: read, detectedAt: start };

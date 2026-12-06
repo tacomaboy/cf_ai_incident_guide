@@ -7,6 +7,7 @@ import {
   type ExceptionSample,
   type MetricSeries,
   type MinuteBucket,
+  type MissingPart,
   type PathStat,
   type ReadWindow,
   type TelemetryAggregate,
@@ -145,8 +146,11 @@ function pathStats(aggregates: TelemetryAggregate[] | undefined) {
     if (requests === undefined) continue;
     const status = httpStatus(row);
     if (status !== undefined) statuses.set(status, (statuses.get(status) ?? 0) + requests);
-    const path = group(row, TELEMETRY_KEYS.path);
-    if (typeof path !== "string" || !path) continue;
+    // Anyone can send a request path, and it can carry an email or an id, so it is redacted and
+    // capped at 120 characters like exception text. Paths that differ only there count as one.
+    const raw = group(row, TELEMETRY_KEYS.path);
+    const path = typeof raw === "string" ? redactLogText(raw) : "";
+    if (!path) continue;
     const stat = paths.get(path) ?? { path, requests: 0, failed: 0 };
     stat.requests += requests;
     if (status !== undefined && status >= 500) stat.failed += requests;
@@ -190,7 +194,7 @@ export async function readLogScope(
   const aggregates = pathRead.status === "fulfilled" ? calculation(pathRead.value)?.aggregates : undefined;
   const events = eventRead.status === "fulfilled" ? eventRead.value?.result?.events?.events : undefined;
   const { paths, statuses } = pathStats(aggregates);
-  const missing: string[] = [];
+  const missing: MissingPart[] = [];
   if (!Array.isArray(aggregates) || (aggregates.length && !paths.length)) missing.push("paths");
   if (!Array.isArray(aggregates) || (aggregates.length && !statuses.length)) missing.push("statuses");
   if (!Array.isArray(events)) missing.push("exceptions");

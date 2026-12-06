@@ -482,6 +482,18 @@ describe("findChanges with Cloudflare", () => {
     });
     expect(both.detail).toBe("Nothing worth a look in the 24 h before the start (0 checked) (partial: GitHub and Cloudflare limits reached)");
   });
+
+  it("adds Cloudflare's notes to the detail without calling an unreadable audit log a limit", async () => {
+    const noted = cloudflareSource(async () => ({ candidates: [], partial: false, notes: ["Cloudflare audit log unavailable."] }));
+    const result = await findChanges(env, measured, WITH_CLOUDFLARE, { now: NOW, cloudflareFor: () => noted, writeReasons: stubReasons().writeReasons });
+    expect(result.complete).toBe(true);
+    expect(result.detail).toBe("2 changes worth a look in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48; Cloudflare audit log unavailable");
+
+    const cutAndNoted = cloudflareSource(async () => ({ candidates: [], partial: true, notes: ["Cloudflare audit log read cut short."] }));
+    const cut = await findChanges(env, measured, WITH_CLOUDFLARE, { now: NOW, cloudflareFor: () => cutAndNoted, writeReasons: stubReasons().writeReasons });
+    expect(cut.complete).toBe(false);
+    expect(cut.detail).toBe("2 changes worth a look in acme/checkout (simulated) and acme-checkout (simulated Cloudflare); top PR #48 (partial: Cloudflare limit reached); Cloudflare audit log read cut short");
+  });
 });
 
 describe("defaultCloudflare", () => {

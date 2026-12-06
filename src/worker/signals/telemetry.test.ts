@@ -128,6 +128,33 @@ describe("Workers Logs response parsing", () => {
     expect(redactLogText).toHaveBeenCalledWith("timeout for first@example.test");
   });
 
+  it("redacts request paths and caps them at 120 characters, counting paths that differ only there as one", async () => {
+    // The real redaction: anyone can send a path, so it is treated like exception text.
+    const { redactLogText: real } = await vi.importActual<typeof import("./findings")>("./findings");
+    const stub = vi.mocked(redactLogText).getMockImplementation();
+    vi.mocked(redactLogText).mockImplementation(real);
+    try {
+      const long = `/search/${"q".repeat(200)}`;
+      const client = clientFor(
+        calculation({ aggregates: [
+          aggregate(3, { [keys.path]: "/users/ann@example.test/orders/12345678", [keys.status]: 500 }),
+          aggregate(2, { [keys.path]: "/users/bob@example.test/orders/87654321", [keys.status]: 500 }),
+          aggregate(1, { [keys.path]: "/from/192.0.2.1/ed9e99b2-5ecd-4a2e-ae82-b844c2ae0f93", [keys.status]: 200 }),
+          aggregate(1, { [keys.path]: long, [keys.status]: 200 }),
+        ] }),
+        envelope({ events: { events: [] } }),
+      );
+      const { paths } = await readLogScope(client, window);
+      expect(paths).toEqual([
+        { path: "/users/[redacted]/orders/[redacted]", requests: 5, failed: 5 },
+        { path: "/from/[redacted]/[redacted]", requests: 1, failed: 0 },
+        { path: long.slice(0, 120), requests: 1, failed: 0 },
+      ]);
+    } finally {
+      vi.mocked(redactLogText).mockImplementation(stub!);
+    }
+  });
+
   it("keeps exceptions when the path read fails and reports the missing breakdowns", async () => {
     const client = clientFor(new Response(null, { status: 403 }), envelope({ events: { events: [event("timeout")] } }));
     expect(await readLogScope(client, window)).toEqual({

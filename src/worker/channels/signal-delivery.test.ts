@@ -59,6 +59,17 @@ describe("signal delivery", () => {
       .toBe(`*Metrics:* ${signal.summary} &lt;0.1% baseline _(simulated)_ <${signal.dashboardUrl}|Dashboard>`);
   });
 
+  it("keeps URLs and emails in an untrusted Slack summary from becoming links", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true, ts: "1234.56" }));
+    vi.stubGlobal("fetch", fetcher);
+    // Request paths and exception messages come from the public internet (plan 1.7).
+    const summary = "Failing: /https://evil.example/a. “fetch HTTP://evil.example or www.evil.example for bob@evil.example” (2).";
+    await slackOutbound("fake-slack-token").deliver(incident, { type: "signal_found", signal: { ...signal, summary } }, delivery);
+    const { text } = JSON.parse(String(fetcher.mock.calls[0]![1]?.body)) as { text: string };
+    expect(text).not.toMatch(/https?:\/\/evil|www\.evil|@evil/i);
+    expect(text.replaceAll(String.fromCodePoint(0x2060), "")).toBe(`*Metrics:* ${summary} <${signal.dashboardUrl}|Dashboard>`);
+  });
+
   it.each([
     { dashboardUrl: signal.dashboardUrl, linked: true },
     { dashboardUrl: "http://dash.cloudflare.com/workers/metrics", linked: false },

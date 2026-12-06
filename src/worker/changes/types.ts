@@ -105,11 +105,18 @@ export type ChangeSource = {
   kind: "github" | "simulated" | "cloudflare";
   /** For details and notices, e.g. "GitHub", "GitHub (simulated)" or "Cloudflare". */
   label: string;
-  /** The repo's (for Cloudflare, the Worker's) changes between `since` and `until` (epoch milliseconds). */
-  list(repo: string, since: number, until: number): Promise<{ candidates: ChangeCandidate[]; partial: boolean }>;
+  /**
+   * The repo's (for Cloudflare, the Worker's) changes between `since` and `until` (epoch
+   * milliseconds). `partial` means a limit cut the list short; `notes` say what else wasn't read
+   * (e.g. "Cloudflare audit log unavailable."), for the scan's detail.
+   */
+  list(repo: string, since: number, until: number): Promise<ChangeList>;
   /** A change's files, or null when they can't be read. */
   files(repo: string, change: ChangeCandidate): Promise<ChangeFiles | null>;
 };
+
+/** One source's list of changes. */
+export type ChangeList = { candidates: ChangeCandidate[]; partial: boolean; notes?: string[] };
 
 /** What a source read of a change's files; `complete` is false when more may follow the names. */
 export type ChangeFiles = { names: string[]; complete: boolean };

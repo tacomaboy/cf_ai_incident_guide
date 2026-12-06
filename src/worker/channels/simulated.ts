@@ -1,6 +1,7 @@
 import { ROLE_PHRASES } from "../../shared/roles";
 import { changeLanded, escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
 import type { Incident, Severity, Signal, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
+import { signalMarkdown } from "../signals/findings";
 import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
 
 /**
@@ -191,23 +192,15 @@ function suspectLabel(change: SuspectedChange, withLabel = true): string {
   return withLabel && change.simulated ? `${named} (simulated)` : named;
 }
 
-/** U+2060, invisible: it keeps remark-gfm from finding a link in the text around it. */
-const WORD_JOINER = String.fromCodePoint(0x2060);
-
 /**
  * A finding as the feed shows it: its summary, "(simulated)" when it is, and an https link to the
  * dashboard. The summary carries untrusted text (request paths and exception messages from Workers
- * Logs), so it must not make links of its own. remark-gfm links bare "http://", "www." and email
- * text even after character references are decoded, so a word joiner breaks each pattern instead.
+ * Logs), so signalMarkdown keeps it from making links of its own, as in the feed's own notice.
  */
 function signalPost(signal: Signal): string {
   const url = httpsUrl(signal.dashboardUrl)?.replace(/[()|\s]/g, urlCharacter);
   const label = signal.simulated ? " (simulated)" : "";
-  const summary = escapeMarkdown(signal.summary.replace(/\s+/g, " "))
-    .replaceAll("~", "\\~")
-    .replace(/https?(?=:\/\/)|www(?=\.)/gi, `$&${WORD_JOINER}`)
-    .replaceAll("@", `${WORD_JOINER}@`);
-  return `${summary}${label}${url ? ` [Dashboard](${url})` : ""}`;
+  return `${signalMarkdown(signal.summary)}${label}${url ? ` [Dashboard](${url})` : ""}`;
 }
 
 /** encodeURIComponent leaves parentheses alone, and an unbalanced one ends a Markdown link. */

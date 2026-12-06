@@ -1,6 +1,6 @@
 import type { Incident, Signal, Status } from "../../shared/incident";
 import { changeLanded, escapeMarkdown, httpsUrl } from "../../shared/suspects";
-import type { Breakdown, ImpactResult, OnsetFound, OnsetResult, RawSignalsRead } from "./types";
+import type { Breakdown, ImpactResult, MissingPart, OnsetFound, OnsetResult, RawSignalsRead } from "./types";
 
 export type SummaryContext = {
   worker: string;
@@ -62,8 +62,24 @@ function scopeText(breakdown: Breakdown, timeZone?: string): string {
   // escapeSlack, the feed's signalNotice, React), so an entity stored here would show literally.
   const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => `“${redactLogText(sample.message)}” (${count.format(sample.count)})`);
   if (exceptions.length) summary.push(`Exceptions from Workers Logs. ${exceptions.join(", ")}.`);
-  if (breakdown.missing.length) summary.push(`Unavailable: ${[...new Set(breakdown.missing)].join(", ")}.`);
+  if (breakdown.missing.length) summary.push(`Unavailable: ${missingText(breakdown.missing)}.`);
   return summary.join(" ");
+}
+
+/** How a finding names what couldn't be read. */
+const MISSING_LABELS: Record<MissingPart, string> = {
+  versions: "Worker versions",
+  locations: "locations",
+  statuses: "status breakdown",
+  latency: "CPU time",
+  "wall time": "wall time",
+  paths: "request paths",
+  exceptions: "exception messages",
+};
+
+function missingText(missing: readonly string[]): string {
+  const labels = missing.map((part) => Object.hasOwn(MISSING_LABELS, part) ? MISSING_LABELS[part as MissingPart] : part);
+  return [...new Set(labels)].join(", ");
 }
 
 export function onsetSummary(
@@ -156,16 +172,26 @@ export function steadySummary(
   return summary.join(" ");
 }
 
+/** U+2060 WORD JOINER: invisible, and unlike a zero-width space it adds no line break. */
+const WORD_JOINER = "\u2060";
+
 /**
- * A summary as one line of Markdown text that can't become a link or markup. Request paths and
- * exception messages from Workers Logs are untrusted. `&` is escaped so no entity is decoded, and
- * a zero-width space goes inside every "http(s)://", "www." and "@": remark-gfm finds bare URLs
- * and emails in the decoded text, so entities alone can't stop them.
+ * Untrusted text (request paths and exception messages from Workers Logs) with an invisible word
+ * joiner inside every "http(s)://", "www." and "@", so nothing that finds links in plain text
+ * (remark-gfm in the feed, Slack) makes one of it. The text reads the same.
+ */
+export function unlinkable(text: string): string {
+  return text.replace(/https?:(?=\/\/)|www(?=\.)|@/gi, `$&${WORD_JOINER}`);
+}
+
+/**
+ * A summary as one line of Markdown text that can't become a link or markup. remark-gfm finds bare
+ * URLs and emails in the text after character references are decoded, so `&` is escaped (no
+ * entity is decoded) and unlinkable breaks the patterns themselves; `~` is escaped so nothing
+ * turns into strikethrough. The feed and the simulated Slack and Jira posts all use it.
  */
 export function signalMarkdown(text: string): string {
-  return escapeMarkdown(text.replace(/\s+/g, " "))
-    .replace(/[&~]/g, "\\$&")
-    .replace(/https?:(?=\/\/)|www(?=\.)|@/gi, (match) => `${match}\u200B`);
+  return unlinkable(escapeMarkdown(text.replace(/\s+/g, " ")).replace(/[&~]/g, "\\$&"));
 }
 
 /** Only HTTPS destinations can become links in the feed. */
@@ -233,10 +259,13 @@ function redactIpv6(text: string): string {
   });
 }
 
-/** Remove identifying log text before storing or showing it. */
+/**
+ * Remove identifying log text (exception messages, request paths) before storing or showing it.
+ * An email's local part stops at "/", so a path keeps its segments before the address.
+ */
 export function redactLogText(text: string): string {
   const redacted = "[redacted]";
-  return redactIpv6(text.replace(/[\p{L}\p{N}_.!#$%&'*+/=?^`{|}~-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, redacted))
+  return redactIpv6(text.replace(/[\p{L}\p{N}_.!#$%&'*+=?^`{|}~-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, redacted))
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, redacted)
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, redacted)
     .replace(/\d{6,}/g, redacted)

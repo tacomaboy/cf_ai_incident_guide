@@ -173,7 +173,8 @@ export function assemblePostmortem(
   const hasMetrics = Boolean(
     incident.impactMetrics || metrics?.onset || metrics?.recoveredAt || (metrics && metrics.status !== "skipped"),
   );
-  const metricsSource = incident.metrics?.source === "logs" ? "from Workers Logs" : "from Cloudflare metrics";
+  const simulatedRead = metrics?.simulated ? "simulated " : "";
+  const metricsSource = `from ${simulatedRead}${metrics?.source === "logs" ? "Workers Logs" : "Cloudflare metrics"}`;
   const onsetSource = times.onsetSource === "metrics" ? metricsSource : "reported";
   const onsetNote = !times.onsetKnown ? ` (when reported; ${noStart})` : hasMetrics ? ` (${onsetSource})` : "";
   lines.push(
