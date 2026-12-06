@@ -1348,6 +1348,9 @@ describe("statusesStated (#53)", () => {
     "The fix should be out in 10 minutes",
     "We'll have the fix deployed by 11",
     "The fix is in progress",
+    // Merged isn't running (Codex on PR #54).
+    "Merged the fix, deployment is still pending",
+    "The fix is merged but not deployed",
     "Rollback in 5 minutes",
     "Checkout broke at 10:40",
     "Something broke checkout",

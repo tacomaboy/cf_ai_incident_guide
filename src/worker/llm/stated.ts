@@ -1895,13 +1895,13 @@ const MITIGATED: readonly RegExp[] = [
   /\brolled\s+(?:[\w#'-]+\s+){0,3}?back\b|\breverted\b|\bfailed\s+over\b|\bmitigated\b/gi,
   // "deployed the fix", "pushed a hotfix", "shipped the revert"
   new RegExp(
-    `\\b(?:deployed|shipped|pushed|released|applied|rolled out|landed|merged)\\s+(?:[\\w#'-]+\\s+){0,3}?(?:${FIX_NOUNS})(?:es|s)?\\b`,
+    `\\b(?:deployed|shipped|pushed|released|applied|rolled out|landed)\\s+(?:[\\w#'-]+\\s+){0,3}?(?:${FIX_NOUNS})(?:es|s)?\\b`,
     "gi",
   ),
   // "the fix is out", "rollback is done", "mitigation is in place", "the revert has landed", "fix deployed"
   new RegExp(
     `\\b(?:${FIX_NOUNS})(?:es|s)?(?:(?:\\s+(?:is|are|was|were|has been|have been|got)|'s)\\s+(?:now\\s+|already\\s+|finally\\s+|fully\\s+)?` +
-      `(?:out|in(?!\\s+(?:progress|review|the\\b|a\\b|an\\b|flight|testing|staging|ci\\b|\\d))|live|deployed|done|complete|completed|finished|shipped|merged|applied|rolled out|released|working|holding)` +
+      `(?:out|in(?!\\s+(?:progress|review|the\\b|a\\b|an\\b|flight|testing|staging|ci\\b|\\d))|live|deployed|done|complete|completed|finished|shipped|applied|rolled out|released|working|holding)` +
       `|\\s+(?:has|have|had)\\s+(?:now\\s+|already\\s+)?(?:finished|completed|landed|worked|gone out|shipped|taken effect|kicked in|deployed|rolled out)` +
       `|\\s+(?:now\\s+)?(?:done|complete|completed|finished|deployed|shipped|applied|live|landed|worked|took effect|kicked in))\\b` +
       `(?!\\s+to\\s+(?:staging|dev|test|canary|preview))`,
