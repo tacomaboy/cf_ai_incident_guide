@@ -211,7 +211,9 @@ export type TelemetryQueryId = (typeof TELEMETRY_QUERY_IDS)[keyof typeof TELEMET
  * The Workers Logs keys the queries filter and group on. Only `$metadata.service`, the request
  * path, the response status and `$metadata.message` appear in Cloudflare's examples; the version
  * key and the outcome values are unverified (check:cloudflare looks them up through /keys).
- * Calculations queries have one calculation, `count` aliased "requests".
+ * Calculations queries have one calculation, `count` aliased "requests". The fake client
+ * (simulated.ts) answers a calculations query with groups for exactly the `groupBys` its body
+ * names, from any of these keys, so it doesn't fix which keys telemetry.ts groups on.
  */
 export const TELEMETRY_KEYS = {
   service: "$metadata.service",
@@ -273,13 +275,23 @@ export class CloudflareError extends Error {
   readonly status?: number;
   /** Seconds to wait, from the retry-after header, for rate_limited. */
   readonly retryAfter?: number;
+  /**
+   * For kind "query": the field names the GraphQL errors named (the message names them too), so
+   * graphql.ts can tell an unknown optional field (degrade and retry once) from any other error.
+   */
+  readonly fields?: readonly string[];
 
-  constructor(kind: CloudflareErrorKind, message: string, options: { status?: number; retryAfter?: number } = {}) {
+  constructor(
+    kind: CloudflareErrorKind,
+    message: string,
+    options: { status?: number; retryAfter?: number; fields?: readonly string[] } = {},
+  ) {
     super(message);
     this.name = "CloudflareError";
     this.kind = kind;
     if (options.status !== undefined) this.status = options.status;
     if (options.retryAfter !== undefined) this.retryAfter = options.retryAfter;
+    if (options.fields !== undefined) this.fields = options.fields;
   }
 }
 
@@ -569,3 +581,48 @@ export type AuditEntry = {
 
 /** GET /accounts/{a}/logs/audit?since&before&limit&direction; `result_info.cursor` pages on. */
 export type AuditLogResponse = ApiEnvelope<AuditEntry[]>;
+
+// ---------------------------------------------------------------------------------------------
+// The recorded stand-in: fixtures/checkout-5xx.json (plan 1.9)
+
+/**
+ * A raw object placed in time by its offset in minutes from the fault's start (negative is
+ * before it). Its own time fields (`created_on`, `metadata.created_on`, `action.time`) are
+ * placeholders that the fake client overwrites from `offsetMin`.
+ */
+export type FixtureTimed<T> = T & { offsetMin: number };
+
+/** One recorded minute, without its time: the fake client stamps it. */
+export type FixtureMinute = {
+  /** The minute's GraphQL numbers (`sum`, and `quantiles` when recorded), without dimensions. */
+  graphql: Pick<InvocationRow, "sum" | "quantiles">;
+  /** Which of `versions` served the minute. */
+  versionKey: "good" | "bad";
+  /** Workers Logs counts for the same requests, by path, HTTP status and outcome. */
+  logs: { path: string; status: number; outcome: string; count: number }[];
+  /** Requests and invocation errors by location (GraphQL `coloCode`). */
+  colos: { colo: string; requests: number; errors: number }[];
+};
+
+/**
+ * fixtures/checkout-5xx.json. Hand-written until #20, then written by `npm run record:cloudflare`
+ * (scripts/record-cloudflare.mjs), and read by simulated.ts: both follow this shape. Segments are
+ * stitched with the minute index modulo the segment's length.
+ */
+export type CloudflareFixture = {
+  /** e.g. "hand-written in the APIs' response shapes until #20 records a run". */
+  recorded: string;
+  /** "acme-checkout". */
+  worker: string;
+  /** Minutes from faultAt to the first fault minute: 0, so the onset lands exactly at faultAt. */
+  faultOffsetMin: number;
+  /** The good version (41) and the bad one (42), raw as the versions list returns them. */
+  versions: { good: FixtureTimed<WorkerVersion>; bad: FixtureTimed<WorkerVersion> };
+  /** Raw deployments (version 41 at −26 h, version 42 at −2 min). The rollback is generated at rollbackAt. */
+  deployments: FixtureTimed<Deployment>[];
+  /** Raw audit entries: the decoys of plan 1.9. */
+  audit: FixtureTimed<AuditEntry>[];
+  segments: { baseline: FixtureMinute[]; fault: FixtureMinute[]; recovered: FixtureMinute[] };
+  /** Raw Workers Logs events from the fault (view "events"); the fake client rewrites their timestamps. */
+  exceptions: TelemetryEvent[];
+};

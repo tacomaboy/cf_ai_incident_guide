@@ -50,7 +50,11 @@ export function parseWorkers(_text: string | undefined): Map<string, string> {
   throw new Error("not built: #19 WP5");
 }
 
-/** Why the token can't be used (its shape, or that it is CLOUDFLARE_API_TOKEN), or null when it looks right. */
+/**
+ * Why the token's shape can't be right, or null when it looks right. The Worker never reads
+ * CLOUDFLARE_API_TOKEN, so it can't compare the two: `npm run check:cloudflare` flags a read token
+ * that equals the deploy token.
+ */
 export function tokenProblem(_token: string | undefined): string | null {
   throw new Error("not built: #19 WP5");
 }

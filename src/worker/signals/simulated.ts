@@ -1,7 +1,8 @@
 /**
  * Simulated Cloudflare (#19, plan 1.9): a fake CloudflareClient that answers each request (by
  * GraphQL operation name, telemetry queryId or REST path) with raw API-shaped JSON, time-shifted
- * and stitched from the recorded segments in fixtures/checkout-5xx.json, so the real parsers run
+ * and stitched from the recorded segments in fixtures/checkout-5xx.json (CloudflareFixture in
+ * types.ts), so the real parsers run
  * on simulated data. Consistent with #17's story: PR #48 is the bad change.
  * - The fault starts at faultAt = floor_minute(startedAt at the first simulated read) − 4 min, so
  *   the onset is 4 minutes before the reported start. It is anchored once (metrics.simulatedFaultAt).

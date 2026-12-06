@@ -92,7 +92,11 @@ export type MetricsCheck = {
   relapses?: number;
   /** The start as reported, kept the first time the onset moved startedAt earlier. */
   reportedStart?: string;
-  /** The simulated fault's start, anchored once at the first simulated read. */
+  /**
+   * The simulated fault's start, anchored once: set when the first simulated check starts (from
+   * simulatedFaultAt in src/worker/signals/simulated.ts) and kept by every later read, so moving
+   * startedAt to the onset doesn't move the fault.
+   */
   simulatedFaultAt?: string;
   /** The paths with the most failed requests, at most 3. */
   topPaths?: { path: string; requests: number; failed: number }[];
