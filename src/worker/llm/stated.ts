@@ -1976,8 +1976,10 @@ export function statusesStated(message: string, previousGuideReply: string): Sta
     if (!CAUSE_UNKNOWN.test(clause) && statesIn(clause, CAUSE_KNOWN, { intent: true })) found.add("identified");
     if (working && statesIn(clause, MITIGATED, { intent: true })) found.add("monitoring");
   }
+  // A yes on a condition or for later ("Yes, once the rollback takes effect") puts the move off, as in movesIn.
   const asked = askedToMove(previousGuideReply);
-  if (asked && agrees(message)) found.add(asked);
+  const text = plain(message);
+  if (asked && agrees(message) && !hasCondition(text) && !MOVE_LATER.test(text)) found.add(asked);
   return STATED_STATUSES.filter((status) => found.has(status));
 }
 

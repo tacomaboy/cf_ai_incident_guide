@@ -1429,6 +1429,11 @@ describe("statusesStated (#53)", () => {
     ["yes", "Do you know the cause?"],
     ["yes?", "Should I set the status to monitoring?"],
     ["Yes, but not yet", "Should I set the status to monitoring?"],
+    // A yes on a condition, or for later, puts the move off like a request does (Codex on PR #54).
+    ["Yes, after the deploy finishes", "Should I set the status to monitoring?"],
+    ["Yes, once the rollback takes effect", "Should I set the status to monitoring?"],
+    ["Yes, when the revert is out", "Is the rollback in place?"],
+    ["Yes, we'll move it soon", "Should I set the status to identified?"],
     ["no", "Should I set the status to monitoring?"],
   ])("takes no %j after %j", (message, reply) => {
     expect(statusesStated(message, reply)).toEqual([]);
