@@ -910,6 +910,9 @@ describe("suspectDecisionStated", () => {
     // Ruling a change out of some other failure isn't ruling it out here.
     "PR48 didn't cause the build failure",
     "PR48 is unrelated to yesterday's incident",
+    "PR 48 didn't cause the 5xx errors when we tested in staging",
+    "PR 48 is unrelated to failures which happened in staging",
+    "PR 48 is unrelated, in staging",
     "PR 48 has nothing to do with the flaky tests",
     "PR 48 is not the cause of the lint errors",
     "PR 48 wasn't to blame for the staging outage",
@@ -1096,6 +1099,7 @@ describe("suspectDecisionStated", () => {
     expect(stated("Yes, go ahead", pr48, askConfirm)).toBe("confirmed");
     expect(stated("yes", health, askConfirm)).toBeNull();
     expect(stated("yes", health, "Commit 3f9a2c1 only touched /health. Want me to rule it out?")).toBe("ruled_out");
+    expect(stated("yes", pr48, "Is PR #48 unrelated to the checkout timeouts?")).toBe("ruled_out");
     expect(stated("yes", pr48, "Was PR #48 the cause?")).toBe("confirmed");
     expect(stated("yes", pr48, "Would you like me to confirm PR #48?")).toBe("confirmed");
     expect(stated("yes", pr48, "Let me know if I should confirm PR #48.")).toBe("confirmed");
@@ -1113,6 +1117,8 @@ describe("suspectDecisionStated", () => {
     expect(stated("maybe", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
     // A cause of another incident isn't this one's.
     expect(stated("yes", pr48, "Was PR #48 the cause of yesterday's outage?")).toBeNull();
+    expect(stated("yes", pr48, "Should I rule out PR #48 for yesterday's outage?")).toBeNull();
+    expect(stated("yes", pr48, "Is PR #48 unrelated to the flaky tests?")).toBeNull();
     expect(stated("yes", pr48, "Was PR #48 the cause of the 5xx errors?")).toBe("confirmed");
     expect(stated("yes", pr48, "Should I mark PR #48 as the cause of the test failures?")).toBeNull();
     expect(stated("yes", pr48, "Want me to record PR #48 as the culprit behind the lint errors?")).toBeNull();

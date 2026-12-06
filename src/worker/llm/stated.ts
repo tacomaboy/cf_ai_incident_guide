@@ -1300,9 +1300,17 @@ function ruledOutHere(match: RegExpMatchArray, at: { start: number; end: number 
   if (ELSEWHERE.test(clause.slice(lead, start + Math.min(index, at.start)))) return false;
   let rest = clause.slice(start + index + match[0].length);
   if (index < at.start) rest = rest.replace(CHANGES_NEXT, "");
+  return ruleOutAppliesHere(rest, effects, index >= at.start);
+}
+
+function ruleOutAppliesHere(rest: string, effects: Set<string>, checkContinuation: boolean): boolean {
   rest = rest.replace(RULED_AS, "").replace(SLACK_EMOJI, " ").replace(RULED_ASIDES, " ");
   const cut = EFFECT_END.exec(rest)?.index ?? rest.length;
-  const qualifier = QUALIFIER.exec(rest.slice(cut));
+  const continuation = rest.slice(cut);
+  // Read context attached to a descriptive rule-out, while allowing an explanation after a command.
+  const attachedScope = /^(?:,\s*)?(?:when|while|which|whereas|in|on|during)\b/i.test(continuation);
+  if (checkContinuation && attachedScope && ELSEWHERE.test(continuation)) return false;
+  const qualifier = QUALIFIER.exec(continuation);
   const qualified = qualifier ? rest.slice(cut + qualifier[0].length).split(EFFECT_END)[0] ?? "" : "";
   return isEffect(rest.slice(0, cut), effects) && isEffect(qualified, effects);
 }
@@ -1605,13 +1613,20 @@ function agreedTo(
   const named = mentionsIn(question, listed, titles);
   if (!named.some((mention) => namesOnly(mention, change))) return null;
   if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
-  const asking = askingIn(question, named, change, effectWords(listed));
+  const effects = effectWords(listed);
+  const asking = askingIn(question, named, change, effects);
   const asked = asking.map((sentence) => sentence.text).join(" ");
   if (/\bor\b/i.test(asked)) return null;
   // "Was PR #48 the cause of yesterday's outage?" isn't about this incident (see askedOf for "the cause of the test failures?").
   const confirmsCause = asking.some((sentence) => sentence.about === "cause") && !ELSEWHERE.test(asked) && !EXCLUDED.test(asked);
+  const rulesOut = [...asked.matchAll(new RegExp(ASKED.ruled_out.source, "gi"))].some((match) =>
+    !negated(asked, match.index) &&
+    !ELSEWHERE.test(asked.slice(0, match.index)) &&
+    !EXCLUDED.test(asked) &&
+    ruleOutAppliesHere(asked.slice(match.index + match[0].length), effects, true),
+  );
   const what = (Object.keys(ASKED) as SuspectStatus[]).filter(
-    (status) => ASKED[status].test(asked) && (status !== "confirmed" || confirmsCause),
+    (status) => ASKED[status].test(asked) && (status !== "confirmed" || confirmsCause) && (status !== "ruled_out" || rulesOut),
   );
   return what.length === 1 ? what[0]! : null;
 }
