@@ -1,4 +1,4 @@
-import type { ActionItem, Incident, SuspectedChange } from "../../shared/incident";
+import type { ActionItem, ImpactMetrics, Incident, SuspectedChange } from "../../shared/incident";
 import { escapeMarkdown, LANDED_VERB, orderForDisplay } from "../../shared/suspects";
 
 /**
@@ -7,10 +7,12 @@ import { escapeMarkdown, LANDED_VERB, orderForDisplay } from "../../shared/suspe
  */
 export type ResponseTimes = {
   onset: string;
-  /** False when nobody said when the problem started, so the onset is only when it was reported. */
+  onsetSource: "metrics" | "reported";
+  /** False when the report time is the only evidence of when the problem started. */
   onsetKnown: boolean;
   detected: string;
   mitigated?: string;
+  mitigatedSource: "metrics" | "stated" | "resolved";
   resolved?: string;
   minutesToDetect?: number;
   minutesToMitigate?: number;
@@ -54,18 +56,21 @@ function displayZone(timeZone: string | undefined): string {
 
 export function responseTimes(incident: Incident): ResponseTimes {
   const onset = incident.startedAt;
+  const onsetSource = onset === incident.metrics?.onset ? "metrics" : "reported";
   const detected = incident.detectedAt ?? incident.startedAt;
-  const mitigated = incident.mitigatedAt ?? incident.resolvedAt;
+  const recovery = incident.metrics?.recoveredAt;
+  const mitigated = recovery ?? incident.mitigatedAt ?? incident.resolvedAt;
+  const mitigatedSource = recovery ? "metrics" : incident.mitigatedAt ? "stated" : "resolved";
   const resolved = incident.resolvedAt;
-  // The onset is only known if someone gave a start before the report: a start within a minute
-  // of the report is the report time itself, so it can't measure how long detection took.
-  const onsetKnown = Date.parse(detected) - Date.parse(onset) >= 60_000;
+  const onsetKnown = Boolean(incident.metrics?.onset) || Date.parse(detected) - Date.parse(onset) >= 60_000;
 
   return {
     onset,
+    onsetSource,
     onsetKnown,
     detected,
     mitigated,
+    mitigatedSource,
     resolved,
     minutesToDetect: onsetKnown ? minutesBetween(onset, detected) : undefined,
     minutesToMitigate: mitigated ? minutesBetween(onset, mitigated) : undefined,
@@ -88,16 +93,35 @@ function tableText(text: string): string {
   return escapeMarkdown(text).replace(/\s+/g, " ").trim();
 }
 
-/** "[PR #48 Title](url)", linked only for GitHub urls (a change's title is untrusted text). */
+/** Link GitHub (including fixtures) and Cloudflare dashboard changes. */
 function changeCell(change: SuspectedChange): string {
   const text = tableText(`${change.ref} ${change.title}`);
-  return change.url.startsWith("https://github.com/") ? `[${text}](${change.url.replace(/[()|\s]/g,encodeURIComponent)})` : text;
+  if (!change.url.startsWith("https://github.com/") && !change.url.startsWith("https://dash.cloudflare.com/")) return text;
+  return `[${text}](${change.url.replace(/[()|\s]/g, urlCharacter)})`;
+}
+
+/** encodeURIComponent leaves parentheses alone, and an unbalanced one ends a Markdown link. */
+function urlCharacter(character: string): string {
+  return character === "(" ? "%28" : character === ")" ? "%29" : encodeURIComponent(character);
 }
 
 function verdictCell(change: SuspectedChange): string {
   const by = change.decidedBy ? ` (${tableText(change.decidedBy)})` : "";
   const verdict = change.status === "confirmed" ? `Confirmed cause${by}` : change.status === "ruled_out" ? `Ruled out${by}` : "Not checked";
   return change.simulated ? `${verdict} · simulated` : verdict;
+}
+
+function impactLines(impact: ImpactMetrics | undefined, zone: string): string[] {
+  if (!impact) return ["Not measured"];
+  const failed = impact.failedRequests.toLocaleString("en-US");
+  const requests = impact.requests.toLocaleString("en-US");
+  const source = impact.source === "logs" ? "Workers Logs" : "Workers metrics";
+  const flags = [impact.simulated && "simulated", impact.sampled && "sampled"].filter(Boolean);
+  return [
+    `${failed} of ${requests} requests failed (${impact.percentAffected.toFixed(1)}%) over ${impact.minutes} min.`,
+    "",
+    `Worker ${escapeMarkdown(impact.worker)} · ${formatTime(impact.from, zone)} to ${formatTime(impact.to, zone)} · ${[source, ...flags].join(" · ")}`,
+  ];
 }
 
 export function assemblePostmortem(
@@ -143,15 +167,26 @@ export function assemblePostmortem(
   lines.push("|---|---|---|");
   const noStart = "the start time wasn't given";
   const earlier = "recorded as before the onset";
+  // A skipped check read nothing (Cloudflare isn't connected, or no Worker is mapped to the
+  // service), so that draft reads as it did before #19.
+  const { metrics } = incident;
+  const hasMetrics = Boolean(
+    incident.impactMetrics || metrics?.onset || metrics?.recoveredAt || (metrics && metrics.status !== "skipped"),
+  );
+  const metricsSource = incident.metrics?.source === "logs" ? "from Workers Logs" : "from Cloudflare metrics";
+  const onsetSource = times.onsetSource === "metrics" ? metricsSource : "reported";
+  const onsetNote = !times.onsetKnown ? ` (when reported; ${noStart})` : hasMetrics ? ` (${onsetSource})` : "";
   lines.push(
-    `| Onset | ${formatTime(times.onset, zone)}${times.onsetKnown ? "" : " (when reported; the start time wasn't given)"} | |`,
+    `| Onset | ${formatTime(times.onset, zone)}${onsetNote} | |`,
   );
   lines.push(
     `| Detected | ${formatTime(times.detected, zone)} | ${sinceOnset(times.minutesToDetect, noStart)} |`,
   );
   if (times.mitigated) {
+    const sources = { metrics: metricsSource, stated: "stated", resolved: "when resolved" };
+    const mitigationNote = hasMetrics && times.mitigatedSource ? ` (${sources[times.mitigatedSource]})` : "";
     lines.push(
-      `| Mitigated | ${formatTime(times.mitigated, zone)} | ${sinceOnset(times.minutesToMitigate, earlier)} |`,
+      `| Mitigated | ${formatTime(times.mitigated, zone)}${mitigationNote} | ${sinceOnset(times.minutesToMitigate, earlier)} |`,
     );
   }
   if (times.resolved) {
@@ -165,6 +200,9 @@ export function assemblePostmortem(
   lines.push(detectLine + mitigateLine);
 
   // 6. Analysis
+  if (hasMetrics) {
+    lines.push("", "## Impact (from Cloudflare metrics)", "", ...impactLines(incident.impactMetrics, zone));
+  }
   lines.push("");
   lines.push(analysisMarkdown.trim());
 
@@ -185,7 +223,7 @@ export function assemblePostmortem(
   lines.push("");
   lines.push("## Timeline");
   lines.push("");
-  // A change's ref and title come from GitHub, so its row is escaped like the table above.
+  // A change's ref and title are untrusted, so its row is escaped like the table above.
   const landed = incident.suspectedChanges.filter((change) => change.status === "confirmed").map((change) => ({
     at: change.at,
     kind: "finding",

@@ -1,4 +1,4 @@
-import type { Incident } from "../../shared/incident";
+import type { Incident, Signal } from "../../shared/incident";
 import type { IncidentEvent } from "./types";
 import { ROLES } from "../../shared/incident";
 
@@ -88,6 +88,14 @@ export function eventsBetween(previous: Incident, next: Incident): IncidentEvent
     }
   }
 
+  const knownSignals = new Set(previous.signals.map(signalKey));
+  for (const signal of next.signals) {
+    const key = signalKey(signal);
+    if (knownSignals.has(key)) continue;
+    knownSignals.add(key);
+    events.push({ type: "signal_found", signal });
+  }
+
   // 8. reminders
   if (
     next.alerts.statusUpdateDueSince !== undefined &&
@@ -130,4 +138,8 @@ export function eventsBetween(previous: Incident, next: Incident): IncidentEvent
 
 function timelineKey(entry: Incident["timeline"][number]): string {
   return JSON.stringify([entry.at, entry.kind, entry.source, entry.author, entry.text]);
+}
+
+function signalKey(signal: Signal): string {
+  return JSON.stringify([signal.kind, signal.at, signal.worker]);
 }

@@ -1,6 +1,6 @@
 import { ROLE_PHRASES } from "../../shared/roles";
 import { changeLanded, escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
-import type { Incident, Severity, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
+import type { Incident, Severity, Signal, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
 import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
 
 /**
@@ -73,6 +73,7 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
         "action_item_added",
         "suspect_found",
         "suspect_updated",
+        "signal_found",
         "reminder",
         "postmortem_ready",
       ],
@@ -93,6 +94,7 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
             return event.assignee ? `Jira assignee: ${event.assignee}.` : "Jira assignee cleared.";
           case "timeline_entry":
           case "jira_comment":
+            if (event.type === "timeline_entry" && event.entry.source === "cloudflare") return null;
             return `${KIND_LABELS[event.entry.kind]}: ${event.entry.text}${event.entry.author ? ` (${event.entry.author})` : ""}`;
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
@@ -100,6 +102,8 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
             return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `${suspectLabel(event.change, false)}: ${suspectVerdict(event.change)}.`;
+          case "signal_found":
+            return `**Metrics:** ${signalPost(event.signal)}`;
           case "reminder":
             return event.kind === "status_update_due"
               ? "A status update is due."
@@ -131,6 +135,7 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
         "action_item_added",
         "suspect_found",
         "suspect_updated",
+        "signal_found",
         "postmortem_ready",
       ],
       format: (incident, event) => {
@@ -153,6 +158,8 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
             return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `Comment: ${suspectLabel(event.change, false)}, ${suspectVerdict(event.change)}.`;
+          case "signal_found":
+            return `Comment: ${signalPost(event.signal)}`;
           case "postmortem_ready":
             return "Postmortem attached to the ticket.";
           default:
@@ -182,4 +189,28 @@ function suspectLabel(change: SuspectedChange, withLabel = true): string {
   const url = httpsUrl(change.url);
   const named = url ? `[${text}](${url})` : text;
   return withLabel && change.simulated ? `${named} (simulated)` : named;
+}
+
+/** U+2060, invisible: it keeps remark-gfm from finding a link in the text around it. */
+const WORD_JOINER = String.fromCodePoint(0x2060);
+
+/**
+ * A finding as the feed shows it: its summary, "(simulated)" when it is, and an https link to the
+ * dashboard. The summary carries untrusted text (request paths and exception messages from Workers
+ * Logs), so it must not make links of its own. remark-gfm links bare "http://", "www." and email
+ * text even after character references are decoded, so a word joiner breaks each pattern instead.
+ */
+function signalPost(signal: Signal): string {
+  const url = httpsUrl(signal.dashboardUrl)?.replace(/[()|\s]/g, urlCharacter);
+  const label = signal.simulated ? " (simulated)" : "";
+  const summary = escapeMarkdown(signal.summary.replace(/\s+/g, " "))
+    .replaceAll("~", "\\~")
+    .replace(/https?(?=:\/\/)|www(?=\.)/gi, `$&${WORD_JOINER}`)
+    .replaceAll("@", `${WORD_JOINER}@`);
+  return `${summary}${label}${url ? ` [Dashboard](${url})` : ""}`;
+}
+
+/** encodeURIComponent leaves parentheses alone, and an unbalanced one ends a Markdown link. */
+function urlCharacter(character: string): string {
+  return character === "(" ? "%28" : character === ")" ? "%29" : encodeURIComponent(character);
 }
