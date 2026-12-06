@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { UUID_PATTERN, checkJiraAccount, createPrompter, heading, jiraAuth, jiraBaseProblem, jiraKeyProblem, out, slackTokenProblem } from "./check-channels.mjs";
 import { githubTokenProblem } from "./check-github.mjs";
+import { SETTINGS as CLOUDFLARE_SETTINGS, cloudflareProblem } from "./check-cloudflare.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const VITE = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
@@ -29,7 +30,7 @@ const LOCAL_URL = `http://127.0.0.1:${PORT}`;
 const TUNNEL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const SIGNING_SECRET_PATTERN = /^[0-9a-f]{32}$/;
 // Keep system and dev tool settings, including Wrangler's sign-in for remote Workers AI.
-// CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, if set for Wrangler, also reach the Worker as its Cloudflare settings (#19).
+// CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are Wrangler credentials. The Guide uses its own Cloudflare read settings (#19).
 // GITHUB_TOKEN, GITHUB_REPOSITORIES and CHANGE_WINDOW_HOURS, if set in this terminal, reach it as its GitHub settings (#17).
 const VITE_ENV_PATTERN = /^(path|pathext|systemroot|systemdrive|windir|comspec|os|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|username|userdomain|user|logname|shell|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|commonprogramfiles|commonprogramfiles\(x86\)|commonprogramw6432|allusersprofile|public|number_of_processors|processor_architecture|processor_identifier|lang|language|lc_[a-z]+|tz|term|term_program|colorterm|force_color|no_color|wt_session|ci|xdg_[a-z_]+|(http|https|all|no)_proxy|node_options|node_extra_ca_certs|node_use_system_ca|ssl_cert_file|ssl_cert_dir|(cloudflare|wrangler|miniflare)_[a-z0-9_]+|github_token|github_repositories|change_window_hours)$/i;
 
@@ -262,6 +263,16 @@ async function main() {
     out("FIX", "GITHUB_TOKEN is set but GITHUB_REPOSITORIES isn't, so no service has a repository to read");
   } else {
     out("ok", "GITHUB_TOKEN and GITHUB_REPOSITORIES from this terminal: this workspace's incidents read real GitHub (npm run check:github checks them)");
+  }
+
+  heading("Cloudflare");
+  const cloudflareIssue = cloudflareProblem(process.env);
+  if (!CLOUDFLARE_SETTINGS.some((name) => process.env[name]?.trim())) {
+    out("skip", "No Cloudflare read settings in this terminal. Checkout uses simulated Cloudflare data.");
+  } else if (cloudflareIssue) {
+    out("FIX", cloudflareIssue);
+  } else {
+    out("ok", "Cloudflare read settings from this terminal apply to this workspace. Run npm run check:cloudflare to check access.");
   }
 
   // The same workspace gives Jira the same secret each run, so only the webhook URL changes.

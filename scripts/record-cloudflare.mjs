@@ -1,0 +1,358 @@
+#!/usr/bin/env node
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildEnv, fixesSoFar, parseArgs } from "./check-channels.mjs";
+import {
+  MINUTE, WORKER_NAME, FULL_FEATURES, REDUCED_FEATURES, TELEMETRY_KEYS,
+  cloudflareReads, credentialProblem, exceptionsBody, seriesBody, seriesQuery, unknownFields,
+} from "./check-cloudflare.mjs";
+
+const FIXTURE = new URL("../src/worker/signals/fixtures/checkout-5xx.json", import.meta.url);
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const SOURCES = ["unknown", "api", "wrangler", "terraform", "dash", "cf_cli", "dash_template",
+  "integration", "quick_editor", "playground", "workersci", "dashboard", "workers-builds"];
+const iso = (ms) => new Date(ms).toISOString();
+const minute = (ms) => Math.floor(ms / MINUTE) * MINUTE;
+const minuteKey = (time) => minute(typeof time === "number" ? time : Date.parse(time));
+const list = (value) => Array.isArray(value) ? value : [];
+const count = (value) => Number.isFinite(value) && value >= 0 ? value : 0;
+const PLACEHOLDER_TIME = iso(0);
+
+function requireResult(reply, label, select) {
+  const result = select(reply.data);
+  if (reply.problem || result == null) throw new Error(`${label}: ${reply.problem ?? "unexpected Cloudflare response"}.`);
+  return result;
+}
+
+function readWindow(worker, from, to) {
+  return { worker, from: iso(from), to: iso(to) };
+}
+
+async function invocations(reads, window, features, byColo = false) {
+  // Recording needs both the time and the colo so replay can answer scope queries for any window.
+  const time = features.datetimeMinute ? "datetimeMinute" : "datetime";
+  const variables = { script: window.worker, start: window.from, end: window.to };
+  let query = seriesQuery(features);
+  if (byColo) query = query.replace(`dimensions { ${time} }`, `dimensions { ${time} coloCode }`);
+  else {
+    const wallTime = features.wallTime ? " wallTimeP50 wallTimeP99" : "";
+    query = query.replace("sum { requests errors }", `sum { requests errors } quantiles { cpuTimeP50 cpuTimeP99${wallTime} }`);
+  }
+  const reply = await reads.graphql(query, variables);
+  return { reply, rows: reply.data?.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive };
+}
+
+function checkedRows({ reply, rows }, label) {
+  if (reply.problem || reply.data?.errors?.length || !Array.isArray(rows)) {
+    throw new Error(`${label}: ${reply.problem ?? "GraphQL query refused or missing data"}.`);
+  }
+  if (rows.length >= 5000) throw new Error(`${label} hit the 5,000-row limit. Record a shorter run.`);
+  return rows;
+}
+
+/** Keep query strings, identifiers, and credentials out of request paths. */
+function safePath(value) {
+  if (typeof value !== "string" || !/^\/(?!\/)/.test(value)) return undefined;
+  return value.split(/[?#]/, 1)[0].split("/").map((part) =>
+    /^[a-z._-]{1,40}$/i.test(part) && !part.includes(".") ? part : part ? "[redacted]" : "",
+  ).join("/").slice(0, 120);
+}
+
+function groupsOf(row) {
+  return new Map(list(row?.groups).filter((group) => group?.key).map(({ key, value }) => [key, value]));
+}
+
+function safeStatus(value) {
+  const status = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+}
+
+function safeOutcome(value) {
+  return ["ok", "exception", "exceededCpu", "exceededMemory", "canceled", "unknown",
+    "exceededResources", "clientDisconnected", "internalError", "responseStreamDisconnected", "scriptThrewException"
+  ].includes(value) ? value : "unknown";
+}
+
+function bucketRows(rows, getTime) {
+  const byMinute = new Map();
+  for (const row of rows) {
+    const key = minuteKey(getTime(row));
+    if (!Number.isFinite(key)) continue;
+    if (!byMinute.has(key)) byMinute.set(key, []);
+    byMinute.get(key).push(row);
+  }
+  return byMinute;
+}
+
+async function recordMinutes(reads, worker, from, to, versionKey) {
+  const window = readWindow(worker, from, to);
+  let features = FULL_FEATURES;
+  let series = await invocations(reads, window, features);
+  if (unknownFields(series.reply.data).length) {
+    features = REDUCED_FEATURES;
+    series = await invocations(reads, window, features);
+  }
+  const rowTime = (row) => row?.dimensions?.datetimeMinute ?? row?.dimensions?.datetime;
+  const metrics = bucketRows(checkedRows(series, "Analytics series"), rowTime);
+  const colo = await invocations(reads, window, features, true);
+  const colos = bucketRows(
+    unknownFields(colo.reply.data).includes("coloCode") ? [] : checkedRows(colo, "Analytics by colo"),
+    rowTime,
+  );
+  const body = seriesBody(window);
+  body.limit = 2000;
+  body.parameters.groupBys.push({ type: "string", value: TELEMETRY_KEYS.path });
+  const telemetry = requireResult(await reads.telemetry("query", body), "Workers Logs series",
+    (data) => data?.result?.calculations?.[0]);
+  if (list(telemetry.aggregates).length >= body.limit || list(telemetry.series).some((row) => list(row?.data).length >= body.limit)) {
+    throw new Error("Workers Logs hit the 2,000-group limit. Record a shorter run.");
+  }
+  const logs = bucketRows(list(telemetry.series), (row) => row?.time);
+
+  const minutes = [];
+  for (let at = from; at < to; at += MINUTE) {
+    const sum = { requests: 0, errors: 0 };
+    const metricRows = metrics.get(at) ?? [];
+    for (const row of metricRows) {
+      sum.requests += count(row?.sum?.requests);
+      sum.errors += count(row?.sum?.errors);
+    }
+    const locationCounts = new Map();
+    for (const row of colos.get(at) ?? []) {
+      const code = row?.dimensions?.coloCode;
+      if (typeof code !== "string" || !/^[A-Z]{3}$/.test(code)) continue;
+      const totals = locationCounts.get(code) ?? { colo: code, requests: 0, errors: 0 };
+      totals.requests += count(row?.sum?.requests);
+      totals.errors += count(row?.sum?.errors);
+      locationCounts.set(code, totals);
+    }
+    const logCounts = new Map();
+    for (const row of (logs.get(at) ?? []).flatMap((bucket) => list(bucket.data))) {
+      const groups = groupsOf(row);
+      const path = safePath(groups.get(TELEMETRY_KEYS.path)) ?? "[unavailable]";
+      const status = safeStatus(groups.get(TELEMETRY_KEYS.status));
+      const rawOutcome = groups.get(TELEMETRY_KEYS.outcome);
+      const outcome = rawOutcome == null && status !== undefined && status < 500 ? "ok" : safeOutcome(rawOutcome);
+      // A thrown invocation can lack an HTTP status. The fixture requires an integer for it.
+      const responseStatus = status ?? 0;
+      const key = JSON.stringify([path, responseStatus, outcome]);
+      const totals = logCounts.get(key) ?? { path, status: responseStatus, outcome, count: 0 };
+      totals.count += count(row?.value ?? row?.count);
+      logCounts.set(key, totals);
+    }
+    const quantiles = {};
+    if (metricRows.length === 1) {
+      for (const key of ["cpuTimeP50", "cpuTimeP99", "wallTimeP50", "wallTimeP99"]) {
+        const value = metricRows[0]?.quantiles?.[key];
+        if (Number.isFinite(value) && value >= 0) quantiles[key] = value;
+      }
+    }
+    const graphql = { sum, ...(Object.keys(quantiles).length ? { quantiles } : {}) };
+    minutes.push({ graphql, versionKey, logs: [...logCounts.values()], colos: [...locationCounts.values()] });
+  }
+  return minutes;
+}
+
+function liveVersion(deployment) {
+  return [...list(deployment?.versions)].sort((a, b) => count(b?.percentage) - count(a?.percentage))[0]?.version_id;
+}
+
+function fixtureId(group, index) {
+  const prefix = `${group}${index.toString(16).padStart(6, "0")}`;
+  return `${prefix}0-0000-4000-8000-000000000000`;
+}
+
+async function history(reads, worker, fault, rollback, end) {
+  const since = iso(fault - 7 * 24 * 60 * MINUTE);
+  const until = iso(end);
+  const deployments = requireResult(await reads.script(worker, "deployments", { since, until, per_page: 100 }),
+    "Deployments", (data) => data?.result?.deployments);
+  const versionRows = requireResult(await reads.script(worker, "versions", { per_page: 100 }),
+    "Versions", (data) => data?.result?.items);
+  const timeline = list(deployments).filter((entry) => Number.isFinite(Date.parse(entry?.created_on)))
+    .sort((a, b) => Date.parse(a.created_on) - Date.parse(b.created_on));
+  const badDeploy = timeline.findLast((entry) => Date.parse(entry.created_on) < fault + MINUTE);
+  const goodDeploy = timeline.findLast((entry) => Date.parse(entry.created_on) < rollback + MINUTE);
+  const goodId = liveVersion(goodDeploy);
+  const badId = liveVersion(badDeploy);
+  if (minuteKey(goodDeploy?.created_on) !== rollback || !UUID.test(goodId ?? "") || !UUID.test(badId ?? "") || goodId === badId) {
+    throw new Error("Could not find distinct fault and rollback versions. Check the fault and rollback times.");
+  }
+  const before = timeline.findLast((entry) => Date.parse(entry.created_on) < Date.parse(badDeploy.created_on)
+    && liveVersion(entry) === goodId);
+  if (!before) throw new Error("Could not find the good deployment before the fault.");
+  const ids = new Map([[goodId, fixtureId(1, 1)], [badId, fixtureId(1, 2)]]);
+  const relative = (value, fallback) => Number.isFinite(Date.parse(value)) ? minuteKey(value) / MINUTE - fault / MINUTE : fallback;
+
+  async function version(id, deploy) {
+    const listed = list(versionRows).find((row) => row?.id === id);
+    const detail = listed?.annotations?.["workers/tag"] ? undefined
+      : (await reads.script(worker, `versions/${id}`)).data?.result;
+    const row = { ...listed, ...detail };
+    if (!Number.isSafeInteger(row.number)) throw new Error("Missing version number in Workers version history.");
+    const tag = row.annotations?.["workers/tag"] ?? deploy.annotations?.["workers/tag"];
+    const source = row.metadata?.source;
+    return {
+      id: ids.get(id),
+      offsetMin: relative(row.metadata?.created_on, relative(deploy.created_on, 0)),
+      number: row.number,
+      metadata: { created_on: PLACEHOLDER_TIME, ...(SOURCES.includes(source) ? { source } : {}) },
+      ...(/^[0-9a-f]{7,40}$/i.test(tag ?? "") ? { annotations: { "workers/tag": tag } } : {}),
+    };
+  }
+  const good = await version(goodId, before);
+  const bad = await version(badId, badDeploy);
+  const fixtureDeployments = [before, badDeploy].map((entry, index) => ({
+    id: fixtureId(2, index + 1),
+    created_on: PLACEHOLDER_TIME,
+    offsetMin: relative(entry.created_on, 0),
+    source: SOURCES.includes(entry.source) ? entry.source : "unknown",
+    strategy: "percentage",
+    versions: list(entry.versions).filter((item) => ids.has(item?.version_id)).map((item) => ({
+      version_id: ids.get(item.version_id),
+      percentage: count(item.percentage),
+    })),
+  }));
+  return { versions: { good, bad }, deployments: fixtureDeployments, ids };
+}
+
+/**
+ * An audit entry's uri for this Worker without the account or any id. Script uploads (the bare
+ * script path), /content, /deployments and /versions[/id] keep their shape, since the change
+ * ranking drops those (plan 1.5); anything else under the script becomes /settings.
+ */
+function scriptUri(uri, worker) {
+  const match = typeof uri === "string" && uri.split(/[?#]/, 1)[0].match(/\/workers\/scripts\/([^/]+)(.*)$/);
+  if (!match || match[1] !== worker) return undefined;
+  const rest = match[2].replace(/\/+$/, "");
+  const kept = /^(?:\/content|\/deployments|\/versions(?:\/[^/]+)?)?$/.test(rest);
+  return `/workers/scripts/${worker}${kept ? rest.replace(/^\/versions\/.+$/, "/versions") : "/settings"}`;
+}
+
+async function recordAudit(reads, worker, fault, end) {
+  const since = iso(fault - 6 * 60 * MINUTE);
+  const before = iso(end);
+  const reply = await reads.audit({ since, before, limit: 500, direction: "desc" });
+  const audit = requireResult(reply, "Audit log", (data) => data?.result);
+  return list(audit).filter((entry) => {
+    const time = Date.parse(entry?.action?.time);
+    if (!Number.isFinite(time) || !["create", "update", "delete", "view"].includes(entry.action.type)) return false;
+    const script = typeof entry.raw?.uri === "string" && entry.raw.uri.match(/\/workers\/scripts\/([^/?]+)/)?.[1];
+    return !script || script === worker;
+  }).slice(0, 20).map((entry, index) => {
+    const type = entry.resource?.type;
+    const product = entry.resource?.product;
+    const uri = scriptUri(entry.raw?.uri, worker);
+    return {
+      id: fixtureId(3, index + 1),
+      offsetMin: minuteKey(entry.action.time) / MINUTE - fault / MINUTE,
+      action: { type: entry.action.type, time: PLACEHOLDER_TIME, result: entry.action.result === "success" ? "success" : "failure" },
+      resource: {
+        ...(["workers", "dns", "waf", "rulesets"].includes(product) ? { product } : {}),
+        ...(["secret", "script", "worker", "route", "dns_record", "ruleset", "settings"].includes(type) ? { type } : {}),
+        ...(entry.resource?.id === worker ? { id: worker } : {}),
+      },
+      ...(uri ? { raw: { uri } } : {}),
+    };
+  });
+}
+
+function recordExceptions(events, worker, ids) {
+  return list(events).filter((event) => event?.$metadata?.error).map((event, index) => {
+    const details = event.$workers;
+    const id = ids.get(details?.scriptVersion?.id);
+    const path = safePath(details?.event?.request?.path);
+    const status = safeStatus(details?.event?.response?.status);
+    const error = typeof event.$metadata.error === "string"
+      && event.$metadata.error.match(/^(Error|TypeError|RangeError|ReferenceError|SyntaxError|AbortError)(?=[:\s]|$)/)?.[1];
+    return {
+      timestamp: 0,
+      $metadata: { id: fixtureId(4, index + 1), service: worker, error: error || "Worker exception" },
+      $workers: {
+        scriptName: worker,
+        outcome: safeOutcome(details?.outcome),
+        ...(id ? { scriptVersion: { id } } : {}),
+        event: {
+          ...(path ? { request: { path } } : {}),
+          ...(status ? { response: { status } } : {}),
+        },
+      },
+    };
+  });
+}
+
+export async function recordFixture(env, { worker, fault, rollback, now = Date.now(), fetcher = fetch }) {
+  const problem = credentialProblem(env);
+  if (problem) throw new Error(problem);
+  if (!WORKER_NAME.test(worker ?? "") || !ISO_TIME.test(fault ?? "") || !ISO_TIME.test(rollback ?? "")) {
+    throw new Error("Give --worker, --fault <ISO> and --rollback <ISO>.");
+  }
+  const start = minuteKey(fault);
+  const rollbackMinute = minuteKey(rollback);
+  const recovered = rollbackMinute + MINUTE;
+  const end = recovered + 10 * MINUTE;
+  if (!Number.isFinite(start) || !Number.isFinite(rollbackMinute) || rollbackMinute < start + MINUTE || recovered - start > 360 * MINUTE) {
+    throw new Error("Use valid times in order, with the fault and rollback in different minutes and at most 6 hours apart.");
+  }
+  if (end > now - 2 * MINUTE) throw new Error("Wait until 10 full recovery minutes and 2 minutes of analytics lag have passed.");
+  const reads = cloudflareReads(env, fetcher);
+  const { versions, deployments, ids } = await history(reads, worker, start, rollbackMinute, end);
+  const baseline = await recordMinutes(reads, worker, start - 30 * MINUTE, start, "good");
+  const faultMinutes = await recordMinutes(reads, worker, start, recovered, "bad");
+  const recovery = await recordMinutes(reads, worker, recovered, end, "good");
+  if (![baseline, faultMinutes, recovery].every((segment) => segment.some((row) => row.graphql.sum.requests > 0))) {
+    throw new Error("Analytics returned no requests in at least one segment. Check the Worker and the recorded times.");
+  }
+  const events = requireResult(await reads.telemetry("query", exceptionsBody(readWindow(worker, start, recovered))),
+    "Workers Logs exceptions", (data) => data?.result?.events?.events);
+  const fixture = {
+    recorded: "Recorded from Cloudflare during a demo run. Times and identifiers replaced.",
+    worker,
+    faultOffsetMin: 0,
+    versions,
+    deployments,
+    audit: await recordAudit(reads, worker, start, end),
+    segments: { baseline, fault: faultMinutes, recovered: recovery },
+    exceptions: recordExceptions(events, worker, ids),
+  };
+  const serialized = JSON.stringify(fixture, null, 2);
+  const secrets = [env.CLOUDFLARE_READ_TOKEN, env.CLOUDFLARE_API_TOKEN, env.CLOUDFLARE_READ_ACCOUNT_ID, env.CLOUDFLARE_ACCOUNT_ID];
+  if (secrets.some((secret) => secret?.trim() && serialized.includes(secret.trim()))) {
+    throw new Error("The fixture still contains a credential or account identifier.");
+  }
+  return fixture;
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const { varsPath, varsNamed } = parseArgs(argv);
+  const env = buildEnv(varsPath, varsNamed);
+  if (fixesSoFar()) {
+    process.exitCode = 1;
+    return;
+  }
+  const arg = (name) => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined;
+  try {
+    const fixture = await recordFixture(env, { worker: arg("--worker"), fault: arg("--fault"), rollback: arg("--rollback") });
+    const directory = new URL(".", FIXTURE);
+    await mkdir(directory, { recursive: true });
+    const temporary = new URL(`checkout-5xx.${randomUUID()}.tmp`, directory);
+    try {
+      await writeFile(temporary, JSON.stringify(fixture, null, 2) + "\n", { flag: "wx" });
+      await rename(temporary, FIXTURE);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    console.log("Wrote src/worker/signals/fixtures/checkout-5xx.json.");
+  } catch (error) {
+    // The recorder's own errors contain only labels. System errors can include paths.
+    console.error(`FIX  ${error instanceof Error && !error.code ? error.message : "Could not write the Cloudflare fixture."}`);
+    process.exitCode = 1;
+  }
+}
+
+const startedAs = process.argv[1] ? resolve(process.argv[1]) : "";
+if (startedAs.toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) await main();
