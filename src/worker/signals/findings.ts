@@ -58,10 +58,9 @@ function scopeText(breakdown: Breakdown, timeZone?: string): string {
 
   const summary: string[] = [];
   if (parts.length) summary.push(`Failures from ${windowText(breakdown, timeZone)}. ${parts.join(". ")}.`);
-  const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => {
-    const excerpt = redactLogText(sample.message).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    return `“${excerpt}” (${count.format(sample.count)})`;
-  });
+  // Redacted and capped here, but not escaped: each destination escapes for itself (Slack's
+  // escapeSlack, the feed's signalNotice, React), so an entity stored here would show literally.
+  const exceptions = breakdown.exceptions.slice(0, 3).map((sample) => `“${redactLogText(sample.message)}” (${count.format(sample.count)})`);
   if (exceptions.length) summary.push(`Exceptions from Workers Logs. ${exceptions.join(", ")}.`);
   if (breakdown.missing.length) summary.push(`Unavailable: ${[...new Set(breakdown.missing)].join(", ")}.`);
   return summary.join(" ");
@@ -157,6 +156,18 @@ export function steadySummary(
   return summary.join(" ");
 }
 
+/**
+ * A summary as one line of Markdown text that can't become a link or markup. Request paths and
+ * exception messages from Workers Logs are untrusted. `&` is escaped so no entity is decoded, and
+ * a zero-width space goes inside every "http(s)://", "www." and "@": remark-gfm finds bare URLs
+ * and emails in the decoded text, so entities alone can't stop them.
+ */
+export function signalMarkdown(text: string): string {
+  return escapeMarkdown(text.replace(/\s+/g, " "))
+    .replace(/[&~]/g, "\\$&")
+    .replace(/https?:(?=\/\/)|www(?=\.)|@/gi, (match) => `${match}\u200B`);
+}
+
 /** Only HTTPS destinations can become links in the feed. */
 export function signalNotice(signal: Signal): string {
   const links = [{ label: "Metrics", url: signal.dashboardUrl }, ...(signal.links ?? [])].flatMap(({ label, url }) => {
@@ -165,9 +176,7 @@ export function signalNotice(signal: Signal): string {
     const suffix = signal.simulated ? " (simulated)" : "";
     return [`[${escapeMarkdown(label + suffix)}](${destination})`];
   });
-  const summary = escapeMarkdown(signal.summary.replace(/\s+/g, " "))
-    .replaceAll("~", "\\~")
-    .replace(/\b(?:https?:\/\/|www\.)/gi, (prefix) => prefix.replace(":", "&#58;").replace(".", "&#46;"));
+  const summary = signalMarkdown(signal.summary);
   return links.length ? `${summary}\n\n${links.join(" · ")}` : summary;
 }
 
@@ -204,7 +213,15 @@ function redactIpv6(text: string): string {
   return text.replace(/[\da-f:.]+(?:%[\w.-]+)?/gi, (candidate) => {
     if (!candidate.includes(":")) return candidate;
     const address = candidate.replace(/^\.+|\.+$/g, "").split("%", 1)[0];
-    for (const host of [address, address.replace(/^:(?!:)|(?<!:):$/g, "")]) {
+    const hosts = [
+      address,
+      address.replace(/^:(?!:)|(?<!:):$/g, ""),
+      // Node prints a connection error's address as `${address}:${port}`, without brackets.
+      address.replace(/:\d{1,5}$/, ""),
+      // A hex word glued on with a colon, e.g. "cafebabe1:2001:db8::1".
+      address.replace(/^[\da-f.]*:(?!:)/i, ""),
+    ];
+    for (const host of hosts) {
       try {
         new URL(`http://[${host}]/`);
         return "[redacted]";

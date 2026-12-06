@@ -269,13 +269,15 @@ export function applySignalsRead(
   if (metrics.checks >= checkCap(metrics)) detail.push("Stopped watching; ask the Guide to check again");
   metrics.detail = detail.join(" ");
 
+  const signals = capSignals([...incident.signals, ...added]);
   return {
     incident: {
-      ...incident, startedAt, metrics, impactMetrics,
-      signals: capSignals([...incident.signals, ...added]),
+      ...incident, startedAt, metrics, impactMetrics, signals,
       timeline: findings.length ? [...incident.timeline, ...findings].sort((a, b) => a.at.localeCompare(b.at)) : incident.timeline,
     },
-    added,
+    // The cap can drop a new finding too (a relapse behind 20 onsets and recoveries): a notice for
+    // it would announce a signal the record doesn't hold, and signal_found would never post it.
+    added: added.filter((signal) => signals.includes(signal)),
   };
 }
 

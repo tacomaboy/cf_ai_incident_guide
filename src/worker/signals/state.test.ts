@@ -203,6 +203,18 @@ describe("applySignalsRead", () => {
     expect(result.incident.signals).toEqual([...signals.slice(1), ...result.added]);
   });
 
+  it("returns as added only the findings the cap kept in the record", () => {
+    const initial = applySignalsRead(incident(), read(recovered, 0, 55), context).incident;
+    const older = Array.from({ length: MAX_SIGNALS - initial.signals.length }, (_, i): Signal => ({
+      kind: "onset", at: at(i - 100), metric: "error rate", value: 0.1, baseline: 0.001, summary: "Test", dashboardUrl: links.metrics,
+    }));
+    const full = { ...initial, signals: [...older, ...initial.signals] };
+    const result = applySignalsRead(full, read((i) => i < 60 ? relapse(i) : 1, 0, 65), context);
+    expect(result.incident.signals).toHaveLength(MAX_SIGNALS);
+    expect(result.added.length).toBeGreaterThan(0);
+    for (const signal of result.added) expect(result.incident.signals).toContain(signal);
+  });
+
   it("leaves a resolved incident untouched", () => {
     const resolved = incident({ status: "resolved", resolvedAt: at(60) });
     const result = applySignalsRead(resolved, read(recovered), context);

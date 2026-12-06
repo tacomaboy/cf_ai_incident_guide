@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { describe, expect, it } from "vitest";
 import { blankIncident } from "../../shared/incident";
 import type { Signal } from "../../shared/incident";
@@ -14,6 +18,12 @@ const impact: ImpactResult = { from: at(1), to: at(22), failedRequests: 1240, re
 const onset: OnsetFound = {
   kind: "onset", at: at(1), rate: 0.1823, baselineRate: 0.001, baselineRequestsPerMin: 300, peakRate: 0.183, peakAt: at(3),
 };
+/** The feed's renderer (src/client/Markdown.tsx): react-markdown with remark-gfm. */
+function rendered(markdown: string): { html: string; hrefs: string[] } {
+  const html = renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm], children: markdown }));
+  return { html, hrefs: [...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1]) };
+}
+
 const breakdown: Breakdown = {
   from: at(1), to: at(22),
   paths: [{ path: "/checkout", failed: 450, requests: 1000 }, { path: "/cart", failed: 14, requests: 1000 }],
@@ -42,10 +52,21 @@ describe("metrics finding text", () => {
     const text = onsetSummary(context, { onset, breakdown, startMoved: { from: at(5), to: at(1) } });
     for (const fragment of ["acme-checkout", "0.1% to 18.2%", "14:01 PST", "14:22 PST", "Workers metrics",
       "/checkout, 45%", "97% of failures", "version 7f3a9c1", "100% of failures", "14:05 PST to 14:01 PST",
-      "locations", "from Workers Logs", "[redacted]", "&lt;script&gt;"]) {
+      "locations", "from Workers Logs", "[redacted]", "<script>"]) {
       expect(text).toContain(fragment);
     }
     expect(text).not.toContain("name@example.test");
+  });
+
+  it("stores exception text unescaped, since Slack, Jira, the web app and the feed each escape it", () => {
+    const text = onsetSummary(context, {
+      onset, breakdown: { ...breakdown, exceptions: [{ message: "Unexpected token < in JSON & more", count: 1 }] },
+    });
+    expect(text).toContain("“Unexpected token < in JSON & more” (1)");
+    expect(text).not.toMatch(/&(?:lt|gt|amp);/);
+    expect(rendered(signalNotice({
+      kind: "onset", at: at(1), metric: "error rate", baseline: 0, value: 0.1, summary: text, dashboardUrl: "https://example.test/m",
+    })).html).toContain("“Unexpected token &lt; in JSON &amp; more” (1)");
   });
 
   it("reports how much earlier the stated start was and attributes Logs fallback", () => {
@@ -111,11 +132,25 @@ describe("untrusted findings", () => {
       ],
     };
     const notice = signalNotice(signal);
-    expect(notice).toContain(String.raw`\*here\* \<script\> \[click\]\(http&#58;//example.test\)`);
+    expect(notice).toContain(String.raw`\*here\* \<script\> \[click\]\(http:`);
     expect(notice).toContain("[Metrics](https://example.test/metrics)");
     expect(notice).toContain(String.raw`[Logs \[detail\]](https://example.test/logs/%28current%29)`);
     expect(notice).not.toContain("javascript:");
     expect(signalNotice({ ...signal, simulated: true })).toContain(String.raw`Metrics \(simulated\)`);
+    expect(rendered(notice).hrefs).toEqual(["https://example.test/metrics", "https://example.test/logs/%28current%29"]);
+  });
+
+  it("leaves no URL, email or entity in the summary for the feed's renderer to turn into a link", () => {
+    // Request paths and exception messages come from Workers Logs, so anyone can put text in them.
+    const summary = "Failing: /https://evil.example/a, 9% (2). “go to HTTP://evil.example or www.evil.example, " +
+      "mail bob@evil.example, 1https://evil.example” /https&colon;//evil.example &#104;ttps://evil.example";
+    const notice = signalNotice({
+      kind: "onset", at: at(1), metric: "error rate", baseline: 0, value: 0.1, summary, dashboardUrl: "https://example.test/m",
+    });
+    const { html, hrefs } = rendered(notice);
+    expect(hrefs).toEqual(["https://example.test/m"]);
+    expect(html.replaceAll("\u200B", "")).toContain("go to HTTP://evil.example or www.evil.example, mail bob@evil.example");
+    expect(html).toContain("/https&amp;colon;//evil.example &amp;#104;ttps://evil.example");
   });
 
   it("redacts log identifiers, normalizes line breaks and caps the excerpt", () => {
@@ -126,5 +161,13 @@ describe("untrusted findings", () => {
     expect(text).not.toMatch(/example|192\.0\.2|db8|eth0|ed9e99b2|12345678|\n/);
     expect(redactLogText(text)).toBe(text);
     expect(redactLogText("x".repeat(200))).toHaveLength(120);
+  });
+
+  it("redacts an IPv6 address printed with a port or glued to a hex word", () => {
+    // Node prints connection errors as `${address}:${port}`, without brackets.
+    expect(redactLogText("connect ECONNREFUSED 2606:4700:3031:1:2:3:4:5:443")).toBe("connect ECONNREFUSED [redacted]");
+    expect(redactLogText("IPv4 mapped ::ffff:10.0.0.1:443 refused")).toBe("IPv4 mapped [redacted] refused");
+    expect(redactLogText("req cafebabe1:2001:db8::1 failed")).toBe("req [redacted] failed");
+    expect(redactLogText("at 14:01:22.123 and 12:30 timeout")).toBe("at 14:01:22.123 and 12:30 timeout");
   });
 });
