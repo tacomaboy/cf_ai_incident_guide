@@ -737,6 +737,56 @@ describe("suspectDecisionStated", () => {
     ["v1.8.0 is a red herring", release],
     ["Rule out commit 3f9a2c1, it's unrelated", health],
     ["pr#48 is not related", pr48],
+    ["PR 48 didn't cause it", pr48],
+    ["PR 48 didn't cause the 5xx errors", pr48],
+    ["PR 48 is unrelated to the timeouts", pr48],
+    ["PR 48 has nothing to do with the outage", pr48],
+    ["PR 48 didn't cause anything", pr48],
+    ["Rule out PR 48 for now", pr48],
+    ["Rule out PR 48 as a cause", pr48],
+    ["Rule out PR 48 please", pr48],
+    ["Mark PR 48 as ruled out", pr48],
+    ["We can safely rule out PR 48", pr48],
+    ["The outage has nothing to do with PR 48", pr48],
+    // A reason after a break, even one naming another time or place, is not what it is about.
+    ["PR 48 isn't it — it shipped last week", pr48],
+    ["PR 48 isn't it since it shipped last week", pr48],
+    ["PR 48 didn't cause the outage — it went out last week", pr48],
+    ["rule out PR 48 since it went out last Tuesday", pr48],
+    ["Rule out PR 48: the errors started 2 days ago and it merged this morning", pr48],
+    ["PR 48 went out last night so rule it out", pr48],
+    ["PR 48 is unrelated because it was merged last week", pr48],
+    ["rule out PR 48 — it's only in staging", pr48],
+    ["PR 48 has nothing to do with it since it never left staging", pr48],
+    ["rule out v1.8.0 since it was released last week", release],
+    ["the health change isn't it — it merged last week", health],
+    ["PR 48 isn't it — we've seen this error before", pr48],
+    ["PR 48 is unrelated to the errors on checkout since yesterday", pr48],
+    ["PR 48 shipped last week and is unrelated", pr48],
+    // Words people add, and everyday ways of pointing at this incident.
+    ["PR 48 didn't cause it either", pr48],
+    ["PR 48 is not the cause either", pr48],
+    ["PR 48 is not the cause anymore", pr48],
+    ["PR 48 wasn't the cause though", pr48],
+    ["PR 48 is not the root cause imo", pr48],
+    ["PR 48 didn't cause it in the end", pr48],
+    ["PR 48 didn't cause the outage as far as I can tell", pr48],
+    ["PR 48 is ruled out on timing", pr48],
+    ["PR 48 is ruled out from the suspect list", pr48],
+    ["Rule out PR 48 for the time being", pr48],
+    ["PR 48 didn't cause any errors", pr48],
+    ["PR 48 has nothing to do with any of this", pr48],
+    ["PR 48 has nothing to do with what's happening", pr48],
+    ["PR 48 didn't cause the problem we're having", pr48],
+    ["PR 48 didn't cause the issue we're investigating", pr48],
+    ["PR 48 isn't related to the issue at hand", pr48],
+    ["PR 48 is a red herring for this one", pr48],
+    ["PR 48 is a red herring in this case", pr48],
+    ["PR 48 is unrelated to the root cause", pr48],
+    ["PR 48 is not related to checkout being down", pr48],
+    ["PR 48 is unrelated to the errors users are reporting", pr48],
+    ["PR 48 didn't cause the slowdown", pr48],
+    ["PR 48 is unrelated to the 502 Bad Gateway errors", pr48],
   ])("reads %j as ruling out", (message, change) => {
     expect(stated(message, change)).toBe("ruled_out");
   });
@@ -750,6 +800,70 @@ describe("suspectDecisionStated", () => {
     ["That's not it, PR 48 was the cause", pr48],
     ["Root cause is PR 48 (the timeout change)", pr48],
     ["https://github.com/acme/checkout/pull/48 is the cause", pr48],
+    ["PR 48 is confirmed", pr48],
+    ["Please confirm PR 48 as the root cause of the 5xx errors", pr48],
+    ["Yes, we can confirm PR #48", pr48],
+    ["mark the timeout deploy as confirmed", pr48],
+    ["I confirmed PR #48 is the cause", pr48],
+    ["PR 48 caused the 5xx errors", pr48],
+    ["PR 48 caused the payment timeouts and we rolled back", pr48],
+    ["The 5xx errors were caused by PR 48", pr48],
+    ["PR 48 is the root cause of this incident", pr48],
+    ["PR 48 caused 502s", pr48],
+    // What it caused, in the words people use for an incident.
+    ["PR 48 caused checkout to fail", pr48],
+    ["PR 48 caused requests to time out", pr48],
+    ["PR 48 caused the site to go down", pr48],
+    ["PR 48 caused our p99 to jump", pr48],
+    ["PR 48 caused it for sure", pr48],
+    ["PR 48 caused it at 10:02", pr48],
+    ["PR 48 caused the outage this morning", pr48],
+    ["PR 48 was the cause all along", pr48],
+    ["PR 48 caused the errors we're seeing", pr48],
+    ["The 502s we're seeing are caused by PR 48", pr48],
+    ["PR 48 caused the elevated error rate", pr48],
+    ["PR 48 caused the 5xxs", pr48],
+    ["PR 48 caused the SEV1", pr48],
+    ["PR 48 caused the payment API errors in prod", pr48],
+    ["PR 48 caused the 504s from the payment provider", pr48],
+    ["Confirm PR 48 as the cause of the elevated error rate", pr48],
+    ["Checkout is down, caused by PR 48", pr48],
+    ["Yes, it was caused by PR 48", pr48],
+    // A deploy time, a repro note or another failure set aside after a break.
+    ["PR 48 is the cause, it was deployed yesterday", pr48],
+    ["PR 48 caused the 5xx errors, I reproduced it in staging", pr48],
+    ["Commit 3f9a2c1 is from yesterday and is unrelated; PR 48 caused the 502s", pr48],
+    ["PR 48 caused it, the latency alert is a separate issue", pr48],
+    ["PR 48 caused the outage. Last week's incident was different.", pr48],
+    ["Mark PR 48 as the root cause", pr48],
+    ["Confirm release v1.8.0", release],
+    ["The outage was caused by PR 48", pr48],
+    // A follow-up after a break.
+    ["PR 48 confirmed, rolling back", pr48],
+    ["PR 48 confirmed - rolling back now", pr48],
+    ["Confirmed PR 48 so we're reverting", pr48],
+    // Naming the cause.
+    ["Root cause confirmed: PR 48", pr48],
+    ["PR 48 is the confirmed root cause", pr48],
+    ["Mark PR 48 as the confirmed cause", pr48],
+    ["Root cause is confirmed to be PR 48", pr48],
+    ["Confirmed PR 48 is the problem", pr48],
+    // Slack emoji, thanks and the like.
+    ["PR 48 confirmed :white_check_mark:", pr48],
+    ["+1 confirm PR 48", pr48],
+    ["We've confirmed PR 48", pr48],
+    ["Yup PR 48 confirmed", pr48],
+    ["Confirm PR 48 pls", pr48],
+    ["confirm PR 48 thanks", pr48],
+    ["PR 48 is confirmed as well", pr48],
+    // A rule-out of something else in the same sentence leaves the confirm standing.
+    ["PR 48 caused the 5xx errors and the provider was a red herring", pr48],
+    ["The provider is a red herring and PR 48 caused it", pr48],
+    ["The provider is unrelated and PR 48 is the cause", pr48],
+    ["PR 48 is the cause so rule out the provider", pr48],
+    ["PR 48 caused it and the provider wasn't involved", pr48],
+    ["PR 48 caused it and the cart change is unrelated", pr48],
+    ["PR 48 caused the outage and an unrelated alert", pr48],
   ])("reads %j as confirming", (message, change) => {
     expect(stated(message, change)).toBe("confirmed");
   });
@@ -759,6 +873,14 @@ describe("suspectDecisionStated", () => {
     ["reopen commit 3f9a2c1", health],
     ["PR 48 isn't ruled out yet", pr48],
     ["3f9a2c1 is still a suspect", health],
+    // Another place or time in the reason doesn't stop a reopen.
+    ["PR 48 is still a suspect though it broke staging too", pr48],
+    ["Put PR 48 back on the list since yesterday's rule-out was wrong", pr48],
+    ["Put PR 48 back on the list since the canary result was bogus", pr48],
+    ["Reopen PR 48 since it was deployed last night", pr48],
+    ["PR 48 is still a suspect — it went out yesterday right before the errors", pr48],
+    ["PR 48 hasn't been ruled out since it shipped yesterday", pr48],
+    ["PR 48 is still suspected — we saw the same errors on canary", pr48],
   ])("reads %j as putting it back", (message, change) => {
     expect(stated(message, change)).toBe("suspected");
   });
@@ -778,8 +900,144 @@ describe("suspectDecisionStated", () => {
     "PR 48 landed 2 minutes before the start",
     "Don't reopen PR 48",
     "We can't rule out PR 48",
+    // Confirming something other than a cause.
+    "PR #48 is confirmed deployed",
+    "I confirmed PR #48 is safe",
+    "PR #48 deploy confirmed",
+    "Sam confirmed PR 48",
+    "PR 48 confirmed as deployed to production",
+    // A cause of something other than this incident.
+    "PR48 caused a build failure, not this incident",
+    "PR48 was the cause of yesterday's incident",
+    "PR 48 was the cause of last week's outage",
+    "PR 48 caused the staging flake",
+    "The build failure was caused by PR 48",
+    "PR 48 is to blame for the build break",
+    "confirm PR 48 as the cause of yesterday's outage",
+    // Ruling a change out of some other failure isn't ruling it out here.
+    "PR48 didn't cause the build failure",
+    "PR48 is unrelated to yesterday's incident",
+    "PR 48 didn't cause the 5xx errors when we tested in staging",
+    "PR 48 is unrelated to failures which happened in staging",
+    "PR 48 is unrelated, in staging",
+    "PR 48 has nothing to do with the flaky tests",
+    "PR 48 is not the cause of the lint errors",
+    "PR 48 wasn't to blame for the staging outage",
+    "PR 48 isn't related to the CI failures",
+    "PR 48 was ruled out for the staging failure",
+    "PR 48 is unrelated to PR 50",
+    "PR 48 was ruled out during the last outage",
+    "PR 48 was a red herring during the drill",
+    "PR 48 wasn't the culprit that time",
+    "PR 48 wasn't involved the first time",
+    "PR 48 was unrelated the other day",
+    "PR 48 was irrelevant at the time",
+    "PR 48 was a red herring last incident",
+    "PR 48 was ruled out by the last postmortem",
+    "PR 48 wasn't involved at all in the memory leak",
+    "PR 48 isn't related at all to the memory leak",
+    "PR 48 is unrelated as far as the build goes",
+    "PR 48 is irrelevant when it comes to the memory leak",
+    "PR 48 is unrelated regarding the memory leak",
+    "Rule out PR 48 as the cause of the memory leak",
+    "PR 48 is ruled out as the cause of the memory leak",
+    "PR 48 is unrelated, at least to the staging failure",
+    "PR 48 is irrelevant, at least on canary",
+    "PR 48 is unrelated, as far as the build failure goes",
+    // A rule-out said of something else, or not said at all.
+    "Confirm PR 48 and rule out the provider",
+    "Confirm PR 48 since the provider wasn't involved",
+    "PR 48 broke checkout and the DNS change had nothing to do with it",
+    "The DNS idea is irrelevant now that PR 48 is confirmed as the cause",
+    "PR 48 fixed an unrelated bug",
+    "PR 48 bundles a lot of unrelated changes",
+    "Unrelated to the outage: please review PR 48",
+    "PR 48 isn't the one I meant",
+    "Ruling out PR 48 would be premature",
+    "It's too early to rule out PR 48",
+    "Ruling out PR 48 was a mistake",
+    "Ruling out PR 48 is the wrong call",
+    "PR 48 was wrongly ruled out",
+    "Hold off on ruling out PR 48",
+    "Before ruling out PR 48 we need more data",
+    "Let me rule out PR 48",
+    "We'll rule out PR 48 once the rollback recovers",
+    "I'll rule out PR 48 after the rollback",
+    "PR 48 will be ruled out",
+    "PR 48 is being ruled out",
+    "Priya wants to rule out PR 48",
+    "Sam ruled out PR 48",
+    "PR 48 would be a red herring then",
+    "PR 48 caused the build to fail",
+    "PR 48 caused the errors we saw yesterday",
+    "PR 48 is the culprit behind the flaky tests",
+    "PR 48 was the cause in canary",
+    "PR 48 was the culprit that time",
+    "PR 48 was to blame back in March",
+    "On canary, PR 48 caused errors",
+    "Two weeks ago, PR 48 caused an outage",
+    "During the load test, the timeouts were caused by PR 48",
+    "Locally, PR 48 caused errors",
+    "PR 48 caused errors when we deployed it to staging",
+    "PR 48 caused an outage before",
+    "PR 48 caused an outage which was in March",
+    "The build failed, it was caused by PR 48",
+    "Tests are failing, caused by PR 48",
+    "The lint job fails, which was caused by PR 48",
+    "The canary is unhealthy and it was caused by PR 48",
+    "PR 48 caused errors, not the ones we're seeing now",
+    "PR 48 caused errors, but not these ones",
+    "PR 48 caused an outage, just not today's",
+    "PR 48 caused the failures in PR 50",
+    "PR 48 caused the regression in #50",
+    "PR 48 rollback confirmed",
+    "Confirmed PR 48 is rolled back",
+    // The rest of the message says what was confirmed, or asks someone to.
+    "Sam, please confirm PR 48",
+    "@priya, can you confirm PR 48",
+    "Checked the deploy logs, PR 48 is confirmed",
+    "I confirmed PR #48, it's safe",
+    "PR #48 is confirmed. It's deployed to production.",
+    "commit 3f9a2c1 is deployed, PR 48 is confirmed too",
+    "Confirmed PR 48 and commit 3f9a2c1 both went out at 10:02",
+    "Confirmed PR 48 and the health change are in prod",
+    "Confirming PR 48 as the root cause would be premature",
+    "We'll confirm PR 48 as the cause once the rollback recovers",
+    // Not confirmed yet.
+    "Let me confirm PR 48",
+    "I'll confirm PR 48",
+    "Confirming PR 48 now",
+    "PR #48 is being confirmed",
+    "PR 48 will be confirmed",
+    "Want me to confirm PR #48",
+    "We cannot confirm PR 48 as the cause",
+    "Nobody here has been able to confirm PR 48 as the root cause",
+    "We cannot rule out PR 48",
+    // Something else is the cause.
+    "The cause is not PR 48",
+    "The root cause is the payment provider not PR 48",
+    "We know what caused it and it's not PR 48",
+    "Root cause was the provider and PR 48 just exposed it",
+    "PR 48 caused no errors in staging",
+    "Reverting PR 48 caused a second spike",
+    "That's it for PR 48, moving on to the health change",
+    "Only PR 48 went out today and that's it",
+    // A guess, or what someone else says.
+    "Working theory: PR 48 is the cause",
+    "Sam thinks PR 48 is the cause",
+    "The vendor claims PR 48 is the culprit",
+    "I doubt PR 48 was the cause",
+    "We still need to confirm PR 48 is the cause",
   ])("reads no decision about PR 48 in %j", (message) => {
     expect(stated(message, pr48)).toBeNull();
+  });
+
+  it("takes a confirm of a change named as a deploy or release only as a command", () => {
+    // "Deploy 3f9a2c1 confirmed" may say the deploy went out.
+    expect(stated("Deploy 3f9a2c1 confirmed", health)).toBeNull();
+    expect(stated("Release v1.8.0 confirmed", release)).toBeNull();
+    expect(stated("The timeout deploy is confirmed", pr48)).toBeNull();
+    expect(stated("confirm deploy 3f9a2c1", health)).toBe("confirmed");
   });
 
   it("needs the change named", () => {
@@ -816,10 +1074,30 @@ describe("suspectDecisionStated", () => {
     expect(stated("Rule out commit 3f9a2c1 and v1.8.0", release)).toBe("ruled_out");
     expect(stated("Rule out v1.8.0, commit 3f9a2c1 and PR 48", pr48)).toBe("ruled_out");
     expect(stated("Rule out commit 3f9a2c1 and v1.8.0, PR 48 was the cause", pr48)).toBe("confirmed");
+    expect(stated("confirm both PR 48 and v1.8.0", release)).toBe("confirmed");
+    expect(stated("PR 48 and v1.8.0 are both confirmed", pr48)).toBe("confirmed");
+    // What the second change's words say is about both.
+    expect(stated("Confirmed PR 48 and 3f9a2c1 are safe", pr48)).toBeNull();
+    // So is another failure named after both.
+    for (const message of [
+      "Rule out PR 48 and commit 3f9a2c1 for the staging failure",
+      "Rule out PR 48 and commit 3f9a2c1 for the build failure",
+      "Rule out commit 3f9a2c1 and PR 48 for the canary failures",
+      "Rule out PR 48 and the health change for the canary failures",
+    ]) {
+      expect(stated(message, pr48)).toBeNull();
+      expect(stated(message, health)).toBeNull();
+    }
   });
 
   it("takes a later sentence over an earlier one", () => {
     expect(stated("PR 48 isn't it. Actually PR 48 was the cause.", pr48)).toBe("confirmed");
+    // An earlier sentence about another failure doesn't stop a later confirm.
+    expect(stated("PR 48 isn't related to the build failure; PR 48 caused the 502s", pr48)).toBe("confirmed");
+    expect(stated("PR 48 wasn't the cause of yesterday's outage, but PR 48 is the cause this time", pr48)).toBe("confirmed");
+    expect(stated("PR 48 was ruled out yesterday, but PR 48 is the cause after all", pr48)).toBe("confirmed");
+    // A confirm about some other failure doesn't leave the earlier decision standing.
+    expect(stated("PR 48 isn't it. PR 48 caused errors, but not these ones.", pr48)).toBeNull();
   });
 
   it("takes yes after the Guide asked to confirm or rule out one change", () => {
@@ -828,7 +1106,13 @@ describe("suspectDecisionStated", () => {
     expect(stated("Yes, go ahead", pr48, askConfirm)).toBe("confirmed");
     expect(stated("yes", health, askConfirm)).toBeNull();
     expect(stated("yes", health, "Commit 3f9a2c1 only touched /health. Want me to rule it out?")).toBe("ruled_out");
+    expect(stated("yes", pr48, "Is PR #48 unrelated to the checkout timeouts?")).toBe("ruled_out");
     expect(stated("yes", pr48, "Was PR #48 the cause?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Would you like me to confirm PR #48?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Let me know if I should confirm PR #48.")).toBe("confirmed");
+    expect(stated("yes", pr48, "Given the timing, should I confirm PR #48?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Is PR #48 the confirmed cause?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Should I mark PR #48 as the confirmed cause?")).toBe("confirmed");
   });
 
   it("takes no yes after an unrelated or open question", () => {
@@ -838,6 +1122,42 @@ describe("suspectDecisionStated", () => {
     expect(stated("yes", pr48, "Should I confirm PR #48 or commit 3f9a2c1 as the cause?")).toBeNull();
     expect(stated("yes, I'm not sure", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
     expect(stated("maybe", pr48, "Should I confirm PR #48 as a cause?")).toBeNull();
+    // A cause of another incident isn't this one's.
+    expect(stated("yes", pr48, "Was PR #48 the cause of yesterday's outage?")).toBeNull();
+    expect(stated("yes", pr48, "Should I rule out PR #48 for yesterday's outage?")).toBeNull();
+    expect(stated("yes", pr48, "Is PR #48 unrelated to the flaky tests?")).toBeNull();
+    expect(stated("yes", pr48, "Was PR #48 the cause of the 5xx errors?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Should I mark PR #48 as the cause of the test failures?")).toBeNull();
+    expect(stated("yes", pr48, "Want me to record PR #48 as the culprit behind the lint errors?")).toBeNull();
+    expect(stated("yes", pr48, "Was PR #48 the culprit on canary?")).toBeNull();
+    expect(stated("yes", pr48, "Was PR #48 the cause last quarter?")).toBeNull();
+    expect(stated("yes, that's right", pr48, "Was PR #48 the cause of the CI failures?")).toBeNull();
+    expect(stated("PR 48 confirmed", pr48, "Was PR #48 the cause of the test failures?")).toBeNull();
+    expect(stated("yes", pr48, "Should I confirm PR #48 as the cause of the elevated error rate?")).toBe("confirmed");
+    expect(stated("yes", pr48, "Is PR #48 the culprit behind the checkout timeouts?")).toBe("confirmed");
+    // A question about confirming something else isn't about a cause.
+    expect(stated("yes", pr48, "Can you confirm PR #48 is deployed to production?")).toBeNull();
+    expect(stated("yes", pr48, "Can you confirm PR #48 is deployed before I mark it as the cause?")).toBeNull();
+    expect(stated("yes", pr48, "Do you want me to mark PR #48 as confirmed?")).toBe("confirmed");
+    // A bare "confirm it" may point back at a fact, so it needs "as a cause".
+    expect(stated("yes", pr48, "PR #48 went live at 10:02. Can you confirm?")).toBeNull();
+    expect(stated("yes", pr48, "Sam says PR #48 is safe. Can you confirm?")).toBeNull();
+    expect(stated("yes", pr48, "You said PR #48 was reverted at 10:15. Should I confirm that?")).toBeNull();
+    expect(stated("yes", pr48, "Does PR #48 line up with what you see? Should I confirm it?")).toBeNull();
+    // A question about another cause.
+    expect(stated("yes", pr48, "PR #48 looks unrelated. Is the cause upstream?")).toBeNull();
+    expect(stated("yes", pr48, "Is the root cause the provider rather than PR #48?")).toBeNull();
+  });
+
+  it("reads a bare confirm as answering what the Guide asked about the change", () => {
+    expect(stated("Yes, PR #48 is confirmed", pr48, "Can you confirm PR #48 is deployed to production?")).toBeNull();
+    expect(stated("Yes, confirmed PR #48", pr48, "PR #48 went out at 10:02. Can you confirm?")).toBeNull();
+    expect(stated("PR 48 confirmed", pr48, "Did PR #48 reach production before 10:05?")).toBeNull();
+    // Saying it is the cause still counts, and so does a confirm after an unrelated question.
+    expect(stated("PR 48 was the cause", pr48, "Can you confirm PR #48 is deployed to production?")).toBe("confirmed");
+    expect(stated("confirm PR 48", pr48, "PR #48 landed 2 min before the start. Does that line up with what you see?")).toBe(
+      "confirmed",
+    );
   });
 
   it("reads a tag in the Guide's question as one word", () => {

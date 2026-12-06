@@ -268,7 +268,7 @@ describe("changes worth a look (#17)", () => {
     expect(linesUp.body).toContain("Nobody said the cause is known.");
     expect((await record(id)).status).toBe("investigating");
 
-    const confirmed = await chat(id, "Confirm PR #48 as the cause, the timeout change broke payments", { author: "Sam" });
+    const confirmed = await chat(id, "Confirm PR #48 as the cause", { author: "Sam" });
     expect(confirmed.body).toContain("Sam confirmed PR #48 as a cause.");
     expect(confirmed.body).toContain("Nobody said a fix, rollback or mitigation is in place.");
     expect(confirmed.body).toContain("Nobody named follow-up work.");
