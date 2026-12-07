@@ -61,6 +61,9 @@ function held(proposal: PendingProposal, id: string, basis: string | null, field
   return { ...proposal, id, basis, at: AT, source: "web", summary: pendingSummary(proposal), ...fields };
 }
 
+const updateDocs = held({ tool: "add_action_item", input: { text: "更新文档", owner: null } }, "docs", null);
+const addTests = held({ tool: "add_action_item", input: { text: "添加测试", owner: null } }, "tests", null);
+
 describe("livePending", () => {
   const waitingSeverity = held(severity, "severity", "none");
   const waitingAction = held(action, "action", null);
@@ -78,6 +81,11 @@ describe("livePending", () => {
   it("drops an action item when its text is on the record with different case and spacing", () => {
     const actionItems = [{ id: "existing", text: "  ADD checkout   alert ", done: true }];
     expect(livePending({ ...incident, actionItems, pendingChanges: [waitingAction, waitingSeverity] })).toEqual([waitingSeverity]);
+  });
+
+  it("drops only the non-Latin hold whose text is already on the record", () => {
+    const actionItems = [{ id: "existing", text: "更新文档。", done: false }];
+    expect(livePending({ ...incident, actionItems, pendingChanges: [updateDocs, addTests] })).toEqual([addTests]);
   });
 
   it("returns the same array when every change is live", () => {
@@ -102,6 +110,11 @@ describe("addPending", () => {
     );
     const record = changes.reduce(addPending, incident);
     expect(record.pendingChanges).toEqual(changes.slice(-MAX_PENDING));
+  });
+
+  it("keeps distinct non-Latin action items", () => {
+    const record = addPending(addPending(incident, updateDocs), addTests);
+    expect(record.pendingChanges).toEqual([updateDocs, addTests]);
   });
 });
 

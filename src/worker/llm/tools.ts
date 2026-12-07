@@ -227,14 +227,17 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // only ever what a person said: never the model's guess (#31). The rules, then the judge (#57).
         const stated = context.severitiesStated;
         if (!stated.includes(severity)) {
-          const outcome = await judged("set_severity", pendingSummary({ tool: "set_severity", input: { severity } }));
+          const proposal: PendingProposal = { tool: "set_severity", input: { severity } };
+          const basis = pendingBasis(record.read(), proposal);
+          const outcome = await judged("set_severity", pendingSummary(proposal));
           const error = stated.length === 0
             ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
             : `They said ${stated.join(" or ")}, not ${severity}.`;
           if (outcome === "ask") return { ok: false, error };
-          const late = already(record.read());
+          const current = record.read();
+          const late = already(current) ?? changedWhileJudging(current, proposal, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold({ tool: "set_severity", input: { severity } }, error);
+          if (outcome === "confirm") return hold(proposal, error);
         }
         const current = record.read();
         const text = current.severity
@@ -273,12 +276,15 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // time the postmortem reports, so both are only ever what a person said (#53): the rules,
         // then the judge (#57). Moving back to investigating claims neither.
         if (status !== "investigating" && !context.statusesStated.includes(status)) {
-          const outcome = await judged("set_status", pendingSummary({ tool: "set_status", input: { status, at: null } }));
+          const proposal: PendingProposal = { tool: "set_status", input: { status, at: when?.trim() ? time.value : null } };
+          const basis = pendingBasis(record.read(), proposal);
+          const outcome = await judged("set_status", pendingSummary(proposal));
           const error = STATUS_NOT_STATED[status];
           if (outcome === "ask") return { ok: false, error };
-          const late = settled(record.read());
+          const current = record.read();
+          const late = settled(current) ?? changedWhileJudging(current, proposal, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold({ tool: "set_status", input: { status, at: when?.trim() ? time.value : null } }, error);
+          if (outcome === "confirm") return hold(proposal, error);
         }
         const current = record.read();
         const text = `Status changed from ${current.status} to ${status}.`;
@@ -451,11 +457,15 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
             .read()
             .suspectedChanges.some((other) => !other.outdated && other.ref === target.ref && other.url !== target.url);
           const named = sharesRef ? { ...proposal, input: { ...proposal.input, change: `${target.ref} in ${target.where}` } } : proposal;
+          const basis = pendingBasis(record.read(), proposal);
           const outcome = await judged("mark_suspect", pendingSummary(named));
           const error = `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`;
           if (outcome === "ask") return { ok: false, error };
-          decided = decide(record.read(), target.url);
+          const current = record.read();
+          decided = decide(current, target.url);
           if ("done" in decided) return decided.done;
+          const late = changedWhileJudging(current, proposal, basis);
+          if (late) return late;
           if (outcome === "confirm") return hold(proposal, error);
         }
         await record.write(decided.next);
@@ -485,11 +495,16 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // Resolving starts the postmortem, so only when a person asks (userAskedToResolve), then
         // the judge (#57).
         if (!context.mayResolve) {
-          const outcome = await judged("resolve_incident", pendingSummary({ tool: "resolve_incident", input: { at: null } }));
+          const proposal: PendingProposal = { tool: "resolve_incident", input: { at: at?.trim() ? time.value : null } };
+          const basis = pendingBasis(record.read(), proposal);
+          const outcome = await judged("resolve_incident", pendingSummary(proposal));
           const error = "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.";
           if (outcome === "ask") return { ok: false, error };
-          if (record.read().status === "resolved") return already;
-          if (outcome === "confirm") return hold({ tool: "resolve_incident", input: { at: at?.trim() ? time.value : null } }, error);
+          const current = record.read();
+          if (current.status === "resolved") return already;
+          const late = changedWhileJudging(current, proposal, basis);
+          if (late) return late;
+          if (outcome === "confirm") return hold(proposal, error);
         }
         await update((incident) =>
           appendTimeline(
@@ -517,6 +532,20 @@ const SUSPECT_STATUS_SAID: Record<SuspectStatus, string> = {
   ruled_out: "is ruled out",
   suspected: "should be back on the list",
 };
+
+function changedWhileJudging(incident: Incident, proposal: PendingProposal, basis: string | null): ToolResult | null {
+  const current = pendingBasis(incident, proposal);
+  if (current === null || current === basis) return null;
+  const field = proposal.tool === "mark_suspect"
+    ? `decision for ${proposal.input.change}`
+    : proposal.tool === "set_severity" ? "severity" : "status";
+  const value = current === "none" ? "unset" : current.replace("_", " ");
+  const summary = pendingSummary(proposal);
+  return {
+    ok: false,
+    error: `The ${field} changed to ${value} while this was being checked. Ask whether they still want to ${summary.charAt(0).toLowerCase()}${summary.slice(1)} before changing it.`,
+  };
+}
 
 /**
  * A status change dated before the incident started can't be right: usually the start was

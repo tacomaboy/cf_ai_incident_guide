@@ -146,5 +146,5 @@ export function pendingSummary(change: PendingProposal): string {
 }
 
 function sameTextKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }

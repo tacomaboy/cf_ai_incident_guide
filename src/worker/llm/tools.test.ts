@@ -227,6 +227,48 @@ it("asks about judged follow-up work when the incident is already resolved", asy
 });
 
 describe.each(["apply", "confirm"] as const)("record updates while the judge is deciding (%s)", (outcome) => {
+  it.each<{ tool: string; run: HeldCase["run"]; update: Partial<Incident>; error: string }>([
+    {
+      tool: "set_severity",
+      run: severity,
+      update: { severity: "SEV1" },
+      error: "The severity changed to SEV1 while this was being checked. Ask whether they still want to set the severity to SEV2 before changing it.",
+    },
+    {
+      tool: "set_status",
+      run: (tools) => tools.set_status.execute({ status: "monitoring", at: null }, OPTIONS),
+      update: { status: "identified" },
+      error: "The status changed to identified while this was being checked. Ask whether they still want to move the status to monitoring before changing it.",
+    },
+    {
+      tool: "resolve_incident",
+      run: resolve,
+      update: { status: "monitoring" },
+      error: "The status changed to monitoring while this was being checked. Ask whether they still want to resolve the incident before changing it.",
+    },
+    {
+      tool: "mark_suspect",
+      run: (tools) => tools.mark_suspect.execute({ change: suspect.ref, status: "confirmed" }, OPTIONS),
+      update: { suspectedChanges: [{ ...suspect, status: "ruled_out", decidedBy: "Priya", decidedAt: "2026-12-05T10:06:00.000Z" }] },
+      error: "The decision for PR #48 changed to ruled out while this was being checked. Ask whether they still want to confirm PR #48 as a cause before changing it.",
+    },
+  ])("$tool asks before changing a newer value", async ({ run, update, error }) => {
+    const verdict = Promise.withResolvers<JudgeOutcome>();
+    const judge = vi.fn(() => verdict.promise);
+    const { record, tools } = setup({ judge });
+    const result = run(tools);
+    expect(judge).toHaveBeenCalledOnce();
+
+    const newer = { ...record.read(), ...update };
+    await record.write(newer);
+    record.write.mockClear();
+    verdict.resolve(outcome);
+
+    expect(await result).toEqual({ ok: false, error });
+    expect(record.write).not.toHaveBeenCalled();
+    expect(record.read()).toEqual(newer);
+  });
+
   it("keeps a newer web decision instead of writing or holding the Slack decision", async () => {
     const verdict = Promise.withResolvers<JudgeOutcome>();
     const judge = vi.fn(() => verdict.promise);
