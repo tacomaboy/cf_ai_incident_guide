@@ -319,3 +319,15 @@ describe.each(["apply", "confirm"] as const)("record updates while the judge is 
     expect(record.read()).toMatchObject({ status: "resolved", resolvedAt, timeline, pendingChanges: [] });
   });
 });
+
+it("holds a decision on a ref two listed changes share with the repository in its summary", async () => {
+  const judge = mockJudge("confirm");
+  const { record, tools } = setup({ judge });
+  const other: SuspectedChange = { ...suspect, where: "acme/payments", url: "https://github.com/acme/payments/pull/48" };
+  await record.write({ ...record.read(), suspectedChanges: [suspect, other] });
+  const summary = "Confirm PR #48 in acme/checkout as a cause";
+
+  expect(await tools.mark_suspect.execute({ change: suspect.url, status: "confirmed" }, OPTIONS)).toMatchObject({ ok: false, awaiting: { summary } });
+  expect(judge).toHaveBeenCalledWith({ tool: "mark_suspect", change: summary });
+  expect(record.read().pendingChanges).toMatchObject([{ summary, input: { url: suspect.url, status: "confirmed" } }]);
+});

@@ -286,6 +286,27 @@ describe("Slack judge", () => {
     expect(await record(id)).toMatchObject({ [field]: report.value, pendingChanges: [] });
   });
 
+  it("won't confirm a held Slack severity once Jira reported the field again", async () => {
+    fakeWorkersAI([slackExtraction({ type: "severity", severity: "SEV2" })], {}, () => said("SEV2", { confidence: 70 }));
+    const { id, stub } = await setupSlack();
+    const replies = watchSlackReplies();
+    const now = Date.now();
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    const report = { ...jira, field: "severity", value: "SEV1" } as const;
+    await stub.receiveInbound([{ ...report, id: "first:severity", at: ago(60_000) }]);
+    const message = { ...slack(1, MESSAGE), at: ago(30_000) };
+    await stub.receiveInbound([message]);
+    await finishSlackBatch(stub);
+    expect((await record(id)).pendingChanges).toMatchObject([{ input: { severity: "SEV2" } }]);
+
+    await stub.receiveInbound([{ ...report, id: "again:severity", at: ago(5_000) }]);
+    await stub.receiveInbound([slack(2, "confirm", true, message.slack!.threadTs)]);
+    await finishSlackBatch(stub);
+
+    expect(await record(id)).toMatchObject({ severity: "SEV1", pendingChanges: [] });
+    expect(replies().at(-1)?.text).toContain("reported again after that message");
+  });
+
   it("answers confirmation in a thread with nothing waiting", async () => {
     const ai = fakeWorkersAI();
     const { stub } = await setupSlack();

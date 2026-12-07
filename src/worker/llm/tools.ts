@@ -464,9 +464,10 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           const current = record.read();
           decided = decide(current, target.url);
           if ("done" in decided) return decided.done;
-          const late = changedWhileJudging(current, proposal, basis);
+          const late = changedWhileJudging(current, named, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold(proposal, error);
+          // Held with the repository in its summary, so two holds for PR #48 can be told apart.
+          if (outcome === "confirm") return hold(named, error);
         }
         await record.write(decided.next);
         return { ok: true, message: decided.message };
