@@ -15,6 +15,8 @@
     "check:github": "node scripts/check-github.mjs",
     "check:cloudflare": "node scripts/check-cloudflare.mjs",
     "record:cloudflare": "node scripts/record-cloudflare.mjs",
+    "judge:cases": "node scripts/judge-eval/build-cases.mjs",
+    "record:judge": "node scripts/judge-eval/record-judge.mjs",
     "setup:channels": "node scripts/setup-channels.mjs",
     "dev:channels": "node scripts/dev-channels.mjs",
     "test": "vitest run && npm run test:scripts",

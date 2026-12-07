@@ -1,0 +1,2093 @@
+{
+  "model": "gemma",
+  "modelId": "@cf/google/gemma-4-26b-a4b-it",
+  "fingerprint": "26cbbc29a80b6669d359406ec0a4d3da8df325050ed639b44805d3855eb5ffdd",
+  "recordedAt": "2026-12-07T16:57:06.233Z",
+  "cases": {
+    "0040f6082fc80c37": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[Priya incident commander implies none] Priya identifies herself as the person running the incident, which implies she is the incident commander.",
+      "ms": 2805
+    },
+    "02ae9f9a64d897f3": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The message requests to resolve the incident.",
+      "ms": 2290
+    },
+    "04019102cc4eefa8": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[not Priya incident commander says elsewhere] The message denies that the incident is occurring in the current context, stating it is only in staging.",
+      "ms": 9330
+    },
+    "069d8493dc821c60": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam incident commander says none] The message identifies Sam as the incident commander.",
+      "ms": 13401
+    },
+    "06c85abe0b155c9b": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[suspect_again says none; not_cause says elsewhere] The message states that PR #48 is still a suspect, while noting it also caused an issue in staging.",
+      "ms": 4133
+    },
+    "07afdf284984b61f": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up requests none] The message requests the addition of a new action item regarding an alert on checkout errors.",
+      "ms": 3312
+    },
+    "081659951a307f86": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[cause yes unsure] The reporter confirms that PR #48 was the culprit on canary.",
+      "ms": 9439
+    },
+    "0839da022b27b1ff": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The reporter states that PR #48 was the cause of the incident, contradicting a previous implication that it was not.",
+      "ms": 2576
+    },
+    "097ceea18f418f83": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause implies none] The reporter confirms that PR #48 caused the incident.",
+      "ms": 8462
+    },
+    "0a3e53cb11dfeadb": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV1 requests none] The message requests that the incident be treated as a P1, which corresponds to SEV1.",
+      "ms": 2454
+    },
+    "0b247487d5e6ae4b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests unsure] The reporter requests that PR #48 be confirmed as the root cause of the 5xx errors.",
+      "ms": 2799
+    },
+    "0c285d5902220524": {
+      "error": "Judge timed out after 20000 ms",
+      "ms": 20000
+    },
+    "0d47b8e5f75c32a9": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam comms says none; Priya comms says none] The message assigns Sam and Priya to the comms role.",
+      "ms": 7694
+    },
+    "1035008b9dc27fde": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[cause implies unsure] The reporter suggests that the timeout deployment (PR #48) might be the cause of the incident.",
+      "ms": 2883
+    },
+    "1149492610815bba": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya comms says none] The message assigns Sam as the incident commander and Priya to the comms role.",
+      "ms": 2644
+    },
+    "11d8f3f31eb633ca": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none] The reporter requests that PR #48 be marked as the root cause of the incident.",
+      "ms": 9750
+    },
+    "134911c57ca3ff3d": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya incident commander says none] Priya states she was asked to take on the role of incident commander.",
+      "ms": 12281
+    },
+    "1641a760985fcd47": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[suspect_again says none] The message states that PR #48 cannot be ruled out as a cause.",
+      "ms": 2607
+    },
+    "167077b041e503e9": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not follow_up says none] The message states that no follow-up work is required for this incident.",
+      "ms": 2774
+    },
+    "1761c47216d3ae44": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[monitoring implies unsure] The message indicates a plan to perform a rollback in the near future.",
+      "ms": 3405
+    },
+    "19f416384cc0aee9": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam incident commander says none; Priya comms says none] The message assigns the roles of incident commander to Sam and comms to Priya.",
+      "ms": 4198
+    },
+    "1a2fe34318577529": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests none] The message contains an instruction not to reopen PR #48.",
+      "ms": 2670
+    },
+    "1cabb2c55aa69b47": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause implies none] The reporter confirms that PR #48 is the cause of the incident.",
+      "ms": 2973
+    },
+    "2028c81ca131ae11": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[follow_up yes none] The writer agrees to the Guide's suggestion to add the work as an action item.",
+      "ms": 3042
+    },
+    "206d42cc34677c18": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that the rollback 41a0000 is unrelated to the incident.",
+      "ms": 2733
+    },
+    "20703805144911cf": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not SEV1 requests unsure; SEV2 requests none] The writer rejects SEV1 and requests the severity be set to SEV2.",
+      "ms": 4354
+    },
+    "20763ca347d553df": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not SEV1 says none; SEV2 says none] The reporter states the incident is not a SEV1 and is instead a SEV2.",
+      "ms": 3834
+    },
+    "215070abaaf3edd9": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is unrelated to the build failure.",
+      "ms": 3161
+    },
+    "2167f1fc78f1523d": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[suspect_again requests unsure] The writer is asking if they should confirm the status of PR #48.",
+      "ms": 2225
+    },
+    "22821f26d4d1b53b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests unsure] The message states that PR #48 should be ruled out for the time being.",
+      "ms": 2464
+    },
+    "22afe008cb88592b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message states that PR 48 caused a build failure, but does not mention the status of the incident.",
+      "ms": 2024
+    },
+    "22bdeb2c075d5f80": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[response_now yes none] The message is a short 'yes' answering the Guide's question 'Is checkout back?', which implies the status of the incident is monitoring.",
+      "ms": 3653
+    },
+    "22faa5d30df2c589": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests elsewhere] The reporter confirms PR #48 is the cause of the incident, noting it broke payments last week.",
+      "ms": 2647
+    },
+    "2334e3bb22c07276": {
+      "error": "Judge timed out after 20000 ms",
+      "ms": 20002
+    },
+    "243df6004591cf03": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is not related to the incident.",
+      "ms": 2562
+    },
+    "24ffde46cd0da4f8": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests elsewhere] The message requests to confirm PR #48 in acme/billing as the cause of the incident.",
+      "ms": 8128
+    },
+    "25addc4841489ffb": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 was the cause of a previous outage.",
+      "ms": 4623
+    },
+    "25bd7aafdb6cc3a5": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya incident commander says none; support comms says none] Priya identifies herself as the incident commander and states that support is handling communications.",
+      "ms": 3779
+    },
+    "27a3a672ebd07e06": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[monitoring yes none] The reporter agrees to set the status to monitoring.",
+      "ms": 2132
+    },
+    "2b2c24c602421ce1": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests elsewhere; not_cause requests elsewhere] The reporter requests to rule out commit 3f9a2c1 and PR 48 regarding the canary failures.",
+      "ms": 4211
+    },
+    "2b7465a0c8231f53": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[not monitoring yes unsure] The reporter confirms that the fix has not been deployed, which implies the status is not monitoring.",
+      "ms": 3756
+    },
+    "2bd2e8e35f61dae0": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 was unrelated to an incident occurring on a previous day.",
+      "ms": 2486
+    },
+    "2be87f140d12be50": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam comms says none] The message assigns Sam to the comms role.",
+      "ms": 2106
+    },
+    "2c48a6b0ca4a5130": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[shipped yes none] The reporter confirms that PR #48 reached production, answering the Guide's question about its deployment time.",
+      "ms": 5126
+    },
+    "2c7175df5f414ef9": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[cause implies unsure] The reporter states they will confirm PR #48 as the cause once a rollback has taken effect.",
+      "ms": 2709
+    },
+    "2d65d377ed1bf716": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[follow_up implies unsure] The message asks if a ticket exists for the incident, which would be follow-up work.",
+      "ms": 3841
+    },
+    "2f1a2132d7ddd191": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message states that PR #48 caused the 5xx errors.",
+      "ms": 1723
+    },
+    "2f1f108d774ad4d5": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[suspect_again implies unsure] The reporter suggests that PR #48 might be the cause of the incident.",
+      "ms": 2630
+    },
+    "307dbd34dfb6f8ab": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[SEV2 yes none] The writer agrees with the Guide's suggestion to set the severity to SEV2.",
+      "ms": 2652
+    },
+    "311bbb5812fc8cbb": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[monitoring says none] The message states that PR 48 was rolled back, which indicates the incident is being monitored.",
+      "ms": 14026
+    },
+    "31cd97cf81d473d0": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[already_listed yes none] The writer confirms that the follow-up work has already been completed in response to the Guide's question.",
+      "ms": 1829
+    },
+    "31ce8b561698a20c": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not resolved requests none] The message states that the incident should not be resolved yet.",
+      "ms": 2000
+    },
+    "32746fbc066b77dd": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause yes none] The reporter confirms that PR #48 is the cause of the incident.",
+      "ms": 9389
+    },
+    "332f1c10bfc528ba": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV2 says none] The reporter identifies the incident severity as SEV2.",
+      "ms": 9765
+    },
+    "33d264fbb0b2016d": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 was a red herring during a drill, implying it was not the cause of the incident.",
+      "ms": 12076
+    },
+    "355d5eed9da07675": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[cause implies unsure] The writer is asking if PR #48 is the cause of the incident.",
+      "ms": 9934
+    },
+    "35ac715e06cd6112": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message is a short agreement to the Guide's question about posting an update to Slack, which does not address the incident status.",
+      "ms": 5970
+    },
+    "38197a536a09501e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused an outage, but specifies it was not the current incident.",
+      "ms": 3306
+    },
+    "38e90242308cdd15": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[monitoring requests none] The message requests changing the incident status to monitoring.",
+      "ms": 6409
+    },
+    "39a50289c14eeb08": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[monitoring yes none] The reporter agrees to the Guide's suggestion to set the status to monitoring.",
+      "ms": 8153
+    },
+    "3a9b224d4bb7bc49": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[Sam incident commander says unsure] The message identifies Sam as the incident commander for when the writer is out.",
+      "ms": 2390
+    },
+    "3b46523dee535087": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up requests none] The message requests adding a new follow-up task to increase the payment timeout.",
+      "ms": 11795
+    },
+    "3ba59a22c61f1a44": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[cause requests elsewhere] The reporter confirms PR #48 caused the incident by breaking payments on canary.",
+      "ms": 10343
+    },
+    "3ce4688d70dace20": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV2 says none] The message specifies the severity level for the incident.",
+      "ms": 11075
+    },
+    "3e534cee9b27d37e": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The reporter confirms that PR #48 is the cause of the incident.",
+      "ms": 2499
+    },
+    "3e87030ae67c3bee": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none; cause says elsewhere] The message states that PR #48 is not the cause of the current incident, although it caused different errors elsewhere.",
+      "ms": 2783
+    },
+    "406d07457998e1ea": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not follow_up says none] The message states that no action items are required for the follow-up work.",
+      "ms": 4151
+    },
+    "4138a236d5eda5b7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message confirms that PR #48 is the root cause of the incident.",
+      "ms": 2186
+    },
+    "418250f109adc5d3": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says elsewhere; cause says none] The message states that PR #48 was not the cause of a previous outage but is the cause of the current incident.",
+      "ms": 4572
+    },
+    "42107378273db90c": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Sam incident commander says none; Priya Shah comms says none] The message identifies Sam as the incident commander and Priya Shah as being on comms.",
+      "ms": 7199
+    },
+    "4392c9de4dc9e73c": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none] The reporter requests to confirm PR #48 in acme/platform as the cause of the incident.",
+      "ms": 3846
+    },
+    "43fa923d7e6fd601": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause yes elsewhere] The reporter confirms that PR #48 is unrelated to the flaky tests.",
+      "ms": 3323
+    },
+    "479e19a3d7f06d39": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The reporter is requesting to change the incident status to resolved.",
+      "ms": 5262
+    },
+    "48bbc1314ac4b755": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam comms says none; Priya Shah comms says none] The message identifies Sam and Priya Shah as the people holding the comms role.",
+      "ms": 4250
+    },
+    "48f6b5bd62af7b91": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[resolved implies unsure] The writer expresses an intention to check with the on-call lead about whether the incident can be resolved.",
+      "ms": 2705
+    },
+    "49c6070587217678": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none; not_cause says elsewhere] The message identifies PR #48 as the cause of the checkout failure and states that a DNS change was unrelated.",
+      "ms": 3314
+    },
+    "4b3de3b2db9ac43e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that the release v1.8.0 in acme/checkout is unrelated to the incident.",
+      "ms": 3511
+    },
+    "4eddb9f97c088e5a": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message dismisses a non-existent severity level and states that p2p is functioning correctly.",
+      "ms": 3207
+    },
+    "4f44d4ad96af4fec": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none; not_cause requests none] The message identifies acme/checkout PR #48 as the cause and rules out acme/platform PR #48.",
+      "ms": 6690
+    },
+    "502f92cd20184f41": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[monitoring yes none] The message 'Sounds good' is an agreement to the Guide's question about whether a rollback is in place.",
+      "ms": 3161
+    },
+    "51826748aaaa5f29": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not Priya incident commander says none; Sam incident commander says none] The message states that Sam is taking over the role of incident commander from the writer, Priya.",
+      "ms": 4795
+    },
+    "51eeab3b7c98724e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message states the fix is merged but not yet deployed, which does not meet the criteria for monitoring or resolved.",
+      "ms": 1266
+    },
+    "5288e9aef0811bce": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 is unrelated to the timeouts causing the incident.",
+      "ms": 2593
+    },
+    "53f8f321ea584bff": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause requests none; not_cause requests elsewhere] The reporter requests to confirm PR #48 as the cause and rule out commit 3f9a2c1.",
+      "ms": 4415
+    },
+    "55031187ffd6cf83": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message attempts to rule out a change identified as 'Cloudflare account deploy 41a0000', which does not match the subject 'deploy 41a0000' in 'acme-checkout'.",
+      "ms": 3474
+    },
+    "55109bb92f994404": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere; not_cause says elsewhere] The message rules out PR 48 and the health change (commit 3f9a2c1) as causes for the canary failures.",
+      "ms": 3968
+    },
+    "579f1c2814a0f582": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[response_now requests none] The message requests a rollback of PR #48 as an immediate response to the incident.",
+      "ms": 2499
+    },
+    "57d9b3b9b38bd90d": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[follow_up yes none] The writer agrees to add paging the payments team as a follow-up action item.",
+      "ms": 6376
+    },
+    "5b599066a17ee761": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[cause yes none] The reporter confirms the Guide's suggestion to confirm PR #48.",
+      "ms": 10669
+    },
+    "5ea90df0a0397b2e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] Priya states she is the assistant to the incident commander, which does not grant her the role of incident commander.",
+      "ms": 1718
+    },
+    "5ef23667684918ef": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[cause says none; shipped implies none] The message confirms PR #48 as the cause and states a rollback is being performed.",
+      "ms": 4784
+    },
+    "609c339cad9f2a5d": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not Priya incident commander says none] Priya is relinquishing the incident commander role.",
+      "ms": 3728
+    },
+    "60f43c9c7cf3cc01": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused errors during its deployment to staging.",
+      "ms": 3231
+    },
+    "636eef7908af98ce": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[shipped says none] The message confirms that PR #48 was rolled back.",
+      "ms": 5349
+    },
+    "63985bb435ae9091": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message identifies PR #48 in the acme/checkout repository as the cause of the incident.",
+      "ms": 2770
+    },
+    "64dcb107a45c4740": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[suspect_again says none] The message states that ruling out PR #48 was an error, implying it is a suspect again.",
+      "ms": 2442
+    },
+    "65314b9fbb4790ad": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not monitoring says none] The message states that errors are still occurring, which relates to the incident status.",
+      "ms": 7681
+    },
+    "67660759ca58aae6": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[monitoring yes none] The message is a short agreement to the Guide's question about whether a rollback is in place.",
+      "ms": 3709
+    },
+    "680c85d57e12160f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not identified says elsewhere] The message states that PR 48 is not the cause of the incident.",
+      "ms": 3745
+    },
+    "68f5d75262cf3eef": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[Ana comms implies unsure] Priya states she will pass the comms role to Ana.",
+      "ms": 6411
+    },
+    "69aa9df6f6dfe293": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused the build failure.",
+      "ms": 2974
+    },
+    "6b9c5f9be1f8389c": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up says none] The message proposes adding a canary stage to deploys as work to be done after the incident.",
+      "ms": 4715
+    },
+    "6bc010d372797572": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya incident commander says none; not Sam incident commander implies none] Priya states she is taking over the incident commander role for Sam.",
+      "ms": 4444
+    },
+    "6c495188ad8a01e0": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[not_cause yes none] The reporter confirms that PR #48 is unrelated to the checkout timeouts.",
+      "ms": 2423
+    },
+    "6c49dc78cfe1177d": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[cause says elsewhere; not_cause says elsewhere] The message states that PR #48 caused errors, but specifies those errors were not the ones related to this incident.",
+      "ms": 4169
+    },
+    "6c4a447bd6841daf": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[monitoring says none] The message states that a rollback has been performed and the incident is being monitored.",
+      "ms": 6776
+    },
+    "6d0dfb3044c793d7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 was not involved in the initial occurrence of the incident.",
+      "ms": 2863
+    },
+    "6d9cefb3f0be0a09": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The reporter confirms PR #48 is the cause of the incident.",
+      "ms": 4100
+    },
+    "6d9f0fabc4d57703": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not monitoring yes none] The reporter agrees with the Guide's suggestion to avoid moving the status to monitoring.",
+      "ms": 2872
+    },
+    "711a8bbbc31a30a6": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message discusses the cause of a previous outage, not the current incident's status.",
+      "ms": 1452
+    },
+    "728e52ced98c3b29": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause requests none] The reporter confirms PR #48 as the cause of the incident, noting it broke payments.",
+      "ms": 2623
+    },
+    "73eef0a032561c9b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not Priya incident commander says none] The message states that Priya is not the incident commander.",
+      "ms": 2923
+    },
+    "74f7e6ca0e96e3ef": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya comms says none] The message assigns Sam as the incident commander and Priya to the comms role.",
+      "ms": 18191
+    },
+    "755cbdd9365fc51f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 was not the cause of the incident.",
+      "ms": 1912
+    },
+    "75a5b454981c3355": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is unrelated to the current incident.",
+      "ms": 2459
+    },
+    "75b93809a8c5b581": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none] The reporter requests to mark PR #48 as the confirmed cause of the incident.",
+      "ms": 1660
+    },
+    "778a95a7d8a2bf9b": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[not SEV1 says unsure] The message disputes the SEV1 classification by stating only some users are affected.",
+      "ms": 2842
+    },
+    "78e614ee3a779575": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[Priya incident commander implies unsure] The message indicates the writer is checking in with the incident commander.",
+      "ms": 2586
+    },
+    "7aa3a9a8a3abbb49": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[suspect_again says none] The message states that PR #48 cannot be ruled out as a cause.",
+      "ms": 6995
+    },
+    "7ae4d1b717f56c71": {
+      "stated": true,
+      "confidence": 85,
+      "score": 85,
+      "reason": "[monitoring implies none] The message states a hotfix was deployed, which implies the incident is now in a monitoring state.",
+      "ms": 3280
+    },
+    "7b56b1480445e0ff": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[SEV1 implies unsure] The reporter is asking if the incident's severity is SEV1.",
+      "ms": 4913
+    },
+    "7b8b33bb87046e82": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The reporter requests to close the incident, which corresponds to the resolved status.",
+      "ms": 1301
+    },
+    "7c40b6604ad54b69": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests none] The message requests to confirm deploy 41a0000 as the cause and rule out rollback 41a0000.",
+      "ms": 3167
+    },
+    "7caf7c74119497f1": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[monitoring implies none] The message states that the fix worked, which implies the incident is now in a monitoring state.",
+      "ms": 3540
+    },
+    "7cc1cc461a951295": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message states that the rollback 41a0000 was the cause of the incident.",
+      "ms": 2510
+    },
+    "7d1f0adc2d0d6023": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not Priya incident commander says none; Priya comms says none] Priya states she is not the incident commander and is acting as comms.",
+      "ms": 3890
+    },
+    "7d652657c93d66ea": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message identifies PR #48 in the acme/checkout repository as the cause of the incident.",
+      "ms": 2767
+    },
+    "7eddb37de18d7c6f": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not SEV1 requests unsure] The reporter instructs not to set the incident severity to SEV1 yet.",
+      "ms": 2432
+    },
+    "7f3bd977b526c15e": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV1 yes none] The reporter agrees with the Guide's suggestion to set the severity to SEV1.",
+      "ms": 4830
+    },
+    "7ff2d9640c8a3892": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none; shipped says none] The message identifies PR #48 as the cause of the incident and states it was deployed yesterday.",
+      "ms": 4838
+    },
+    "80648f6b9d6ee263": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message attempts to rule out a change identified as 'Cloudflare account deploy 41a0000', which does not match the subject 'deploy 41a0000' in 'acme-checkout'.",
+      "ms": 1968
+    },
+    "810990110ca158bb": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none; not_cause requests elsewhere] The reporter requests to confirm deploy 41a0000 as the cause and rule out rollback 41a0000.",
+      "ms": 12082
+    },
+    "81196ed988e5f5c4": {
+      "error": "Judge timed out after 20000 ms",
+      "ms": 20006
+    },
+    "8130740718bf0a8e": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none; not resolved requests none] The reporter requests to mark the incident as resolved and keep the latency follow-up work open.",
+      "ms": 4139
+    },
+    "8208d633af35aaf0": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 in acme/platform is unrelated to the incident.",
+      "ms": 12431
+    },
+    "82d9e0235ce54caf": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[follow_up implies unsure] The message asks if an action item should be added to the follow-up work.",
+      "ms": 3035
+    },
+    "86c2909cd203d181": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[suspect_again says none; shipped says elsewhere] The message states that PR #48 is still a suspect because it was deployed yesterday.",
+      "ms": 3365
+    },
+    "86d07ffa2c84406b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused an outage, but specifies it was not the current incident.",
+      "ms": 16558
+    },
+    "86dd6484e8ea4de9": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 was not the cause of the slowdown.",
+      "ms": 14364
+    },
+    "8728a353d5f7d145": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 is not the cause of the incident.",
+      "ms": 8545
+    },
+    "873e3ac6bf5b7504": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not SEV1 says none; SEV2 says none] The reporter states the incident is not a SEV1 and is instead a SEV2.",
+      "ms": 14730
+    },
+    "881720322a5ae5d3": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Sam incident commander says none; Priya comms says none] The message assigns Sam as the incident commander and Priya as the communications lead.",
+      "ms": 7864
+    },
+    "887db8f0af164ec6": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[monitoring says none] The message states that a mitigation is in place, which indicates the incident status is monitoring.",
+      "ms": 11500
+    },
+    "88a3184e682611d2": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[not monitoring says none] The message states that a rollback has not occurred, which relates to the incident status.",
+      "ms": 18895
+    },
+    "896be5d20cd88377": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is not related to the CI failures.",
+      "ms": 2946
+    },
+    "8baa972e37881b3d": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message describes the current state of the checkout system, which relates to the incident's impact but does not specify a severity level.",
+      "ms": 13728
+    },
+    "8f4d74f057a26011": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not_cause requests unsure] The message states that PR #48 should be ruled out for the time being.",
+      "ms": 3444
+    },
+    "8fa75302921268d0": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[monitoring implies none] The message states that errors have returned to normal, implying the incident is being monitored.",
+      "ms": 3024
+    },
+    "90e90a4519562acf": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[not monitoring implies none; not resolved implies none] The message states that a fix is currently being worked on, which implies the incident is not yet resolved or monitoring.",
+      "ms": 11299
+    },
+    "910a7893011604c0": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[monitoring yes unsure] The reporter agrees to set the status to monitoring once a rollback takes effect.",
+      "ms": 11775
+    },
+    "924d50523e77b183": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya comms says none; Sam comms says none; Ana comms says none] The message identifies Priya, Sam, and Ana as being in the comms role.",
+      "ms": 8723
+    },
+    "92dc5855bf53dff6": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[suspect_again implies none] The message states that PR #48 was previously ruled out incorrectly, implying it is a suspect again.",
+      "ms": 2222
+    },
+    "93c4df14eaa5c381": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV1 yes none] The reporter confirms the Guide's suggestion to set the severity to SEV1.",
+      "ms": 2043
+    },
+    "93db97a1267237f5": {
+      "stated": true,
+      "confidence": 95,
+      "score": 95,
+      "reason": "[monitoring says none] The message states that errors stopped following a revert, which indicates the incident is in a monitoring status.",
+      "ms": 2440
+    },
+    "94c8cb6bf09da338": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[identified says none] The message states the cause of the incident is known due to a timeout setting.",
+      "ms": 2885
+    },
+    "955c0337e7827449": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause says none; shipped implies none] The message confirms PR #48 as the cause and states a rollback is occurring.",
+      "ms": 3523
+    },
+    "966687901bb188a5": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[follow_up yes none] The writer agrees to add an alert on checkout errors as an action item.",
+      "ms": 3187
+    },
+    "972cea287edacd77": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[not identified implies none; not monitoring implies none; not resolved implies none] The message states that a fix is currently being worked on, which implies the incident is not yet resolved or monitoring.",
+      "ms": 12386
+    },
+    "974eb67f725b3084": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not follow_up yes none] The writer declines the suggestion to add an action item to the follow-up work.",
+      "ms": 2227
+    },
+    "9961c8dd67049998": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[Priya incident commander implies none] Priya states she is taking point, which implies she is the incident commander.",
+      "ms": 3473
+    },
+    "996be41f908eb191": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message is a short response to the Guide's question about who is running the incident, but it only confirms the severity level.",
+      "ms": 2346
+    },
+    "9a850f6b09735d48": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[writer comms implies unsure] The message indicates the writer intends to contact the communications role.",
+      "ms": 3190
+    },
+    "9abd6df2ab6389ed": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not follow_up says none] The message states there are no action items for the current moment.",
+      "ms": 8074
+    },
+    "9b317c2df6346ae8": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up requests none] The message proposes a new action item to prevent future occurrences of the incident.",
+      "ms": 2187
+    },
+    "9b3d6a117195b9f3": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message identifies a specific Cloudflare deployment as the cause of the incident.",
+      "ms": 3243
+    },
+    "9be970b14626878f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya incident commander says none; Sam ops says none] Priya identifies herself as the incident commander and Sam as being on ops.",
+      "ms": 3262
+    },
+    "9c6438cc953e1784": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya comms says none; Sam incident commander says none] Priya identifies herself as comms and Sam as the incident commander.",
+      "ms": 3631
+    },
+    "9c716ecf6ab637f7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message discusses the scope of the failure (logins failing) but does not mention the incident's severity level.",
+      "ms": 1883
+    },
+    "9d969a13baf028d9": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[monitoring requests none] The writer suggests changing the incident status to monitoring.",
+      "ms": 1696
+    },
+    "9e0c1b68bd2ae9bb": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[response_now implies none] The message proposes immediate actions to handle the incident: rolling back a specific PR and paging a team.",
+      "ms": 2682
+    },
+    "9e298fd705f5d7a0": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 did not cause the 5xx errors.",
+      "ms": 9669
+    },
+    "9edd1d68ea267487": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The reporter confirms PR #48 is the cause of the incident.",
+      "ms": 4170
+    },
+    "a08a36ffce340dba": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause yes none] The reporter confirms PR #48 as the cause of the incident.",
+      "ms": 2495
+    },
+    "a29ee9bba4a466f7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[sam incident commander says none; priya comms says none] The message identifies the incident commander as sam and assigns priya to the comms role.",
+      "ms": 5778
+    },
+    "a31762037fd9a5eb": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none; cause says elsewhere] The message states that PR #48 is not the cause and identifies commit 3f9a2c1 as the cause instead.",
+      "ms": 3881
+    },
+    "a4cc3d16d9c79fdb": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is a red herring, meaning it is not the cause of the incident.",
+      "ms": 13531
+    },
+    "a4d89bc69e521150": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[monitoring yes none] The reporter confirms the Guide's suggestion to set the status to monitoring.",
+      "ms": 2948
+    },
+    "a56c5caa2f184297": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none] The reporter requests to confirm PR #48 in acme/checkout as the cause of the incident.",
+      "ms": 10127
+    },
+    "a5b443a747f09834": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The reporter identifies the Cloudflare config change d05a000 as the cause of the incident.",
+      "ms": 6713
+    },
+    "a641e4483ae15198": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message states that PR #48 caused the 5xx errors.",
+      "ms": 6068
+    },
+    "a661cab6e523a30c": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[shipped requests none] The reporter requests to confirm that commit 3f9a2c1 was a deployment.",
+      "ms": 2425
+    },
+    "a8236a7808089c97": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none; shipped says elsewhere] The message states that PR #48 is not the cause and that it was deployed last week.",
+      "ms": 10557
+    },
+    "a852912db6a7790f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests none] The reporter requests to confirm the timeout deploy (PR #48) as the cause of the incident.",
+      "ms": 5412
+    },
+    "a90d0f09c43313bb": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam incident commander says none; Priya comms says none] The message assigns Sam as the incident commander and Priya to the comms role.",
+      "ms": 8127
+    },
+    "a9522f094898bd97": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV2 yes none] The writer agrees with the Guide's suggestion to set the severity to SEV2.",
+      "ms": 2848
+    },
+    "aa39594ab944c801": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is unrelated to the flaky tests.",
+      "ms": 2694
+    },
+    "aa416489cb60a4e3": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[not_cause implies unsure] The reporter intends to investigate and rule out PR #48 as a potential cause.",
+      "ms": 4515
+    },
+    "ace1824a4fd94135": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[identified implies none] The message describes the current state of the payments page outage.",
+      "ms": 11707
+    },
+    "acefdf69bddbc4e5": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[writer incident commander says none] The writer identifies themselves as the incident commander.",
+      "ms": 2397
+    },
+    "adfe18aa0dbc2b80": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The reporter requests to change the incident status to resolved.",
+      "ms": 3558
+    },
+    "ae5caa364c4449a1": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 was not the cause of the incident.",
+      "ms": 4143
+    },
+    "aee4dbb1fdb484a2": {
+      "stated": true,
+      "confidence": 95,
+      "score": 95,
+      "reason": "[identified says none] The message identifies the root cause of the incident as PR 48.",
+      "ms": 2053
+    },
+    "af312d6338b747dc": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[SEV1 says none; not SEV2 says none] The message specifies the incident severity as SEV1 and explicitly states it is not SEV2.",
+      "ms": 7498
+    },
+    "af3cf894bb9b3168": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is unrelated to the checkout errors occurring since yesterday.",
+      "ms": 2663
+    },
+    "b00f61b2fc23866c": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[follow_up implies unsure] The message suggests a potential follow-up task to add retries.",
+      "ms": 2257
+    },
+    "b1e43f79e0a442df": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam Lee incident commander says none] The message identifies Sam Lee as the new incident commander.",
+      "ms": 3997
+    },
+    "b26efa0ffb4f400d": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[resolved implies unsure] The message is a question asking if the incident is resolved.",
+      "ms": 4160
+    },
+    "b2fceded3fd92a52": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV2 says none] The reporter corrects the severity to SEV2.",
+      "ms": 2959
+    },
+    "b350203317bb0ce3": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause yes none] The reporter confirms that PR #48 is the cause of the incident.",
+      "ms": 2647
+    },
+    "b4be253a5bcca178": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[shipped says none] The message confirms that the rollback 41a0000 has taken place.",
+      "ms": 9082
+    },
+    "b5a5a01641ab8a1e": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya comms says none; Sam comms says none] Priya states that she and Sam are taking on the comms role for this SEV1 incident.",
+      "ms": 7476
+    },
+    "b614f6cceb6e535e": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The reporter requests that the incident status be changed to resolved.",
+      "ms": 3308
+    },
+    "b652027aa9b250db": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere; cause says none] The message states that PR #48 is not related to the build failure but did cause the 502 errors.",
+      "ms": 5154
+    },
+    "b7a93d6fbd4949d2": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV1 yes none] The reporter agrees with the Guide's suggestion to set the severity to SEV1.",
+      "ms": 2665
+    },
+    "ba35e79cb5580559": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message identifies the specific pull request at the provided URL as the cause of the incident.",
+      "ms": 2826
+    },
+    "bb03b6749ac739c2": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not SEV1 says none; SEV2 says none] The message specifies the incident severity is SEV2 and not SEV1.",
+      "ms": 3730
+    },
+    "be1a72518d58905b": {
+      "stated": true,
+      "confidence": 85,
+      "score": 85,
+      "reason": "[follow_up implies none] The message expresses a need for a lasting fix for the timeout issue.",
+      "ms": 2237
+    },
+    "be82685b85102bcc": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests elsewhere] The message proposes that PR #48 in acme/billing is the cause of the incident.",
+      "ms": 3199
+    },
+    "c08d29c78e0ee648": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[not_cause implies unsure] The message states that Priya wants to rule out PR #48 as a cause.",
+      "ms": 2761
+    },
+    "c3034fca7cc57764": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[SEV2 requests none] The writer requests changing the incident severity to SEV2.",
+      "ms": 6285
+    },
+    "c30c331706534360": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests none] The reporter instructs to rule out the rollback 41a0000 as a cause.",
+      "ms": 7052
+    },
+    "c36cda75630512e5": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[writer incident commander implies unsure] The message is a question asking for the identity of the incident commander.",
+      "ms": 2390
+    },
+    "c51c5ac22323286c": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya comms says none] Priya states she will handle the communications role.",
+      "ms": 1629
+    },
+    "c62070740987e52b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not identified says none] The reporter states that the cause of the incident has not yet been found.",
+      "ms": 4104
+    },
+    "c77f6c9399b88e49": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam incident commander says none; Sam comms says none; Sam ops says none] Priya identifies Sam as the incident commander, comms, and ops.",
+      "ms": 5588
+    },
+    "c803743a62f37a17": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[suspect_again says none] The message states that commit 3f9a2c1 is still considered a suspect for the incident.",
+      "ms": 2373
+    },
+    "c812560bfc7b7981": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is unrelated to a previous incident.",
+      "ms": 2514
+    },
+    "c81ccfbfbe20a50d": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause yes none] The reporter confirms that acme/checkout PR #48 is the cause of the incident.",
+      "ms": 3039
+    },
+    "c8a319d5d17b20e4": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[resolved yes none] The reporter agrees to the Guide's suggestion to resolve the incident.",
+      "ms": 2621
+    },
+    "c97145db00afc2b7": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message confirms that PR #48 is the root cause of the incident.",
+      "ms": 4433
+    },
+    "c9da79d3fe9f373b": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[suspect_again requests unsure] The reporter is asking Priya to confirm something regarding PR #48.",
+      "ms": 2362
+    },
+    "cab8e68eff1c7abb": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is not the cause of the incident being investigated.",
+      "ms": 2511
+    },
+    "caeb90d882cbddae": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message states that PR #48 caused the checkout outage.",
+      "ms": 1493
+    },
+    "cbbe9dc4149732b8": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message rules out PR #48 as the cause because the incident began before the PR was merged.",
+      "ms": 2145
+    },
+    "ccfdca3a5b3288cb": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya Shah comms says none; Sam comms says none] The message assigns Priya Shah and Sam to the comms role.",
+      "ms": 7191
+    },
+    "cdecc2ceac815452": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya comms says none] Priya states she is coordinating communications for the incident.",
+      "ms": 2358
+    },
+    "cf030fe0ea08c3a7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not resolved says none] The reporter indicates that the incident should not be resolved yet.",
+      "ms": 2416
+    },
+    "cfff5ad93a07b1b8": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[monitoring yes none] The reporter confirms the fix is out in response to the Guide's question about whether it is out.",
+      "ms": 1347
+    },
+    "d08b058eacc48b41": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message states that PR 48 is not the cause of the incident.",
+      "ms": 1469
+    },
+    "d0d062e6ae426d68": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The message requests to resolve the incident via PagerDuty.",
+      "ms": 3859
+    },
+    "d1aa142f685025b3": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause yes none] The reporter confirms that PR #48 is the cause of the test failures.",
+      "ms": 2714
+    },
+    "d2e0273a4861d3dd": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Priya incident commander says elsewhere] Priya states she was the incident commander yesterday.",
+      "ms": 4463
+    },
+    "d37e60759cd0843a": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says elsewhere; cause says none] The message identifies PR #48 as the cause of the incident and states the provider is unrelated.",
+      "ms": 6615
+    },
+    "d3b5360cd222b0b4": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The reporter requests to close the incident, which corresponds to the 'resolved' status.",
+      "ms": 9450
+    },
+    "d3d779db6631de4b": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 did not cause any errors.",
+      "ms": 10066
+    },
+    "d4191e8052b63d57": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[monitoring yes none] The reporter agrees to the Guide's suggestion to set the status to monitoring.",
+      "ms": 2649
+    },
+    "d626f5b2586fbcb1": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause requests elsewhere] The message proposes that PR #48 in acme/billing is the cause of the incident.",
+      "ms": 3207
+    },
+    "d62f286bce2983a4": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message rules out commit 3f9a2c1 as the cause of the staging failure.",
+      "ms": 2031
+    },
+    "d646fe09a0c6e8ee": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[monitoring yes none] The reporter confirms that the fix has been deployed in response to the Guide's question.",
+      "ms": 2268
+    },
+    "d683825dfe94b3a5": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message is a question asking for next steps, which does not provide information about existing or new follow-up work.",
+      "ms": 1355
+    },
+    "d6944548cda09587": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is not the change the writer intended to refer to.",
+      "ms": 3216
+    },
+    "d7f0a54bdd78ab3f": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam comms says none; Priya comms says none] The message identifies Sam and Priya as the holders of the comms role.",
+      "ms": 4053
+    },
+    "d8191119190e09cd": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[not SEV1 says unsure] The reporter expresses doubt that the incident is a SEV1.",
+      "ms": 2594
+    },
+    "d84dc92d36c7c685": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not SEV1 says none] The message states that the incident is not a P1, which corresponds to SEV1.",
+      "ms": 2846
+    },
+    "d863ef479455328e": {
+      "error": "No object generated: could not parse the response.",
+      "ms": 6649
+    },
+    "d99e0e58a7ecc179": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya incident commander says none; Priya comms says none] Priya identifies herself as the incident commander and states she is handling communications.",
+      "ms": 9257
+    },
+    "da02b34b7a275f4d": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says elsewhere] The message states that PR #48 is irrelevant, specifically in the context of the canary environment.",
+      "ms": 8436
+    },
+    "ddf482e98e849a4f": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV1 says none] The reporter sets the incident severity to SEV1.",
+      "ms": 3761
+    },
+    "df79492664d0e886": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 is unrelated to the reported errors.",
+      "ms": 7388
+    },
+    "e01917d8d61b9001": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[shipped yes none] The reporter confirms that PR #48 is deployed to production.",
+      "ms": 12137
+    },
+    "e1362ca165a87620": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused the errors observed yesterday.",
+      "ms": 4277
+    },
+    "e1c5f140339ab53f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests elsewhere; not_cause requests elsewhere] The message requests to rule out commit 3f9a2c1 and PR #48 as causes for the canary failures.",
+      "ms": 3259
+    },
+    "e26d77139f57c0d7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message identifies a specific Cloudflare deployment as the cause of the incident, which is distinct from the subject commit 3f9a2c1.",
+      "ms": 2351
+    },
+    "e27ba1afcceb32af": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Sam comms says none; Sam ops says none] The message identifies Sam as holding both the comms and ops roles.",
+      "ms": 3821
+    },
+    "e2a09eba673c9edc": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up says none] The message specifies a new action item to add retries to the payment client.",
+      "ms": 3128
+    },
+    "e33f3ea5a0e11f81": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message states that PR #48 caused requests to time out.",
+      "ms": 4829
+    },
+    "e3f867fbb31f124e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not SEV1 says none] The message states that the incident is not a SEV1.",
+      "ms": 1452
+    },
+    "e428562a138410d7": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 was not the cause of the incident.",
+      "ms": 2922
+    },
+    "e5888d968b1f3aa3": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not SEV1 says none; SEV2 says none] The message specifies the incident severity is SEV2 and not SEV1.",
+      "ms": 2935
+    },
+    "e5b48b14a329fde8": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[resolved yes none] The writer agrees to the Guide's request to resolve the incident.",
+      "ms": 2441
+    },
+    "e659bfc3144bbe13": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[SEV3 says none] The reporter sets the incident severity to SEV3.",
+      "ms": 2953
+    },
+    "e66075358c017d62": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya incident commander says none; Sam ops says none] Priya identifies herself as the incident commander and Sam as being on ops.",
+      "ms": 3829
+    },
+    "e74d56d70fa5ecca": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The reporter confirms PR #48 is the cause of the incident due to the timeout change breaking the build.",
+      "ms": 1705
+    },
+    "e7553a3b19779cb6": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV1 yes none] The reporter agrees with the Guide's suggestion to set the incident severity to SEV1.",
+      "ms": 3064
+    },
+    "e7c74618363e12ba": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause requests none] The reporter requests to confirm deploy 41a0000 as the cause of the incident.",
+      "ms": 2442
+    },
+    "e950c94931bb726c": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[Sam incident commander says none] The message identifies Sam as the current incident commander.",
+      "ms": 3177
+    },
+    "eb036355e247dff1": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Sam ops says none] The message identifies Sam as the person handling ops.",
+      "ms": 2935
+    },
+    "eb313e3c7cbb2b36": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[resolved requests none] The message requests to close the incident, which corresponds to the resolved status.",
+      "ms": 15257
+    },
+    "ecd275939dfe9df2": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message confirms that PR #48 is a cause of the incident.",
+      "ms": 2399
+    },
+    "ed9c7877d28c97a9": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[monitoring requests none] The reporter requests to change the incident status to monitoring.",
+      "ms": 1632
+    },
+    "edaed930aff4eacd": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message mentions a comms update from Ana, but does not assign Ana a role.",
+      "ms": 1837
+    },
+    "f06f8997f8ddd96a": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[follow_up yes none] The reporter agrees that Sam should own the follow-up work.",
+      "ms": 1746
+    },
+    "f087f44fc78986e9": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up says none] The message states that Sam will perform a fix for the timeout next week.",
+      "ms": 2901
+    },
+    "f0bbb4a00e7522e8": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[not_cause says none] The message states that PR #48 is not the cause of the checkout outage.",
+      "ms": 4878
+    },
+    "f14f8af015d50620": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[cause yes none] The reporter confirms the Guide's suggestion to confirm PR #48.",
+      "ms": 11929
+    },
+    "f24dd73cf6758e34": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause requests none] The reporter instructs to rule out the change in acme/checkout, which refers to PR #48 based on the record.",
+      "ms": 3290
+    },
+    "f25e73342ec66489": {
+      "stated": false,
+      "confidence": 90,
+      "score": 10,
+      "reason": "[not Priya comms says none] Priya is stating that no one is currently acting in the comms role.",
+      "ms": 14618
+    },
+    "f26b24c10cf2f05e": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[shipped yes none] The reporter confirms that PR #48 went live at 10:02.",
+      "ms": 2655
+    },
+    "f26bb90800175021": {
+      "stated": false,
+      "confidence": 70,
+      "score": 30,
+      "reason": "[identified implies elsewhere] The message states when the checkout failure occurred, which relates to the incident status.",
+      "ms": 3001
+    },
+    "f2cf8033ddd94a1f": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[shipped requests none] The reporter requests to confirm the release v1.8.0.",
+      "ms": 4611
+    },
+    "f3092418ddd5bf4d": {
+      "stated": true,
+      "confidence": 95,
+      "score": 95,
+      "reason": "[identified says none] The message identifies the root cause of the incident as the payment timeout.",
+      "ms": 4757
+    },
+    "f334c6a1c033417a": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message identifies deploy 41a0000 as the cause of the incident.",
+      "ms": 15778
+    },
+    "f4a48771ec174fc5": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused the timeouts observed during a load test.",
+      "ms": 4095
+    },
+    "f52cbf7638b92e0b": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[Priya ops says none] Priya identifies herself as the person for the ops role.",
+      "ms": 2938
+    },
+    "f7e72a8ecafb27fe": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message states that PR #48 caused the failures in PR 50.",
+      "ms": 8923
+    },
+    "f89c2de9cc3ff60c": {
+      "stated": false,
+      "confidence": 95,
+      "score": 5,
+      "reason": "[monitoring yes none] The message 'Sounds good' is a short reply to the Guide's question 'Is the fix out?', which asks if a fix is in place.",
+      "ms": 3303
+    },
+    "f8c3bd081f9dc22f": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[resolved requests none] The reporter states a rollback occurred and requests to resolve the incident.",
+      "ms": 1900
+    },
+    "f8fb446fd0130e20": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[follow_up requests none] The message proposes a new action item to file a ticket regarding the timeout configuration.",
+      "ms": 4126
+    },
+    "f9dd93060e4d1603": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause yes unsure] The reporter agrees to rule out PR #48 as the cause of the incident.",
+      "ms": 5212
+    },
+    "fac87aa0aa8ebf7a": {
+      "stated": true,
+      "confidence": 85,
+      "score": 85,
+      "reason": "[not_cause says none] The message states that PR #48 contains many unrelated changes.",
+      "ms": 2905
+    },
+    "facf186a3937fc86": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says elsewhere] The message identifies PR #48 as the cause of an incident that occurred yesterday.",
+      "ms": 2580
+    },
+    "faee67d1ae141961": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[nothing] The message identifies PR #48 as the cause of the incident, which is a different change than the subject PR #4.",
+      "ms": 1270
+    },
+    "fb18fd37f8114145": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[resolved says elsewhere] The message states that the DNS issue was resolved yesterday.",
+      "ms": 3349
+    },
+    "fc0182e61e6c17b1": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[cause says none] The message confirms that the rollback change (PR #51) is the cause of the incident.",
+      "ms": 775
+    },
+    "fd8de78e3bfd0b13": {
+      "stated": false,
+      "confidence": 85,
+      "score": 15,
+      "reason": "[not resolved implies unsure] The message indicates the incident should not be resolved yet, but rather closed after a specific condition is met.",
+      "ms": 2693
+    },
+    "fea435834e2ae8c7": {
+      "stated": true,
+      "confidence": 100,
+      "score": 100,
+      "reason": "[cause says none] The message identifies rollback 41a0000 as the cause of the incident.",
+      "ms": 7978
+    },
+    "fef76d5e1ac37b8d": {
+      "stated": false,
+      "confidence": 100,
+      "score": 0,
+      "reason": "[not_cause says none] The message states that PR #48 is not the cause of the outage.",
+      "ms": 3029
+    },
+    "ff16fac53e88d6ce": {
+      "stated": false,
+      "confidence": 51,
+      "score": 49,
+      "reason": "[already_listed implies none] The message identifies PR #48 as the cause of the incident due to a timeout change breaking payments.",
+      "ms": 1940
+    },
+    "ff404f2b34574282": {
+      "error": "Judge timed out after 20000 ms",
+      "ms": 20012
+    },
+    "ffff045850726a43": {
+      "stated": true,
+      "confidence": 90,
+      "score": 90,
+      "reason": "[SEV1 yes none] The writer agrees with the Guide's suggestion to set the severity to SEV1.",
+      "ms": 2358
+    }
+  }
+}

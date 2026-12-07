@@ -20,5 +20,6 @@
     "noUncheckedSideEffectImports": true,
     "skipLibCheck": true
   },
-  "include": ["src/worker", "src/shared"]
+  "include": ["src/worker", "src/shared"],
+  "exclude": ["src/worker/llm/judge-eval"]
 }
