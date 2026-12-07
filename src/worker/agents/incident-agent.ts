@@ -677,7 +677,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       const from = `${entry.author ? `${entry.author}'s` : "a"} message in ${entry.source === "slack" ? "Slack" : "the chat"}`;
       if (!confirm) {
         await this.commit(withoutPending(this.state, entry.id));
-        const message = `${who} dismissed "${entry.summary}", from ${from}.`;
+        const message = `${who} dismissed a change from ${from}: ${entry.summary}.`;
         this.notice(message);
         return { ok: true, message };
       }
@@ -706,7 +706,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       const result = await runHeld(tools, entry);
       if (!written) await this.commit(withoutPending(this.state, entry.id));
       if (!result.ok) return { ok: false, error: result.error };
-      this.notice(`${who} confirmed "${entry.summary}", from ${from}. ${result.message}`);
+      this.notice(`${who} confirmed a change from ${from}: ${entry.summary}. ${result.message}`);
       return { ok: true, message: result.message };
     } finally {
       this.settling.delete(entry.id);

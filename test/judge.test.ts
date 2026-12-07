@@ -77,7 +77,7 @@ describe("POST /pending", () => {
     expect(state.timeline).toContainEqual({
       at: held.at, kind: "status", text: "Severity set to SEV2.", source: "web", author: "Priya",
     });
-    expect(await feed(id)).toContain(`notice: Priya confirmed "${SUMMARY}", from Sam's message in the chat. Severity set to SEV2.`);
+    expect(await feed(id)).toContain(`notice: Priya confirmed a change from Sam's message in the chat: ${SUMMARY}. Severity set to SEV2.`);
     expect(await record(id)).toMatchObject({ severity: "SEV2", pendingChanges: [] });
   });
 
