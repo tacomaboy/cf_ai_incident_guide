@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { blankIncident, type Incident, type SuspectStatus } from "../../shared/incident";
+import { blankIncident, MAX_MESSAGE_CHARS, type Incident, type SuspectStatus } from "../../shared/incident";
 import { pendingSummary, type PendingProposal } from "../../shared/pending";
+import { MAX_SUSPECTS } from "../../shared/suspects";
 import {
   judgeContext, judgePrompt, outcomeFor, proposalOf, verdictOf,
   type JudgeAnswer, type JudgeRequest, type JudgeStatement, type Proposal,
@@ -92,8 +93,9 @@ describe("judgePrompt", () => {
     });
   });
 
-  it("clips a long message and keeps only the first 12 record lines in valid JSON", () => {
-    const message = 'Checkout says "timeout".\n'.repeat(100);
+  it("keeps a full-length message and the first 12 record lines for a severity", () => {
+    const correction = "Scratch that, errors are back.";
+    const message = 'Checkout says "timeout".\n'.repeat(200).slice(0, MAX_MESSAGE_CHARS - correction.length) + correction;
     const context = Array.from({ length: 15 }, (_, index) => `Record line ${index + 1}`);
     const prompt = judgePrompt({
       ...severityRequest, message, author: "Sam", previousReply: "Was this SEV2?", context,
@@ -105,8 +107,25 @@ describe("judgePrompt", () => {
       record: context.slice(0, 12),
       guideReplyBefore: "Was this SEV2?",
       writer: "Sam",
-      message: `${message.slice(0, 2000)}…`,
+      message,
     });
+  });
+
+  it("keeps both ends of oversized messages and Guide replies, with more room for the end", () => {
+    const message = `Checkout recovered. ${"x".repeat(MAX_MESSAGE_CHARS)} Scratch that, errors are back.`;
+    const previousReply = `I saw the rollout. ${"y".repeat(MAX_MESSAGE_CHARS)} Is it still failing?`;
+    const data = JSON.parse(judgePrompt({ ...severityRequest, message, previousReply }));
+
+    for (const [clipped, full] of [[data.message, message], [data.guideReplyBefore, previousReply]]) {
+      expect(clipped).toHaveLength(MAX_MESSAGE_CHARS);
+      const [head, tail] = clipped.split("[…]");
+      expect(head.length).toBeGreaterThan(0);
+      expect(tail.length).toBeGreaterThan(head.length);
+      expect(full.startsWith(head)).toBe(true);
+      expect(full.endsWith(tail)).toBe(true);
+    }
+    expect(data.message).toMatch(/Scratch that, errors are back\.$/);
+    expect(data.guideReplyBefore).toMatch(/Is it still failing\?$/);
   });
 });
 
@@ -157,9 +176,38 @@ describe("verdictOf", () => {
     expect(verdict).toMatchObject({ stated: false, score: 5 });
   });
 
-  it.each(["cause", "not_cause"])("applies a rule-out when it reads a negated %s", (value) => {
-    const verdict = verdictOf(answer(statement(value, { negated: true })), ruleOutRequest);
-    expect(verdict).toMatchObject({ stated: true, score: 95, reason: "[not_cause says none] Based on the reply." });
+  // How the judge (gemma) read these in the recorded eval, plus the stricter reading of a negated cause.
+  it.each([
+    ["Don't rule out PR #48", statement("suspect_again", { form: "implies", limit: "unsure" })],
+    ["We can't rule out PR 48", statement("suspect_again", { limit: "unsure" })],
+    ["PR 48 isn't confirmed", statement("cause", { negated: true, limit: "unsure" })],
+    ["PR 48 isn't confirmed", statement("cause", { negated: true })],
+  ] as const)("asks about either decision when the message says %s", (message, read) => {
+    for (const change of [ruleOutRequest.change, "Confirm PR #48 as a cause"]) {
+      const request = { ...ruleOutRequest, message, change };
+      const verdict = verdictOf(answer(read), request);
+      expect(verdict.stated).toBe(false);
+      expect(outcomeFor(verdict.score)).toBe("ask");
+    }
+  });
+
+  it("asks when a statement both gives and negates the proposed decision", () => {
+    const request = { ...ruleOutRequest, change: "Confirm PR #48 as a cause" };
+    const verdict = verdictOf(answer(statement("cause"), statement("cause", { negated: true })), request);
+    expect(outcomeFor(verdict.score)).toBe("ask");
+  });
+
+  it("applies a firm rule-out read as not_cause", () => {
+    const verdict = verdictOf(answer(statement("not_cause")), ruleOutRequest);
+    expect(outcomeFor(verdict.score)).toBe("apply");
+  });
+
+  // "PR 48 didn't cause the 5xx errors", as the judge read it in the eval.
+  it("reads a negated not_cause as a rule-out: the judge marks \"isn't the cause\" negated twice over", () => {
+    const read = statement("not_cause", { negated: true });
+    expect(outcomeFor(verdictOf(answer(read), ruleOutRequest).score)).toBe("apply");
+    const confirm = { ...ruleOutRequest, change: "Confirm PR #48 as a cause" };
+    expect(outcomeFor(verdictOf(answer(read), confirm).score)).toBe("ask");
   });
 
   const roleRequest: JudgeRequest = {
@@ -232,5 +280,21 @@ describe("judgeContext", () => {
     expect(judgeContext(incident, "mark_suspect")).toEqual([
       'Change worth a look: PR #48 in acme/checkout (pr), "Lower the timeout", status suspected',
     ]);
+  });
+
+  it("includes all listed changes in the prompt, including a late change with the same ref", () => {
+    const first = incident.suspectedChanges[0]!;
+    const other = { ...first, where: "acme/payments", url: "https://github.com/acme/payments/pull/48" };
+    const outdated = { ...first, where: "acme/old", outdated: true as const };
+    // The list can go over MAX_SUSPECTS when every change is still current.
+    const filler = Array.from({ length: MAX_SUSPECTS + 1 }, (_, i) => ({ ...first, ref: `PR #${i}`, url: `https://github.com/acme/checkout/pull/${i}` }));
+    const suspectedChanges = [first, ...filler, outdated, other];
+    const context = judgeContext({ ...incident, suspectedChanges }, "mark_suspect");
+    const { record } = JSON.parse(judgePrompt({ ...ruleOutRequest, context }));
+
+    expect(record).toHaveLength(suspectedChanges.length - 1);
+    expect(record[0]).toContain("PR #48 in acme/checkout");
+    expect(record.at(-1)).toContain("PR #48 in acme/payments");
+    expect(record.join("\n")).not.toContain("acme/old");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { blankIncident, type Incident, type SuspectedChange } from "../../shared/incident";
 import type { PendingProposal } from "../../shared/pending";
+import { decidedAfter } from "../../shared/suspects";
 import type { JudgeOutcome } from "./judge";
 import { recordTools, type RecordAccess, type ToolContext } from "./tools";
 
@@ -208,7 +209,42 @@ it("offers the Slack confirmation command for a held change with a thread", asyn
   expect(record.read().pendingChanges).toMatchObject([{ source: "slack", threadTs }]);
 });
 
+it("asks about judged follow-up work when the incident is already resolved", async () => {
+  const judge = mockJudge("confirm");
+  const { record, tools } = setup({ judge });
+  const resolved: Incident = { ...record.read(), status: "resolved", resolvedAt: AT };
+  await record.write(resolved);
+  record.write.mockClear();
+
+  const input = { text: "Add checkout alert", owner: null };
+  expect(await tools.add_action_item.execute(input, OPTIONS)).toEqual({
+    ok: false,
+    error: "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.",
+  });
+  expect(judge).toHaveBeenCalledOnce();
+  expect(record.write).not.toHaveBeenCalled();
+  expect(record.read()).toEqual(resolved);
+});
+
 describe.each(["apply", "confirm"] as const)("record updates while the judge is deciding (%s)", (outcome) => {
+  it("keeps a newer web decision instead of writing or holding the Slack decision", async () => {
+    const verdict = Promise.withResolvers<JudgeOutcome>();
+    const judge = vi.fn(() => verdict.promise);
+    const { record, tools } = setup({ source: "slack", judge, decidedSince: (change) => decidedAfter(change, AT) });
+    const result = tools.mark_suspect.execute({ change: suspect.ref, status: "confirmed" }, OPTIONS);
+    expect(judge).toHaveBeenCalledOnce();
+
+    const ruledOut: SuspectedChange = { ...suspect, status: "ruled_out", decidedBy: "Priya", decidedAt: "2026-12-05T10:06:00.000Z" };
+    const newer = { ...record.read(), suspectedChanges: [ruledOut] };
+    await record.write(newer);
+    record.write.mockClear();
+    verdict.resolve(outcome);
+
+    expect(await result).toEqual({ ok: false, error: "A newer decision stands: PR #48 was ruled out by Priya after this message." });
+    expect(record.write).not.toHaveBeenCalled();
+    expect(record.read()).toEqual(newer);
+  });
+
   it("reports an already-set severity without applying or holding it again", async () => {
     const judge = vi.fn<NonNullable<ToolContext["judge"]>>(async () => {
       await Promise.resolve();

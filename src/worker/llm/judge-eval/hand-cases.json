@@ -138,5 +138,15 @@
     "tool": "resolve_incident", "input": { "at": null },
     "message": "I'll ask the on-call lead whether it's ready to close.", "previousReply": "",
     "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "mark_suspect", "input": { "change": "PR #48", "url": "https://github.com/acme/checkout/pull/48", "status": "ruled_out" },
+    "message": "Don't rule out PR #48", "previousReply": "",
+    "context": ["Change worth a look: PR #48 in acme/checkout (deploy), \"checkout: lower payment provider timeout to 2s\", status suspected"], "expected": false
+  },
+  {
+    "tool": "mark_suspect", "input": { "change": "PR #48", "url": "https://github.com/acme/checkout/pull/48", "status": "ruled_out" },
+    "message": "PR 48 isn't confirmed", "previousReply": "",
+    "context": ["Change worth a look: PR #48 in acme/checkout (deploy), \"checkout: lower payment provider timeout to 2s\", status suspected"], "expected": false
   }
 ]

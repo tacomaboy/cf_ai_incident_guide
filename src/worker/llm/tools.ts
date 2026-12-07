@@ -16,6 +16,7 @@ import {
 } from "../../shared/incident";
 import {
   addPending,
+  livePending,
   pendingBasis,
   pendingSummary,
   type PendingChange,
@@ -66,6 +67,8 @@ export type ToolContext = {
   mayAssignRole: (role: Role, person: string) => boolean;
   /** What the person's latest message says about a change worth a look (see suspectDecisionStated). */
   suspectDecision: (change: SuspectedChange) => SuspectStatus | null;
+  /** Whether a newer suspect decision takes precedence over this message. */
+  decidedSince?: (change: SuspectedChange) => boolean;
   /** Statuses the person's latest message moves the incident to (see statusesStated); empty means none. */
   statusesStated: StatedStatus[];
   /** Whether the person's latest message names follow-up work (see actionItemStated). */
@@ -140,7 +143,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     context.judge ? context.judge({ tool, change }) : Promise.resolve("ask");
 
   /** Holds a change for a person to confirm (judge 50 to 90). Nothing else on the record changes. */
-  const hold = async (proposal: PendingProposal): Promise<ToolResult> => {
+  const hold = async (proposal: PendingProposal, error: string): Promise<ToolResult> => {
     const current = record.read();
     const summary = pendingSummary(proposal);
     const entry = {
@@ -153,7 +156,10 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       ...(context.threadTs ? { threadTs: context.threadTs } : {}),
       basis: pendingBasis(current, proposal),
     } as PendingChange;
-    await record.write(addPending(current, entry));
+    const next = addPending(current, entry);
+    // A resolved incident or an action item already on the record can't keep the hold.
+    if (!livePending(next).includes(entry)) return { ok: false, error };
+    await record.write(next);
     const where = context.threadTs ? "by replying `@Incident Guide confirm` in the Slack thread, or with" : "with";
     return {
       ok: false,
@@ -222,18 +228,13 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         const stated = context.severitiesStated;
         if (!stated.includes(severity)) {
           const outcome = await judged("set_severity", pendingSummary({ tool: "set_severity", input: { severity } }));
-          if (outcome === "ask") {
-            return {
-              ok: false,
-              error:
-                stated.length === 0
-                  ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
-                  : `They said ${stated.join(" or ")}, not ${severity}.`,
-            };
-          }
+          const error = stated.length === 0
+            ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
+            : `They said ${stated.join(" or ")}, not ${severity}.`;
+          if (outcome === "ask") return { ok: false, error };
           const late = already(record.read());
           if (late) return late;
-          if (outcome === "confirm") return hold({ tool: "set_severity", input: { severity } });
+          if (outcome === "confirm") return hold({ tool: "set_severity", input: { severity } }, error);
         }
         const current = record.read();
         const text = current.severity
@@ -273,10 +274,11 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // then the judge (#57). Moving back to investigating claims neither.
         if (status !== "investigating" && !context.statusesStated.includes(status)) {
           const outcome = await judged("set_status", pendingSummary({ tool: "set_status", input: { status, at: null } }));
-          if (outcome === "ask") return { ok: false, error: STATUS_NOT_STATED[status] };
+          const error = STATUS_NOT_STATED[status];
+          if (outcome === "ask") return { ok: false, error };
           const late = settled(record.read());
           if (late) return late;
-          if (outcome === "confirm") return hold({ tool: "set_status", input: { status, at: when?.trim() ? time.value : null } });
+          if (outcome === "confirm") return hold({ tool: "set_status", input: { status, at: when?.trim() ? time.value : null } }, error);
         }
         const current = record.read();
         const text = `Status changed from ${current.status} to ${status}.`;
@@ -374,14 +376,9 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         if (!context.mayAddActionItem) {
           const proposal = { tool: "add_action_item" as const, input: { text: clean.value, owner: cleanOwner?.value ?? null } };
           const outcome = await judged("add_action_item", pendingSummary(proposal));
-          if (outcome === "ask") {
-            return {
-              ok: false,
-              error:
-                "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.",
-            };
-          }
-          if (outcome === "confirm") return hold(proposal);
+          const error = "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.";
+          if (outcome === "ask") return { ok: false, error };
+          if (outcome === "confirm") return hold(proposal, error);
         }
         const id = crypto.randomUUID().slice(0, 8);
         await update((incident) => ({
@@ -432,6 +429,13 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           const result = decideSuspect(incident, found.change.url, STATUS_DECISION[status], context.author, now().toISOString());
           if (!result.ok) return { done: { ok: false, error: result.error } as ToolResult };
           if (!result.changed) return { done: { ok: true, message: result.message } as ToolResult };
+          const current = found.change;
+          // Someone can decide on the web while the judge is reading the older Slack message.
+          if (context.decidedSince?.(current)) {
+            const decision = { confirmed: "confirmed as a cause", ruled_out: "ruled out", suspected: "put back on the list" }[current.status];
+            const by = current.status !== "suspected" && current.decidedBy ? ` by ${current.decidedBy}` : "";
+            return { done: { ok: false, error: `A newer decision stands: ${current.ref} was ${decision}${by} after this message.` } };
+          }
           return { target: found.change, next: result.incident, message: result.message };
         };
         let decided = decide(record.read(), change);
@@ -448,15 +452,11 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
             .suspectedChanges.some((other) => !other.outdated && other.ref === target.ref && other.url !== target.url);
           const named = sharesRef ? { ...proposal, input: { ...proposal.input, change: `${target.ref} in ${target.where}` } } : proposal;
           const outcome = await judged("mark_suspect", pendingSummary(named));
-          if (outcome === "ask") {
-            return {
-              ok: false,
-              error: `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`,
-            };
-          }
+          const error = `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`;
+          if (outcome === "ask") return { ok: false, error };
           decided = decide(record.read(), target.url);
           if ("done" in decided) return decided.done;
-          if (outcome === "confirm") return hold(proposal);
+          if (outcome === "confirm") return hold(proposal, error);
         }
         await record.write(decided.next);
         return { ok: true, message: decided.message };
@@ -486,14 +486,10 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // the judge (#57).
         if (!context.mayResolve) {
           const outcome = await judged("resolve_incident", pendingSummary({ tool: "resolve_incident", input: { at: null } }));
-          if (outcome === "ask") {
-            return {
-              ok: false,
-              error: "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.",
-            };
-          }
+          const error = "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.";
+          if (outcome === "ask") return { ok: false, error };
           if (record.read().status === "resolved") return already;
-          if (outcome === "confirm") return hold({ tool: "resolve_incident", input: { at: at?.trim() ? time.value : null } });
+          if (outcome === "confirm") return hold({ tool: "resolve_incident", input: { at: at?.trim() ? time.value : null } }, error);
         }
         await update((incident) =>
           appendTimeline(

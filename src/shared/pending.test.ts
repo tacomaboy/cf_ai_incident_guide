@@ -145,6 +145,17 @@ describe("pendingInThread", () => {
     const web = held(action, "web", null);
     expect(pendingInThread({ ...incident, pendingChanges: [stale, web] }, thread.threadTs)).toEqual([]);
   });
+
+  it("finds the latest message at or before the command even when holds arrived out of order", () => {
+    const earlier = held(action, "earlier", null, { ...thread, at: "2026-12-05T10:04:00.000Z" });
+    const latest = held(status, "latest", "investigating", thread);
+    const later = held(severity, "later", "none", { ...thread, at: "2026-12-05T10:06:00.000Z" });
+    const record = { ...incident, pendingChanges: [latest, later, earlier] };
+
+    expect(pendingInThread(record, thread.threadTs)).toEqual([later]);
+    expect(pendingInThread(record, thread.threadTs, AT)).toEqual([latest]);
+    expect(pendingInThread(record, thread.threadTs, incident.startedAt)).toEqual([]);
+  });
 });
 
 describe("pendingSummary", () => {

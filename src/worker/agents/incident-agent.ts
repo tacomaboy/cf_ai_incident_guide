@@ -12,6 +12,7 @@ import {
   toUIMessageStream,
 } from "ai";
 import {
+  MAX_MESSAGE_CHARS,
   POSTMORTEM_STEPS,
   ROLES,
   SOURCES,
@@ -96,8 +97,6 @@ import { acknowledgeResponder, addResponderMentions, requestedResponders } from 
 const MAX_CHAT_BODY_BYTES = 64 * 1024;
 /** A role confirmation (a role, a decision and a name), or a channel to retry. */
 const MAX_SMALL_BODY_BYTES = 1024;
-/** One message typed by the user. */
-const MAX_MESSAGE_CHARS = 4000;
 /** A held change's id (#57) is eight characters; anything much longer isn't one. */
 const MAX_PENDING_ID = 40;
 const NOT_WAITING = "That change isn't waiting for confirmation any more: it was confirmed or dismissed, or the record changed since.";
@@ -698,6 +697,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         severitiesStated: entry.tool === "set_severity" ? [entry.input.severity] : [],
         mayAssignRole: () => false,
         suspectDecision: () => (entry.tool === "mark_suspect" ? entry.input.status : null),
+        // A hold from before the judge rechecked decisions may already have the newer status as its basis.
+        decidedSince: (change) => decidedAfter(change, entry.at),
         statusesStated: entry.tool === "set_status" ? [entry.input.status] : [],
         mayAddActionItem: true,
         impactStated: false,
@@ -1638,7 +1639,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
       const messages = rows.map((row) => {
         const message = JSON.parse(row.message) as SlackMessage;
         const decision = slackSuspectCommand(message, this.state.suspectedChanges);
-        return { seq: row.seq, message, decision, held: decision ? null : slackPendingCommand(message) };
+        const held = decision ? null : slackPendingCommand(message);
+        // Extraction can hold or replace changes the command's author hadn't seen.
+        const waitingIds = held ? pendingInThread(this.state, message.threadTs, message.at).map(({ id }) => id) : [];
+        return { seq: row.seq, message, decision, held, waitingIds };
       });
       const batch = messages.filter(({ message, decision, held }) => !isSlackResolve(message) && !decision && !held);
       try {
@@ -1653,10 +1657,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
           await this.decideFromSlack(seq, message, decision);
           this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
         }
-        // Then confirmations of held changes (#57), after the extraction that may have held them.
-        for (const { seq, message, held } of messages) {
+        // Settle only the holds the command could refer to when it was sent.
+        for (const { seq, message, held, waitingIds } of messages) {
           if (!held) continue;
-          await this.settleFromSlack(seq, message, held === "confirm");
+          await this.settleFromSlack(seq, message, held === "confirm", waitingIds);
           this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
         }
         for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
@@ -1697,8 +1701,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
     for (const reply of replies) {
       if (!answers.has(reply.message) && reply.text.trim()) answers.set(reply.message, reply.text.trim().slice(0, 1200));
     }
+    const liveIds = new Set(livePending(this.state).map(({ id }) => id));
     batch.forEach((entry, index) => {
-      const text = slackReplyText(entry.message.mentioned ? answers.get(index) : undefined, heard[index]!, entry.message.mentioned);
+      const { held, asked } = heard[index]!;
+      const summaries = held.filter(({ id }) => liveIds.has(id)).map(({ summary }) => summary);
+      const mentioned = entry.message.mentioned;
+      const text = slackReplyText(mentioned ? answers.get(index) : undefined, summaries, asked, mentioned);
       if (text) this.queueSlackReply(entry.seq, entry.message.threadTs, text);
     });
   }
@@ -1739,6 +1747,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       severitiesStated: severitiesStated(message.text, ""),
       mayAssignRole: (role, person) => roleStated(role, person, message.text, "", message.author),
       suspectDecision,
+      decidedSince: (change) => decidedAfter(change, message.at),
       statusesStated: statusesStated(message.text, ""),
       mayAddActionItem: actionItemStated(message.text, ""),
       impactStated: impactStated(message.text, ""),
@@ -1752,8 +1761,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * changes held from the latest message there. Made changes reach Slack through the outbox, like
    * any other; a dismissal, or a change that can no longer be made, gets a reply in the thread.
    */
-  private async settleFromSlack(seq: number, message: SlackMessage, confirm: boolean): Promise<void> {
-    const waiting = pendingInThread(this.state, message.threadTs);
+  private async settleFromSlack(seq: number, message: SlackMessage, confirm: boolean, waitingIds: string[]): Promise<void> {
+    const waiting = livePending(this.state).filter(({ id }) => waitingIds.includes(id));
     if (waiting.length === 0) {
       this.queueSlackReply(seq, message.threadTs, "Nothing in this thread is waiting for confirmation.");
       return;
@@ -1801,7 +1810,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private async applySlackOperation(message: SlackMessage, operation: SlackOperation, heard: SlackHeard): Promise<void> {
     const tools = this.slackTools(message, false, undefined, heard.judge);
     const held = (result: ToolResult | AsyncIterable<ToolResult>) => {
-      if ("ok" in result && !result.ok && result.awaiting) heard.held.push(result.awaiting.summary);
+      if ("ok" in result && !result.ok && result.awaiting) heard.held.push(result.awaiting);
     };
     switch (operation.type) {
       case "timeline":
@@ -2476,8 +2485,8 @@ function slackPendingCommand(message: SlackMessage): "confirm" | "dismiss" | nul
 /** One Slack message's judge (#57), and what it held or refused, for the reply in its thread. */
 type SlackHeard = {
   judge: (ask: JudgeAsk) => Promise<JudgeOutcome>;
-  /** Summaries of the changes held for confirmation. */
-  held: string[];
+  /** Changes held for confirmation, which may be replaced later in the batch. */
+  held: { id: string; summary: string }[];
   /** Changes the judge found the message doesn't state. */
   asked: Set<string>;
 };
@@ -2487,17 +2496,17 @@ type SlackHeard = {
  * confirmation (said even unmentioned: the thread is where they are confirmed), then, to a mention,
  * the changes not recorded because the message doesn't state them.
  */
-function slackReplyText(answer: string | undefined, heard: SlackHeard, mentioned: boolean): string {
+function slackReplyText(answer: string | undefined, held: string[], asked: Set<string>, mentioned: boolean): string {
   const parts = answer ? [answer] : [];
   const list = (changes: Iterable<string>) => [...changes].map((change) => `${change.charAt(0).toLowerCase()}${change.slice(1)}`).join("; ");
-  if (heard.held.length > 0) {
-    const one = heard.held.length === 1;
+  if (held.length > 0) {
+    const one = held.length === 1;
     parts.push(
-      `Not recorded yet, since it isn't clear the message asks for it: ${list(heard.held)}. Reply \`@Incident Guide confirm\` in this thread to make ${one ? "this change" : "these changes"}, or \`@Incident Guide dismiss\` to drop ${one ? "it" : "them"}.`,
+      `Not recorded yet, since it isn't clear the message asks for it: ${list(held)}. Reply \`@Incident Guide confirm\` in this thread to make ${one ? "this change" : "these changes"}, or \`@Incident Guide dismiss\` to drop ${one ? "it" : "them"}.`,
     );
   }
-  if (mentioned && heard.asked.size > 0) {
-    parts.push(`Not recorded, since your message doesn't say to: ${list(heard.asked)}. Say so plainly here if you want ${heard.asked.size === 1 ? "it" : "them"} recorded.`);
+  if (mentioned && asked.size > 0) {
+    parts.push(`Not recorded, since your message doesn't say to: ${list(asked)}. Say so plainly here if you want ${asked.size === 1 ? "it" : "them"} recorded.`);
   }
   return parts.join("\n\n");
 }

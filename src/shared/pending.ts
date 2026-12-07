@@ -116,8 +116,10 @@ export function withoutPending(incident: Incident, id: string): Incident {
  * What `@Incident Guide confirm` (or `dismiss`) in a Slack thread settles: the changes still
  * waiting from the latest message there that had any held.
  */
-export function pendingInThread(incident: Incident, threadTs: string): PendingChange[] {
-  const inThread = livePending(incident).filter((change) => change.threadTs === threadTs);
+export function pendingInThread(incident: Incident, threadTs: string, before?: string): PendingChange[] {
+  const inThread = livePending(incident)
+    .filter((change) => change.threadTs === threadTs && (before === undefined || change.at <= before))
+    .sort((a, b) => a.at.localeCompare(b.at));
   const latest = inThread.at(-1);
   if (!latest) return [];
   return inThread.filter((change) => change.at === latest.at && change.author === latest.author);

@@ -5,6 +5,8 @@
 import type { UIMessage } from "ai";
 import type { PendingChange } from "./pending";
 
+export const MAX_MESSAGE_CHARS = 4000;
+
 export const SOURCES = ["web", "slack", "jira", "github", "cloudflare", "guide"] as const;
 export type Source = (typeof SOURCES)[number];
 

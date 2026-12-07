@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SEVERITIES, type Incident, type Role, type Severity } from "../../../shared/incident";
+import { SEVERITIES, type Incident, type Role, type Severity, type SuspectedChange } from "../../../shared/incident";
 import { pendingSummary, type PendingInput, type PendingProposal } from "../../../shared/pending";
 import { judgeContext, type JudgeRequest, type JudgedTool } from "../judge";
 import type * as gates from "../stated";
@@ -24,6 +24,7 @@ export type EvalCase = JudgeRequest & {
   input: CaseInput;
   expected: boolean;
   origin: string;
+  suspectList?: string;
   issueComment?: true;
   sample?: true;
 };
@@ -36,6 +37,13 @@ const defaultIncident: Pick<Incident, "severity" | "status" | "roles" | "propose
   actionItems: [],
   suspectedChanges: [],
 };
+
+/** Rule cases rebuild their context with the current code. Hand cases supply their own record lines. */
+export function currentCase(row: EvalCase, listed: readonly SuspectedChange[] = []): EvalCase {
+  if (row.origin === "hand") return row;
+  const incident = { ...defaultIncident, suspectedChanges: [...listed] };
+  return { ...row, context: judgeContext(incident, row.tool) };
+}
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -62,7 +70,7 @@ function proposedSeverities(message: string, reply: string, stated: Severity[]):
   return proposed.length ? proposed : ["SEV2"];
 }
 
-export function mapGateCall(call: GateCall): EvalCase[] {
+export function mapGateCall(call: GateCall, suspectLists?: Map<string, readonly SuspectedChange[]>): EvalCase[] {
   const pendingCase = (proposal: PendingProposal, labels: CaseLabels) =>
     makeCase(proposal.tool, pendingSummary(proposal), proposal.input, labels, call.test);
 
@@ -84,6 +92,8 @@ export function mapGateCall(call: GateCall): EvalCase[] {
     case "suspectDecisionStated": {
       const [message, previousReply, change, listed] = call.args;
       const context = judgeContext({ ...defaultIncident, suspectedChanges: [...listed] }, "mark_suspect");
+      const suspectList = hash(JSON.stringify(listed)).slice(0, 16);
+      suspectLists?.set(suspectList, listed);
       const statuses = [call.result ?? "confirmed", call.result === "ruled_out" ? "confirmed" : "ruled_out"] as const;
       // The prompt needs to identify the target when two repositories have the same PR number.
       const repeatedRef = listed.some((item) => item.ref === change.ref && item.url !== change.url);
@@ -91,9 +101,10 @@ export function mapGateCall(call: GateCall): EvalCase[] {
       return statuses.map((status) => {
         const input = { change: change.ref, url: change.url, status };
         const summary = pendingSummary({ tool: "mark_suspect", input: { ...input, change: target } });
-        return makeCase("mark_suspect", summary, input, {
+        const row = makeCase("mark_suspect", summary, input, {
           message, previousReply, context, expected: status === call.result,
         }, call.test);
+        return { suspectList, ...row };
       });
     }
     case "statusesStated": {

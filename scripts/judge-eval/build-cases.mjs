@@ -22,7 +22,8 @@ try {
     const calls = rawCalls.split("\n").map((line) => JSON.parse(line));
     const { mapGateCall, mapHandCase, selectSample } = await vitest.import(fileURLToPath(new URL("case-mapping.ts", dir)));
     const byId = new Map();
-    for (const row of calls.flatMap(mapGateCall)) {
+    const suspectLists = new Map();
+    for (const row of calls.flatMap((call) => mapGateCall(call, suspectLists))) {
       const existing = byId.get(row.id);
       if (existing && existing.expected !== row.expected) {
         throw new Error(`Conflicting rule labels for ${row.id}: ${existing.origin} and ${row.origin}`);
@@ -41,7 +42,9 @@ try {
     }
 
     const cases = selectSample([...byId.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    writeFileSync(new URL("cases.json", dir), JSON.stringify(cases, null, 2) + "\n");
+    const writeJson = (file, value) => writeFileSync(new URL(file, dir), `${JSON.stringify(value, null, 2)}\n`.replace(/\n/g, "\r\n"));
+    writeJson("cases.json", cases);
+    writeJson("suspect-lists.json", Object.fromEntries([...suspectLists].sort(([a], [b]) => a.localeCompare(b))));
     console.log(`Wrote ${cases.length} judge cases from ${calls.length} captured calls and ${hand.length} hand labels (${cases.filter((row) => row.sample).length} sampled).`);
   } finally {
     await vitest.close();
