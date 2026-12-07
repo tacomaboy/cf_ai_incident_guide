@@ -181,11 +181,12 @@ describe("Workers Logs response parsing", () => {
         aggregate(4, { [keys.path]: "/cart", [keys.status]: 500 }),
         aggregate(2, { [keys.status]: 200 }),
       ] }),
-      // The totals come from their own query, grouped by status and outcome.
+      // The totals come from their own query, grouped by status and outcome. They differ from the
+      // paths' sums (200: 17, 500: 9), so the test fails if the paths' totals are used instead.
       statuses: () => calculation({ aggregates: [
-        aggregate(16, { [keys.status]: 200, [keys.outcome]: "ok" }),
+        aggregate(18, { [keys.status]: 200, [keys.outcome]: "ok" }),
         aggregate(1, { [keys.status]: 200, [keys.outcome]: "canceled" }),
-        aggregate(9, { [keys.status]: 500, [keys.outcome]: "ok" }),
+        aggregate(12, { [keys.status]: 500, [keys.outcome]: "ok" }),
         aggregate(3, { [keys.outcome]: "exception" }),
       ] }),
       exceptions: () => envelope({ events: { events: [
@@ -205,7 +206,7 @@ describe("Workers Logs response parsing", () => {
         { path: "/checkout", requests: 20, failed: 5 },
         { path: "/cart", requests: 4, failed: 4 },
       ],
-      statuses: [{ status: "200", requests: 17, source: "logs" }, { status: "500", requests: 9, source: "logs" }],
+      statuses: [{ status: "200", requests: 19, source: "logs" }, { status: "500", requests: 12, source: "logs" }],
       exceptions: [
         { message: "timeout for [redacted]", count: 3, versionId: "bad-version" },
         { message: "database closed", count: 2 },
