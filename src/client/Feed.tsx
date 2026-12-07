@@ -128,12 +128,21 @@ function localTimes(text: string): string {
   return text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g, (iso) => formatTime(iso));
 }
 
-/** A record change the Guide made: what it set, or why it was rejected. */
+/** A record tool's progress or result. */
 function ToolChip({ name, part }: { name: string; part: { state: string; output?: unknown; errorText?: string } }) {
   const label = TOOL_LABELS[name] ?? name;
   if (part.state === "output-available") {
-    const output = part.output as { ok?: boolean; message?: string; error?: string } | undefined;
+    const output = part.output as
+      | { ok?: boolean; message?: string; error?: string; awaiting?: { id: string; summary: string } }
+      | undefined;
     if (output?.ok === false) {
+      if (output.awaiting) {
+        return (
+          <span className="tool-chip" title={output.awaiting.summary}>
+            {label}: awaiting confirmation
+          </span>
+        );
+      }
       return (
         <span className="tool-chip rejected" title={output.error}>
           {label}: not recorded

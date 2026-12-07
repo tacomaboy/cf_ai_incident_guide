@@ -3,10 +3,12 @@ import { DefaultChatTransport, isTextUIPart, isToolUIPart } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import type { ChatMessage } from "../shared/incident";
+import { livePending } from "../shared/pending";
 import { isNamed } from "../shared/roles";
 import { AlertBar } from "./AlertBar";
 import { agentPath, deleteIncident, retryOpening, workspaceId } from "./api";
 import { FeedEntryView, type FeedEntry } from "./Feed";
+import { usePendingDecider } from "./PendingDecision";
 import { PortalMembership } from "./PortalMembership";
 import { RecordPanel } from "./RecordPanel";
 import { useRoleDecider } from "./RoleConfirm";
@@ -27,6 +29,7 @@ export function IncidentPage({ id, name }: { id: string; name: string }) {
   const [tab, setTab] = useState<"chat" | "record">("chat");
   const decider = useRoleDecider(id, name);
   const suspectDecider = useSuspectDecider(id, name);
+  const pendingDecider = usePendingDecider(id, name);
   const responding = state === "live" && requestedResponders.some((person) => isNamed(person, name));
 
   useEffect(() => {
@@ -119,8 +122,10 @@ export function IncidentPage({ id, name }: { id: string; name: string }) {
           incidentId={id}
           alerts={incident.alerts ?? {}}
           proposedRoles={incident.proposedRoles ?? {}}
+          pendingChanges={livePending(incident)}
           channels={channels}
           decider={decider}
+          pendingDecider={pendingDecider}
         />
       )}
 
