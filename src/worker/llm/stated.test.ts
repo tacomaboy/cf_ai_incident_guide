@@ -1304,6 +1304,167 @@ describe("suspectDecisionStated", () => {
       expect(decided("yes", platform48, "Should I confirm acme/checkout PR #48 as a cause?")).toBeNull();
     });
   });
+
+  describe("with Cloudflare changes (#19)", () => {
+    const cloudflare = { ...base, source: "cloudflare", where: "acme-checkout" } as const;
+    const deploy: SuspectedChange = {
+      ...cloudflare,
+      kind: "deploy",
+      ref: "deploy 41a0000",
+      title: "Deployed version 41 of acme-checkout",
+      url: "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000",
+    };
+    const rollback: SuspectedChange = {
+      ...deploy,
+      ref: "rollback 41a0000",
+      title: "Rolled back acme-checkout to version 41",
+      url: "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#42de0000",
+    };
+    const config: SuspectedChange = {
+      ...cloudflare,
+      where: "Cloudflare account",
+      kind: "config",
+      ref: "config d05a000",
+      title: "Updated WAF custom rules",
+      url: "https://dash.cloudflare.com/acct/audit-log#d05a0000-0000-4000-8000-000000000001",
+    };
+    const digits: SuspectedChange = { ...deploy, ref: "deploy 4123456", title: "Deployed version 40 of acme-checkout", url: `${deploy.url}-40` };
+    const all = [pr48, health, deploy, rollback, config, digits];
+    const decided = (message: string, change: SuspectedChange, previous = "") =>
+      suspectDecisionStated(message, previous, change, all);
+
+    it("reads an audit-log change by its ref, or its id alone", () => {
+      // Codex's review of #58: findSuspect found "config d05a000" but this guard refused it.
+      expect(decided("Confirm config d05a000 as the cause", config)).toBe("confirmed");
+      expect(decided("CONFIG  D05A000 is unrelated", config)).toBe("ruled_out");
+      expect(decided("Rule out d05a000", config)).toBe("ruled_out");
+      expect(decided("Confirm config d05a000 as the cause", deploy)).toBeNull();
+      // Another audit entry, not this one.
+      expect(decided("config d05a001 was the cause", config)).toBeNull();
+      expect(decided("config d05a0001 was the cause", config)).toBeNull();
+      expect(decided("yes", config, "Should I confirm config d05a000 as the cause?")).toBe("confirmed");
+    });
+
+    it("tells a rollback from the deploy that first shipped its version", () => {
+      expect(decided("Rule out rollback 41a0000", rollback)).toBe("ruled_out");
+      expect(decided("Rule out rollback 41a0000", deploy)).toBeNull();
+      expect(decided("deploy 41a0000 was the cause", deploy)).toBe("confirmed");
+      expect(decided("deploy 41a0000 was the cause", rollback)).toBeNull();
+      const each = "Confirm deploy 41a0000 as the cause, rule out rollback 41a0000";
+      expect(decided(each, deploy)).toBe("confirmed");
+      expect(decided(each, rollback)).toBe("ruled_out");
+    });
+
+    it("decides nothing by the id alone when the rollback and the deploy are both listed", () => {
+      for (const message of ["41a0000 was the cause", "the rollback to 41a0000 was the cause", "rollback (41a0000) is unrelated"]) {
+        expect(decided(message, deploy)).toBeNull();
+        expect(decided(message, rollback)).toBeNull();
+      }
+      // Answering the Guide's question about the rollback with the id they share (review of #58).
+      expect(decided("41a0000 confirmed", deploy, "Did rollback 41a0000 finish?")).toBeNull();
+      expect(decided("Yes, 41a0000 is confirmed", deploy, "Can you confirm rollback 41a0000 restored version 41?")).toBeNull();
+      // With only the deploy listed, the id is the deploy's.
+      expect(suspectDecisionStated("41a0000 was the cause", "", deploy, [pr48, deploy])).toBe("confirmed");
+    });
+
+    it("takes a rollback named as done for a report, not a cause", () => {
+      // The Guide asks whether a fix or rollback is in place; "confirmed" here says it went out (review of #58).
+      const asked = "Errors are back at baseline. Is a fix or rollback in place? Should I set the status to monitoring?";
+      for (const message of ["Rollback 41a0000 confirmed", "Rollback 41a0000 is confirmed", "rollback 41a0000 confirmed, thanks"]) {
+        expect(decided(message, rollback)).toBeNull();
+        expect(decided(message, deploy)).toBeNull();
+      }
+      expect(decided("Yes, rollback 41a0000 is confirmed", rollback, asked)).toBeNull();
+      // A command still confirms it.
+      expect(decided("Confirm rollback 41a0000", rollback)).toBe("confirmed");
+      expect(decided("rollback 41a0000 was the cause", rollback)).toBe("confirmed");
+    });
+
+    it("reads the Worker or account written before a ref", () => {
+      // As the prompt names a Cloudflare change whose ref another shares (review of #58).
+      expect(decided("Rule out acme-checkout rollback 41a0000", rollback)).toBe("ruled_out");
+      expect(decided("Confirm acme-checkout deploy 41a0000 as the cause", deploy)).toBe("confirmed");
+      expect(decided("Rule out Cloudflare account config d05a000", config)).toBe("ruled_out");
+      expect(decided("Confirm acme-checkout's deploy 41a0000 as the cause", deploy)).toBe("confirmed");
+      expect(decided("yes", config, "Should I confirm Cloudflare account config d05a000 as the cause?")).toBe("confirmed");
+      // Another Worker's deploy isn't this one, and a Worker before a GitHub ref only says which service.
+      expect(decided("Rule out Cloudflare account deploy 41a0000", deploy)).toBeNull();
+      expect(decided("acme-checkout PR 48 was the cause", pr48)).toBe("confirmed");
+    });
+
+    it("takes a listed rollback named by its id alone for a report too", () => {
+      // Its first deploy is older than the scan, so only the rollback has the id (review of #58).
+      const onlyRollback = [pr48, rollback];
+      const asked = "Errors are back at baseline. Is a fix or rollback in place? Should I set the status to monitoring?";
+      expect(suspectDecisionStated("Yes, 41a0000 is confirmed", asked, rollback, onlyRollback)).toBeNull();
+      expect(suspectDecisionStated("41a0000 confirmed", "", rollback, onlyRollback)).toBeNull();
+      expect(suspectDecisionStated("Confirm 41a0000 as the cause", "", rollback, onlyRollback)).toBe("confirmed");
+      expect(suspectDecisionStated("41a0000 was the cause", "", rollback, onlyRollback)).toBe("confirmed");
+    });
+
+    it("reads a kind word only in the ref, not in a Worker, repository or title", () => {
+      const releaseApi: SuspectedChange = { ...config, where: "release-api", ref: "config e07b000", url: `${config.url}-e07b` };
+      const list = [pr48, releaseApi, { ...deploy, where: "release-api" }];
+      expect(suspectDecisionStated("release-api config e07b000 confirmed", "", releaseApi, list)).toBe("confirmed");
+      expect(suspectDecisionStated("Yes, release-api config e07b000 is confirmed", "", releaseApi, list)).toBe("confirmed");
+      const tagRepo: SuspectedChange = { ...pr48, where: "acme/tag-service", url: "https://github.com/acme/tag-service/pull/48" };
+      expect(suspectDecisionStated("acme/tag-service PR #48 is confirmed", "", tagRepo, [tagRepo])).toBe("confirmed");
+      // "rollback" in a GitHub change's title or repository isn't a rollback.
+      const autoRollback: SuspectedChange = {
+        ...pr48,
+        ref: "PR #51",
+        title: "Add automatic rollback on failed health probes",
+        url: "https://github.com/acme/checkout/pull/51",
+      };
+      expect(suspectDecisionStated("the rollback change is confirmed", "", autoRollback, [pr48, autoRollback])).toBe("confirmed");
+      const rollbackRepo: SuspectedChange = { ...pr48, where: "acme/rollback-svc", ref: "PR #9", url: "https://github.com/acme/rollback-svc/pull/9" };
+      expect(suspectDecisionStated("acme/rollback-svc PR #9 is confirmed", "", rollbackRepo, [rollbackRepo])).toBe("confirmed");
+      // The kind still counts where it is the ref.
+      expect(suspectDecisionStated("release-api deploy 41a0000 confirmed", "", list[2]!, list)).toBeNull();
+    });
+
+    it("takes yes to a question that names only this change, whatever the Guide said before it", () => {
+      const list = [pr48, health, rollback];
+      const yes = (message: string, previous: string, change = pr48) => suspectDecisionStated(message, previous, change, list);
+      // Once the rollback could be named, it counted as a second change in the Guide's reply (review of #58).
+      expect(yes("yes", "Rollback 41a0000 is in place. Should I confirm PR #48 as the cause?")).toBe("confirmed");
+      expect(yes("yes", "PR #48 and commit 3f9a2c1 both landed before the start. Should I confirm PR #48 as the cause?")).toBe("confirmed");
+      // The question itself names another, or says "it" after naming two: still not for sure.
+      expect(yes("yes", "PR #48 lines up. Should I confirm PR #48 as the cause, given rollback 41a0000 fixed it?")).toBeNull();
+      expect(yes("yes", "PR #48 merged before the start, and so did commit 3f9a2c1. Should I confirm it as a cause?")).toBeNull();
+      // The yes doesn't decide the rollback it mentions.
+      expect(yes("Yes, rollback 41a0000 is confirmed", "Rollback 41a0000 is in place. Should I confirm PR #48 as the cause?", rollback)).toBeNull();
+    });
+
+    it("reads a folded deployment's own link as its PR", () => {
+      const folded: SuspectedChange = { ...pr48, aliases: [deploy.url] };
+      const list = [folded, health];
+      expect(suspectDecisionStated(`${deploy.url} was the cause`, "", folded, list)).toBe("confirmed");
+      expect(suspectDecisionStated(`Rule out ${deploy.url}`, "", folded, list)).toBe("ruled_out");
+      expect(suspectDecisionStated(`${deploy.url} was the cause`, "", health, list)).toBeNull();
+      // A partial scan can list the deployment on its own while its PR also carries its link: the
+      // link names the deployment, as findSuspect does (review of #58).
+      const both = [folded, deploy, health];
+      expect(suspectDecisionStated(`Rule out ${deploy.url}`, "", deploy, both)).toBe("ruled_out");
+      expect(suspectDecisionStated(`${deploy.url} was the cause`, "", deploy, both)).toBe("confirmed");
+      expect(suspectDecisionStated(`${deploy.url} was the cause`, "", folded, both)).toBeNull();
+    });
+
+    it("reads a deploy whose short id is all digits", () => {
+      expect(decided("deploy 4123456 was the cause", digits)).toBe("confirmed");
+      // A bare number isn't a ref.
+      expect(decided("4123456 was the cause", digits)).toBeNull();
+    });
+
+    it("leaves the word rollback and GitHub refs as they were", () => {
+      expect(decided("The rollback is done. PR 48 was the cause", pr48)).toBe("confirmed");
+      expect(decided("The rollback is done. PR 48 was the cause", rollback)).toBeNull();
+      expect(decided("Rollback PR 48, it was the cause", pr48)).toBe(stated("Rollback PR 48, it was the cause", pr48));
+      expect(decided("rule out commit 3f9a2c1", health)).toBe("ruled_out");
+      // A Cloudflare id inside a link isn't the change named.
+      expect(decided(`${config.url}0 was the cause`, config)).toBeNull();
+    });
+  });
 });
 
 describe("statusesStated (#53)", () => {

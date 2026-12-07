@@ -8,7 +8,7 @@ import {
   type SuspectStatus,
 } from "../../shared/incident";
 import { UNNAMED_WRITER, samePerson } from "../../shared/roles";
-import { changeSha, prNumber } from "../../shared/suspects";
+import { changeSha, prNumber, suspectUrls } from "../../shared/suspects";
 
 /**
  * What a person actually stated, read from their latest message (and, for a short answer, the
@@ -1091,7 +1091,13 @@ const SPLITTER = /,|;|:|—|–|\s-\s|\b(?:and|while|whereas|so|then|plus|or)\b/
  * Where a sentence names a listed change, and which ones it could be: none is some other change,
  * and more than one ("PR #48" when two repositories have one listed) can't be told apart.
  */
-type Mention = { start: number; end: number; urls: string[] };
+type Mention = {
+  start: number;
+  end: number;
+  urls: string[];
+  /** Where the ref itself starts, after a repository or Worker written before it. */
+  refStart?: number;
+};
 
 /** Whether a mention can only be `change`. */
 function namesOnly(mention: Mention, change: SuspectedChange): boolean {
@@ -1117,7 +1123,9 @@ function blanked(text: string, mentions: Mention[]): string {
  * like ("the timeout deploy"). A repository written right before a ref narrows it to the changes
  * listed in that repository ("acme/checkout PR #48", "acme/checkout#48", "acme/checkout commit
  * 3f9a2c1"), and its words are never read as the decision; a repository no listed change is in
- * names some other change. A ref
+ * names some other change. A Cloudflare change (#19) is named by its ref as listed ("config
+ * d05a000", "rollback 41a0000", "deploy 41a0000"), a Worker or "Cloudflare account" before it
+ * narrowing it the same way, or by a link it goes by (a deployment folded into its PR). A ref
  * that could be more than one listed change ("PR #48" when two repositories have one listed, or a
  * SHA prefix both share) decides nothing for any of them: the person has to name the repository.
  * It must state the decision ("rule out commit 3f9a2c1", "PR 48 was the cause", "put PR 48 back
@@ -1432,7 +1440,10 @@ function confirmsOnly(
     });
     for (const mention of mentions) {
       if (!mention.urls.includes(change.url)) continue;
-      kindNamed ||= KIND_NOUN.test(clause.slice(mention.start, mention.end));
+      // The kind is in the ref, not the repository or Worker before it ("acme/release-api PR 48"). A
+      // rollback (#19) is a mitigation, so "Rollback 41a0000 confirmed" or "41a0000 confirmed" says
+      // it went out, however it is named.
+      kindNamed ||= ROLLBACK_REF.test(change.ref) || KIND_NOUN.test(clause.slice(mention.refStart ?? mention.start, mention.end));
       text = text.slice(0, mention.start) + THIS_CHANGE + text.slice(mention.start + 1);
     }
     kept.push(text.replace(CAUSE_OF, causeOf(effects)));
@@ -1578,19 +1589,39 @@ function wordsOf(text: string): string[] {
  */
 function mentionsIn(text: string, listed: readonly SuspectedChange[], titles: Map<string, string[]>): Mention[] {
   const links: Mention[] = [];
+  const own = new Set(listed.map((change) => change.url));
   for (const change of listed) {
-    for (let at = text.indexOf(change.url); change.url && at >= 0; at = text.indexOf(change.url, at + 1)) {
-      // Only the whole link: ".../pull/4" isn't the start of ".../pull/48".
-      if (/^\.?\w/.test(text.slice(at + change.url.length))) continue;
-      // The rest of the link is part of it: ".../pull/48/files".
-      const rest = /^[/?#][^\s,;)]*/.exec(text.slice(at + change.url.length))?.[0].length ?? 0;
-      links.push({ start: at, end: at + change.url.length + rest, urls: [change.url] });
+    // Its own link or another it goes by: a Cloudflare deployment folded into its PR keeps its link
+    // (#19). A link that is still another listed change's own names that change, as in findSuspect.
+    const urls = suspectUrls(change).filter((url, i) => i === 0 || !own.has(url));
+    for (const url of urls) {
+      for (let at = text.indexOf(url); url && at >= 0; at = text.indexOf(url, at + 1)) {
+        // Only the whole link: ".../pull/4" isn't the start of ".../pull/48".
+        if (/^\.?\w/.test(text.slice(at + url.length))) continue;
+        // The rest of the link is part of it: ".../pull/48/files".
+        const rest = /^[/?#][^\s,;)]*/.exec(text.slice(at + url.length))?.[0].length ?? 0;
+        links.push({ start: at, end: at + url.length + rest, urls: [change.url] });
+      }
     }
   }
+  const literal = listedRefMentions(text, listed);
   const found: Mention[] = [];
   for (const match of text.matchAll(REF_PATTERN)) {
-    found.push({ start: match.index, end: match.index + match[0].length, urls: refTargets(match.groups ?? {}, listed) });
+    const start = match.index;
+    const end = start + match[0].length;
+    // A ref read as listed is the more specific name: the "41a0000" in "rollback 41a0000" is the rollback's.
+    if (literal.some((ref) => ref.start <= start && end <= ref.end)) continue;
+    const kindNamed = /\b(?:commit|deploy|sha)\s+[0-9a-f]+$/i.test(match[0]);
+    const repo = match.groups?.repo;
+    found.push({
+      start,
+      end,
+      urls: refTargets(match.groups ?? {}, listed, kindNamed),
+      ...(repo ? { refStart: start + repo.length } : {}),
+    });
   }
+  found.push(...literal);
+  for (const mention of found) qualifyByWhere(text, mention, listed);
   const words = [...text.matchAll(/[\p{L}\p{N}']+/gu)];
   words.forEach((word, i) => {
     const urls = titles.get(titleKey(word[0]));
@@ -1628,9 +1659,15 @@ function sameTargets(a: Mention, b: Mention): boolean {
 
 /**
  * The listed changes a ref could be: a PR number, a SHA prefix or a tag, in the repository named
- * before it when there is one (compared without case, as findSuspect does).
+ * before it when there is one (compared without case, as findSuspect does). A bare short id (not
+ * "commit …" or "deploy …") could also be a listed rollback to that version (#19), which shares
+ * its id with the deployment that first shipped the version: with both listed it decides nothing.
  */
-function refTargets(groups: Record<string, string | undefined>, listed: readonly SuspectedChange[]): string[] {
+function refTargets(
+  groups: Record<string, string | undefined>,
+  listed: readonly SuspectedChange[],
+  kindNamed = false,
+): string[] {
   const repo = groups.repo?.toLowerCase();
   const number = groups.pr ?? groups.hash;
   const sha = groups.sha?.toLowerCase();
@@ -1640,12 +1677,89 @@ function refTargets(groups: Record<string, string | undefined>, listed: readonly
       if (repo !== undefined && change.where.toLowerCase() !== repo) return false;
       if (number !== undefined) return prNumber(change) === Number(number);
       if (sha !== undefined) {
-        const own = changeSha(change);
+        const own = changeSha(change) ?? (kindNamed ? undefined : rollbackId(change));
         return own !== undefined && (own.startsWith(sha) || sha.startsWith(own));
       }
       return tag !== undefined && change.kind === "release" && bareTag(change.ref) === tag;
     })
     .map((change) => change.url);
+}
+
+/** A rollback's ref, as cloudflare.ts writes it: "rollback 41a0000". */
+const ROLLBACK_REF = /^\s*rollback\s/i;
+
+/** The short version id of a rollback ("41a0000" for "rollback 41a0000"). */
+function rollbackId(change: SuspectedChange): string | undefined {
+  return /^rollback ([0-9a-f]{7,40})$/i.exec(change.ref.trim())?.[1]?.toLowerCase();
+}
+
+/**
+ * A Worker or "Cloudflare account" written right before a ref, as the prompt names a Cloudflare
+ * change whose ref another change shares ("acme-checkout deploy 41a0000"): part of the mention,
+ * narrowing it to the changes listed there, as a repository does for REF_PATTERN (#19). Only a
+ * listed `where` with no "/" counts; REF_PATTERN reads repositories itself.
+ */
+function qualifyByWhere(text: string, mention: Mention, listed: readonly SuspectedChange[]): void {
+  const before = text.slice(0, mention.start);
+  const wheres = [...new Set(listed.map((change) => change.where).filter((where) => where && !where.includes("/")))]
+    .sort((a, b) => b.length - a.length);
+  for (const where of wheres) {
+    const escaped = where.trim().split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`\s+`);
+    const match = new RegExp(String.raw`(?<![\w/-])${escaped}(?:'s)?\s+$`, "i").exec(before);
+    if (!match) continue;
+    const there = new Set(listed.filter((change) => change.where.toLowerCase() === where.toLowerCase()).map((change) => change.url));
+    const narrowed = mention.urls.filter((url) => there.has(url));
+    // A Worker named before a GitHub ref ("the acme-checkout PR 48") says which service, not which change.
+    if (narrowed.length === 0) return;
+    mention.refStart = mention.start;
+    mention.start = match.index;
+    mention.urls = narrowed;
+    return;
+  }
+}
+
+/** A ref with a kind and a short id: "config d05a000", "rollback 41a0000", "deploy 4123456". */
+const ID_REF = /^(config|rollback|deploy|commit) ([a-z0-9_-]+)$/i;
+/** An id REF_PATTERN reads as a SHA: hex, with a digit and a letter. */
+const READABLE_SHA = /^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/i;
+
+/**
+ * The names REF_PATTERN can't read, of a change listed with one (#19): a Cloudflare audit entry
+ * ("config d05a000", or its id alone when that has a letter and a digit), a rollback ("rollback
+ * 41a0000", which shares its id with the deployment that first shipped the version, so the id
+ * alone could be either; see refTargets), and a deploy or commit whose short id isn't read as a
+ * SHA ("deploy 4123456", all digits).
+ */
+function unreadableNames(change: SuspectedChange): string[] {
+  const [, kind, id] = ID_REF.exec(change.ref.trim()) ?? [];
+  if (!kind || !id) return [];
+  const lower = kind.toLowerCase();
+  if (lower === "config") return /[a-z]/i.test(id) && /\d/.test(id) ? [`${lower} ${id}`, id] : [`${lower} ${id}`];
+  if (lower === "rollback" || !READABLE_SHA.test(id)) return [`${lower} ${id}`];
+  return [];
+}
+
+/**
+ * Where the text names a listed change by one of its unreadable names, as written in the list
+ * (without case, any spacing), each with every listed change that has that name.
+ */
+function listedRefMentions(text: string, listed: readonly SuspectedChange[]): Mention[] {
+  const owners = new Map<string, string[]>();
+  for (const change of listed) {
+    for (const name of unreadableNames(change)) {
+      const key = name.toLowerCase();
+      owners.set(key, [...(owners.get(key) ?? []).filter((url) => url !== change.url), change.url]);
+    }
+  }
+  const mentions: Mention[] = [];
+  for (const [name, urls] of owners) {
+    // ID_REF lets only letters, digits, "_" and "-" through, none of them special in a pattern.
+    const pattern = new RegExp(String.raw`(?<![\w-])${name.split(" ").join(String.raw`\s+`)}(?![\w-])`, "gi");
+    for (const match of text.matchAll(pattern)) {
+      mentions.push({ start: match.index, end: match.index + match[0].length, urls });
+    }
+  }
+  return mentions;
 }
 
 function bareTag(tag: string): string {
@@ -1680,7 +1794,8 @@ function titleWords(listed: readonly SuspectedChange[]): Map<string, string[]> {
 
 /**
  * A plain "yes" right after the Guide named only this change and asked one thing about it ("Should
- * I confirm PR #48 as a cause?"): what it asked. Not when the question offered a choice ("confirm
+ * I confirm PR #48 as a cause?"): what it asked. Another listed change named only before the
+ * question doesn't count against it, when the question names this one and no other. Not when the question offered a choice ("confirm
  * it or rule it out?"), asked to confirm something other than a cause ("Can you confirm PR #48 is
  * deployed?"), named the change in a way that could be another ("PR #48" with two
  * repositories' PR #48 listed), or the answer hedges, negates or asks back. What it asked is read
@@ -1699,7 +1814,13 @@ function agreedTo(
   const question = plain(reply);
   const named = mentionsIn(question, listed, titles);
   if (!named.some((mention) => namesOnly(mention, change))) return null;
-  if (named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
+  // Another listed change in what the Guide said before asking ("Rollback 41a0000 is in place.
+  // Should I confirm PR #48 as the cause?") doesn't make the question about it, when the question
+  // names this change and no other. Otherwise ("Should I confirm it?") it might be about either.
+  const inQuestion = named.filter((mention) => askingRanges(question, named).some(([from, to]) => mention.start >= from && mention.start < to));
+  const asksOnlyThis = inQuestion.some((mention) => namesOnly(mention, change)) &&
+    !inQuestion.some((mention) => mention.urls.some((url) => url !== change.url));
+  if (!asksOnlyThis && named.some((mention) => mention.urls.some((url) => url !== change.url))) return null;
   const effects = effectWords(listed);
   const asking = askingIn(question, named, change, effects);
   const asked = asking.map((sentence) => sentence.text).join(" ");
@@ -1746,13 +1867,24 @@ function askingIn(
   change: SuspectedChange,
   effects: Set<string>,
 ): { text: string; about: "cause" | "else" | null }[] {
-  return [...blanked(question, named).matchAll(/[^.!?;\n]+[.!?;\n]*/g)]
-    .filter(([text]) => text.includes("?") || /\blet me know\b/i.test(text))
-    .map(({ 0: text, index }) => {
+  return askingSentences(question, named)
+    .map(({ text, index }) => {
       const inside = named.filter((mention) => mention.start >= index && mention.start < index + text.length);
       const at = inside.filter((mention) => mention.urls.includes(change.url)).map((mention) => mention.start - index);
       return { text, about: askedOf(text, at, inside.length > at.length, effects) };
     });
+}
+
+/** The Guide's sentences that ask something ("?", or "let me know"), read with the changes blanked out. */
+function askingSentences(question: string, named: Mention[]): { text: string; index: number }[] {
+  return [...blanked(question, named).matchAll(/[^.!?;\n]+[.!?;\n]*/g)]
+    .filter(([text]) => text.includes("?") || /\blet me know\b/i.test(text))
+    .map(({ 0: text, index }) => ({ text, index }));
+}
+
+/** Where the Guide's asking sentences are, as [from, to) offsets. */
+function askingRanges(question: string, named: Mention[]): [number, number][] {
+  return askingSentences(question, named).map(({ text, index }) => [index, index + text.length]);
 }
 
 /**
