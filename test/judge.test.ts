@@ -268,6 +268,24 @@ describe("Slack judge", () => {
     expect(replies()[0]!.text).not.toContain("identified");
   });
 
+  const jira = { kind: "field", channel: "jira", source: "jira" } as const;
+  it.each([
+    ["severity", { type: "severity", severity: "SEV2" }, { ...jira, field: "severity", value: "SEV3" }, said("SEV2", { confidence: 70 })],
+    ["status", { type: "status", status: "monitoring", at: null }, { ...jira, field: "status", value: "identified" }, said("monitoring", { confidence: 70 })],
+  ] as const)("doesn't hold a delayed Slack %s when Jira repeated the current value after the message", async (field, operation, report, answer) => {
+    const ai = fakeWorkersAI([slackExtraction(operation)], {}, () => answer);
+    const { id, stub } = await setupSlack();
+    const now = Date.now();
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    await stub.receiveInbound([{ ...report, id: `first:${field}`, at: ago(60_000) }]);
+    await stub.receiveInbound([{ ...slack(1, MESSAGE), at: ago(30_000) }]);
+    await stub.receiveInbound([{ ...report, id: `again:${field}`, at: ago(5_000) }]);
+    await finishSlackBatch(stub);
+
+    expect(ai.judged).toHaveLength(1);
+    expect(await record(id)).toMatchObject({ [field]: report.value, pendingChanges: [] });
+  });
+
   it("answers confirmation in a thread with nothing waiting", async () => {
     const ai = fakeWorkersAI();
     const { stub } = await setupSlack();

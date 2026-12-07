@@ -1832,7 +1832,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         if (!time.ok || this.state.status === "resolved" || time.value < this.state.startedAt) break;
         const at = Date.parse(operation.at?.trim() || message.at);
         // A held change isn't a report until someone confirms it, but it mustn't undo a newer one.
-        if (outcome === "confirm" ? !newerThanRecord(this.state, "status", at) : !this.noteCurrentFieldChange("status", at)) break;
+        if (outcome === "confirm" ? !this.newerThanReports("status", at) : !this.noteCurrentFieldChange("status", at)) break;
         held(await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS));
         break;
       }
@@ -1845,7 +1845,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
           if (outcome === "ask") break;
         }
         const at = Date.parse(message.at);
-        if (outcome === "confirm" ? !newerThanRecord(this.state, "severity", at) : !this.noteCurrentFieldChange("severity", at)) break;
+        if (outcome === "confirm" ? !this.newerThanReports("severity", at) : !this.noteCurrentFieldChange("severity", at)) break;
         held(await tools.set_severity.execute(operation, SLACK_TOOL_OPTIONS));
         break;
       }
@@ -1937,6 +1937,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
     await this.commit(next, event.channel);
     return true;
+  }
+
+  /**
+   * Whether a change at `at` is still the newest word on the field: newer than the record's last
+   * change and than any report, even one that only repeated the value. A held change (#57) isn't a
+   * report until someone confirms it, so this doesn't note the time.
+   */
+  private newerThanReports(field: InboundField, at: number): boolean {
+    if (!Number.isFinite(at)) return false;
+    return at >= Math.max(lastChangeAt(this.state, field) ?? -Infinity, this.fieldTimes.latest(field) ?? -Infinity);
   }
 
   /** Both channels report when a field was observed, even when its value already matched. */
@@ -2509,11 +2519,6 @@ function slackReplyText(answer: string | undefined, held: string[], asked: Set<s
     parts.push(`Not recorded, since your message doesn't say to: ${list(asked)}. Say so plainly here if you want ${asked.size === 1 ? "it" : "them"} recorded.`);
   }
   return parts.join("\n\n");
-}
-
-/** Whether a change at `at` (ms) is newer than the record's last change to the field. */
-function newerThanRecord(incident: Incident, field: InboundField, at: number): boolean {
-  return Number.isFinite(at) && at >= (lastChangeAt(incident, field) ?? -Infinity);
 }
 
 /** Runs a held change's own tool (#57), with the input it was held with. */

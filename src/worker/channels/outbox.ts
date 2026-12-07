@@ -173,6 +173,13 @@ export class FieldChangeTimes {
     return row?.at;
   }
 
+  /** The newest time noted for the field, without noting one. */
+  latest(field: string): number | undefined {
+    this.ensure();
+    const [row] = this.sql`SELECT at FROM inbound_field_at WHERE field = ${field}` as { at: number }[];
+    return row?.at;
+  }
+
   private ensure(): void {
     if (this.ready) return;
     this.sql`CREATE TABLE IF NOT EXISTS inbound_field_at (field TEXT PRIMARY KEY, at INTEGER NOT NULL)`;
