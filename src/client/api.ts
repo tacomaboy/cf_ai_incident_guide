@@ -188,6 +188,27 @@ export async function settleSuspect(
   }
 }
 
+export type PendingDecision = "confirm" | "dismiss";
+
+/** Confirms or dismisses a waiting change. The updated record arrives over the stream. */
+export async function settlePending(
+  incidentId: string,
+  id: string,
+  decision: PendingDecision,
+  author: string,
+): Promise<string | null> {
+  try {
+    const response = await fetch(`${agentPath(incidentId)}/pending`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, decision, author }),
+    });
+    return response.ok ? null : (await response.text()) || "That didn't go through. Try again.";
+  } catch {
+    return "That didn't go through. Check your connection and try again.";
+  }
+}
+
 /** Deletes this browser's workspace and every incident in it, then starts a fresh one. */
 export async function deleteWorkspace(): Promise<string | null> {
   const id = workspaceId();
