@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { blankIncident, type Incident, type SuspectedChange } from "../../shared/incident";
-import type { PendingProposal } from "../../shared/pending";
+import type { PendingChange, PendingProposal } from "../../shared/pending";
 import { decidedAfter } from "../../shared/suspects";
 import type { JudgeOutcome } from "./judge";
 import { recordTools, type RecordAccess, type ToolContext } from "./tools";
@@ -207,6 +207,23 @@ it("offers the Slack confirmation command for a held change with a thread", asyn
 
   expect(await severity(tools)).toMatchObject({ ok: false, error: expect.stringContaining("@Incident Guide confirm") });
   expect(record.read().pendingChanges).toMatchObject([{ source: "slack", threadTs }]);
+});
+
+it("keeps a newer message's held change when an older message is judged late", async () => {
+  const { record, tools } = setup({ source: "slack", threadTs: "1764770000.000001", judge: mockJudge("confirm") });
+  const newer: PendingChange = {
+    id: "web-sev1", tool: "set_severity", input: { severity: "SEV1" }, summary: "Set the severity to SEV1",
+    at: "2026-12-05T10:06:00.000Z", source: "web", author: "Ana", basis: "none",
+  };
+  await record.write({ ...record.read(), pendingChanges: [newer] });
+  record.write.mockClear();
+
+  expect(await severity(tools)).toEqual({
+    ok: false,
+    error: "Not recorded: a newer message proposed to set the severity to SEV1, and that waits for a person to confirm it. Don't change this.",
+  });
+  expect(record.write).not.toHaveBeenCalled();
+  expect(record.read().pendingChanges).toEqual([newer]);
 });
 
 it("asks about judged follow-up work when the incident is already resolved", async () => {

@@ -104,6 +104,12 @@ describe("addPending", () => {
     expect(record.pendingChanges).toEqual([earlier, other]);
   });
 
+  it("keeps a newer change for the same thing when an older one arrives late", () => {
+    const newer = held({ tool: "set_severity", input: { severity: "SEV1" } }, "newer", "none", { at: "2026-12-05T10:06:00.000Z" });
+    const record = { ...incident, pendingChanges: [newer] };
+    expect(addPending(record, held(severity, "older", "none"))).toBe(record);
+  });
+
   it("keeps the last MAX_PENDING changes in order", () => {
     const changes = Array.from({ length: MAX_PENDING + 2 }, (_, i) =>
       held({ tool: "add_action_item", input: { text: `Follow-up ${i}`, owner: null } }, `action-${i}`, null),

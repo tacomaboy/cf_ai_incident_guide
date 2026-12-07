@@ -18,6 +18,7 @@ import {
   addPending,
   livePending,
   pendingBasis,
+  pendingKey,
   pendingSummary,
   type PendingChange,
   type PendingProposal,
@@ -157,6 +158,15 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       basis: pendingBasis(current, proposal),
     } as PendingChange;
     const next = addPending(current, entry);
+    if (next === current) {
+      const newer = livePending(current).find((waiting) => pendingKey(waiting) === pendingKey(proposal));
+      if (newer) {
+        return {
+          ok: false,
+          error: `Not recorded: a newer message proposed to ${newer.summary.charAt(0).toLowerCase()}${newer.summary.slice(1)}, and that waits for a person to confirm it. Don't change this.`,
+        };
+      }
+    }
     // A resolved incident or an action item already on the record can't keep the hold.
     if (!livePending(next).includes(entry)) return { ok: false, error };
     await record.write(next);

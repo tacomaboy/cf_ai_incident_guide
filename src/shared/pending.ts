@@ -98,11 +98,20 @@ export function livePending(incident: Incident): PendingChange[] {
   return live.length === pending.length ? pending : live;
 }
 
-/** Adds a proposal, replacing one for the same thing and keeping at most MAX_PENDING. */
+/**
+ * Adds a proposal, replacing one for the same thing and keeping at most MAX_PENDING. A message read
+ * late (a delayed Slack batch) doesn't replace a proposal from a newer message: the record stays as it was.
+ */
 export function addPending(incident: Incident, change: PendingChange): Incident {
   const key = pendingKey(change);
-  const others = (incident.pendingChanges ?? []).filter((waiting) => pendingKey(waiting) !== key);
+  const pending = incident.pendingChanges ?? [];
+  if (pending.some((waiting) => pendingKey(waiting) === key && newerThan(waiting.at, change.at))) return incident;
+  const others = pending.filter((waiting) => pendingKey(waiting) !== key);
   return { ...incident, pendingChanges: [...others, change].slice(-MAX_PENDING) };
+}
+
+function newerThan(at: string, than: string): boolean {
+  return Date.parse(at) > Date.parse(than);
 }
 
 export function withoutPending(incident: Incident, id: string): Incident {
