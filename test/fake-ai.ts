@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import { EMBEDDING_MODEL } from "../src/worker/llm/embeddings";
-import { JUDGE_MODEL } from "../src/worker/llm/judge";
+import { JUDGE_MODEL, type JudgeAnswer as JudgeOutput, type JudgeStatement, type SubjectKind } from "../src/worker/llm/judge";
 import { CHAT_MODEL } from "../src/worker/llm/model";
 
 /**
@@ -24,14 +24,34 @@ export type ModelReply = { text?: string; calls?: { name: string; args: Record<s
 
 type Run = (model: string, input: unknown, options?: unknown) => Promise<unknown>;
 
-/** What the judge model (#57) is asked: the change, the message and who wrote it, as judgePrompt sends them. */
-export type JudgeQuestion = { proposedChange: string; message: string; writer: string; guideReplyBefore: string | null; record: string[] };
+/** The subject and data the judge reads, as judgePrompt sends them. */
+export type JudgeQuestion = {
+  subject: { kind: SubjectKind; name: string };
+  values: readonly string[] | string;
+  record: string[];
+  guideReplyBefore: string | null;
+  writer: string;
+  message: string;
+};
 
 /** The judge's answer to one question, or an Error to fail that call. */
-export type JudgeAnswer = { stated: boolean; confidence: number; reason?: string } | Error;
+export type JudgeAnswer = (Pick<JudgeOutput, "statements" | "confidence"> & { reason?: string }) | Error;
 
-/** Unless a test says otherwise, the judge finds no change stated: below 50, so the Guide asks, as the rules did. */
-const JUDGE_NOT_STATED: JudgeAnswer = { stated: false, confidence: 100 };
+/** Unless a test says otherwise, the judge finds nothing about the subject, so the Guide asks. */
+const JUDGE_SAYS_NOTHING: JudgeAnswer = { statements: [], confidence: 100 };
+
+/** An answer with one statement about this incident. */
+export function said(
+  value: string,
+  options: Partial<Pick<JudgeStatement, "form" | "limit" | "negated" | "role">> & { confidence?: number } = {},
+): JudgeOutput {
+  const { form = "says", limit = "none", negated = false, role, confidence = 95 } = options;
+  return {
+    reason: "fake",
+    statements: [{ about: "this incident", value, form, limit, negated, ...(role ? { role } : {}) }],
+    confidence,
+  };
+}
 
 /** What the Workflows' model calls answer unless a test says otherwise. */
 export const WORKFLOW_REPLIES = {
@@ -62,13 +82,13 @@ export const WORKFLOW_REPLIES = {
  * there fails that call; once they run out, the model says "Noted.". The Workflows' prompts (title, analysis, action items) and
  * the reasons for recent changes get `workflow`'s answers, or an error where one is an Error;
  * they never use up the chat turns. Embeddings are word-count vectors, so texts that share words
- * come out similar. The judge (#57) answers with `judge`, by default "not stated" (the Guide asks);
+ * come out similar. The judge (#57) answers with `judge`, by default "says nothing" (the Guide asks);
  * its questions are kept in `judged` and never use up the chat turns.
  */
 export function fakeWorkersAI(
   turns: (ModelReply | Error)[] = [],
   workflow: Partial<Record<keyof typeof WORKFLOW_REPLIES, string | Error>> = {},
-  judge: (question: JudgeQuestion) => JudgeAnswer = () => JUDGE_NOT_STATED,
+  judge: (question: JudgeQuestion) => JudgeAnswer = () => JUDGE_SAYS_NOTHING,
 ) {
   const queue = [...turns];
   const chats: ChatRequest[] = [];
@@ -84,7 +104,7 @@ export function fakeWorkersAI(
       judged.push(question);
       const answer = judge(question);
       if (answer instanceof Error) throw answer;
-      return Response.json(completion({ text: JSON.stringify({ reason: "fake", ...answer }) }));
+      return Response.json(completion({ text: JSON.stringify({ ...answer, reason: answer.reason ?? "fake" }) }));
     }
     if (model !== CHAT_MODEL) throw new Error(`The fake doesn't know the model ${model}.`);
     const request = input as ChatRequest;
