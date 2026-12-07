@@ -441,7 +441,13 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         // rules, then the judge (#57).
         if (context.suspectDecision(target) !== status) {
           const proposal = { tool: "mark_suspect" as const, input: { change: target.ref, url: target.url, status } };
-          const outcome = await judged("mark_suspect", pendingSummary(proposal));
+          // When another listed change shares the ref (PR #48 in two repositories), the judge is told
+          // the repository, or it can't tell which one the change means.
+          const sharesRef = record
+            .read()
+            .suspectedChanges.some((other) => !other.outdated && other.ref === target.ref && other.url !== target.url);
+          const named = sharesRef ? { ...proposal, input: { ...proposal.input, change: `${target.ref} in ${target.where}` } } : proposal;
+          const outcome = await judged("mark_suspect", pendingSummary(named));
           if (outcome === "ask") {
             return {
               ok: false,
