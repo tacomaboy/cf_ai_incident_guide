@@ -1,5 +1,5 @@
 {
-  // Build tooling that runs in Node (vite.config.ts).
+  // Build and eval tooling that runs in Node.
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "target": "ES2023",
@@ -7,7 +7,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
-    "types": [],
+    "types": ["node", "./worker-configuration.d.ts"],
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "noEmit": true,
@@ -16,5 +16,5 @@
     "noUnusedParameters": true,
     "skipLibCheck": true
   },
-  "include": ["vite.config.ts", "vitest.config.ts"]
+  "include": ["vite.config.ts", "vitest.config.ts", "scripts/judge-eval/**/*.ts", "src/worker/llm/judge-eval/**/*.ts"]
 }

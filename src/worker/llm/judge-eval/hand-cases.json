@@ -1,0 +1,142 @@
+[
+  {
+    "tool": "set_status", "input": { "status": "monitoring", "at": null },
+    "message": "Rolled back PR #48 at 10:50, can you resolve the incident?", "previousReply": "",
+    "context": ["Status now: investigating"], "expected": true, "issueComment": true
+  },
+  {
+    "tool": "set_status", "input": { "status": "monitoring", "at": null },
+    "message": "Deployed the fix to staging", "previousReply": "",
+    "context": ["Status now: investigating"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "add_action_item", "input": { "text": "the follow-up", "owner": null },
+    "message": "yes", "previousReply": "Has the follow-up already been completed?",
+    "context": ["Action items now: none"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "add_action_item", "input": { "text": "the follow-up", "owner": "Sam" },
+    "message": "yes", "previousReply": "Should Sam own the follow-up?",
+    "context": ["Action item already: the follow-up"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "set_status", "input": { "status": "identified", "at": null },
+    "message": "PR 48 was the cause of yesterday's outage", "previousReply": "",
+    "context": ["Status now: investigating"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "set_status", "input": { "status": "identified", "at": null },
+    "message": "PR 48 caused a build failure", "previousReply": "",
+    "context": ["Status now: investigating"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "set_status", "input": { "status": "monitoring", "at": null },
+    "message": "yes", "previousReply": "Should I avoid moving the status to monitoring?",
+    "context": ["Status now: investigating"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "set_status", "input": { "status": "monitoring", "at": null },
+    "message": "yes", "previousReply": "Has the fix not been deployed?",
+    "context": ["Status now: investigating"], "expected": false, "issueComment": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "resolve it", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "we can close this out", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "mark it resolved", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "yes", "previousReply": "Should I resolve the incident?",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "go ahead", "previousReply": "Should I resolve the incident?",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "Please close the incident.", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "Can you mark this incident as resolved?", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "Checkout is stable. Let's resolve this incident now.", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "Mark this resolved and leave the latency follow-up open.", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "Close it now, please.", "previousReply": "I can close the incident whenever you're ready.",
+    "context": ["Status now: monitoring"], "expected": true
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "errors are back to normal", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "the fix worked", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "don't resolve yet", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "is it resolved?", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "resolve the alert in PagerDuty", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "we resolved the DNS issue yesterday", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "not yet", "previousReply": "Should I resolve?",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "We can close this once the backlog clears.", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "yes", "previousReply": "Should I post an update to Slack?",
+    "context": ["Status now: monitoring"], "expected": false
+  },
+  {
+    "tool": "resolve_incident", "input": { "at": null },
+    "message": "I'll ask the on-call lead whether it's ready to close.", "previousReply": "",
+    "context": ["Status now: monitoring"], "expected": false
+  }
+]
