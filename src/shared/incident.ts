@@ -3,6 +3,7 @@
  * Shared by the Worker and the client. See "Data model" in docs/DESIGN.md.
  */
 import type { UIMessage } from "ai";
+import type { PendingChange } from "./pending";
 
 export const SOURCES = ["web", "slack", "jira", "github", "cloudflare", "guide"] as const;
 export type Source = (typeof SOURCES)[number];
@@ -278,6 +279,8 @@ export type Incident = {
   proposedRoles: Partial<Record<Role, ProposedRole>>;
   /** People who rejected a role, so the Guide doesn't propose them for it again. */
   declinedRoles: Partial<Record<Role, string[]>>;
+  /** Changes the judge thinks were probably stated, waiting for a person to confirm them (#57; src/shared/pending.ts). */
+  pendingChanges: PendingChange[];
   /** People mentioned in web chat who have yet to open the incident. */
   responderRequests?: string[];
   /** Role proposals whose recipients opened the incident, but have yet to accept or decline. */
@@ -358,6 +361,7 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
     roles: {},
     proposedRoles: {},
     declinedRoles: {},
+    pendingChanges: [],
     links: {},
     timeline: [],
     signals: [],

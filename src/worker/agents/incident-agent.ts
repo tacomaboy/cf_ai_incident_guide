@@ -222,7 +222,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
   async onStart() {
     // Records saved before a field was added (or removed) are brought up to the current shape.
     const stored = this.state as Incident & { reminder?: unknown };
-    if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || "reminder" in stored) {
+    if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || !stored.pendingChanges || "reminder" in stored) {
       // Not news for the channels, so it doesn't go through the outbox.
       super.setState(upgradeIncident({ ...stored, id: this.name }));
     }

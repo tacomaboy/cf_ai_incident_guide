@@ -68,8 +68,14 @@ export type ToolContext = {
   timeStated: (iso: string) => boolean;
 };
 
-/** statusAdvice goes to the model only: the feed and Slack show the message. */
-export type ToolResult = { ok: true; message: string; statusAdvice?: string } | { ok: false; error: string };
+/**
+ * statusAdvice goes to the model only: the feed and Slack show the message. `awaiting` marks a
+ * change held for a person to confirm (#57): it isn't made yet, and the web app shows its
+ * Confirm button from the record's pendingChanges.
+ */
+export type ToolResult =
+  | { ok: true; message: string; statusAdvice?: string }
+  | { ok: false; error: string; awaiting?: { id: string; summary: string } };
 
 const MAX_TEXT = 500;
 const MAX_NAME = 80;
