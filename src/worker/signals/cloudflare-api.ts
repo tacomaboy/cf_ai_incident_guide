@@ -84,6 +84,14 @@ export function cloudflareClient(
   { maxCalls, deadline, now = Date.now, fetcher = fetch }: CloudflareBudget,
 ): CloudflareClient {
   let calls = 0;
+  let retryAfter: number | undefined;
+
+  /** The HTTP failure, keeping the longest pause a 429 asked for (CloudflareClient.retryAfter). */
+  function refused(response: Response): CloudflareError {
+    const error = httpFailure(response, now());
+    if (error.retryAfter !== undefined) retryAfter = Math.max(retryAfter ?? 0, error.retryAfter);
+    return error;
+  }
 
   async function request(method: "GET" | "POST", path: string, body?: unknown, query?: CloudflareQuery): Promise<unknown> {
     const graphql = method === "POST" && path === "/graphql";
@@ -123,7 +131,7 @@ export function cloudflareClient(
         throw new CloudflareError("timeout", "Cloudflare didn't answer in time.");
       }
       if (response) {
-        if (!response.ok) throw httpFailure(response, now());
+        if (!response.ok) throw refused(response);
         throw new CloudflareError("bad_response", "Cloudflare sent unreadable JSON.", { status: response.status });
       }
       throw new CloudflareError("http", "Cloudflare couldn't be reached.");
@@ -133,7 +141,7 @@ export function cloudflareClient(
       const message = fields.length ? `Cloudflare GraphQL didn't recognize ${fields.join(", ")}.` : "Cloudflare rejected the GraphQL query.";
       throw new CloudflareError("query", message, { fields });
     }
-    if (!response.ok) throw httpFailure(response, now());
+    if (!response.ok) throw refused(response);
     return payload;
   }
 
@@ -153,6 +161,9 @@ export function cloudflareClient(
     simulated: false,
     get calls() {
       return calls;
+    },
+    get retryAfter() {
+      return retryAfter;
     },
     get<T>(path: string, query?: CloudflareQuery) {
       return v4<T>("GET", path, undefined, query);

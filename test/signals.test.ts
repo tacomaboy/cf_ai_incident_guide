@@ -8,6 +8,7 @@ import { incidentPromptContext } from "../src/worker/llm/prompt";
 import { clock } from "../src/worker/signals/findings";
 import { SIMULATED_FIXTURE_URL } from "../src/worker/signals/links";
 import { WATCH } from "../src/worker/signals/state";
+import { CloudflareError, TELEMETRY_QUERY_IDS, type CloudflareClient } from "../src/worker/signals/types";
 import { agent, chat, feed, metricsChecked, newId, postChat, record, settled, simulatedPosts, WORKSPACE } from "./app";
 import { fakeWorkersAI, systemPrompt, type ChatRequest, type ModelReply } from "./fake-ai";
 
@@ -276,6 +277,49 @@ describe("the opening's metrics check", () => {
     expect(await metricNotices(id)).toEqual(notices);
     // The next poll is booked.
     expect(await upcoming(id)).toHaveLength(1);
+  });
+
+  it("books the next poll no sooner than Cloudflare asked, even when the read went on without the limited part", async () => {
+    // Codex's review of #58: a 429 on a breakdown became a note, so the watch kept polling every minute.
+    const { id } = await openCheckout();
+    await inside(id, (instance) => {
+      const agent = instance as unknown as { metricsClient: (...args: unknown[]) => CloudflareClient };
+      const original = agent.metricsClient.bind(instance);
+      agent.metricsClient = (...args) => {
+        const inner = original(...args);
+        let retryAfter: number | undefined;
+        return {
+          accountId: inner.accountId,
+          simulated: inner.simulated,
+          get calls() { return inner.calls; },
+          get retryAfter() { return retryAfter; },
+          get: (path, query) => inner.get(path, query),
+          graphql: (operation, query, variables) => inner.graphql(operation, query, variables),
+          telemetry: async (endpoint, body) => {
+            if ("queryId" in body && body.queryId === TELEMETRY_QUERY_IDS.exceptions) {
+              retryAfter = 600;
+              throw new CloudflareError("rate_limited", "Cloudflare is rate limiting reads.", { status: 429, retryAfter });
+            }
+            return inner.telemetry(endpoint, body);
+          },
+        };
+      };
+    });
+    await cancelBooked(id);
+
+    const polled = await watchPoll(id);
+    expect(polled.metrics).toMatchObject({ status: "done", checks: 2 });
+    const [next] = await upcoming(id);
+    expect(next!.time - Math.floor(Date.now() / 1000)).toBeGreaterThanOrEqual(600 - 5);
+
+    // The pause is for that poll only: the one after it keeps the usual pace.
+    await cancelBooked(id);
+    await inside(id, (instance) => {
+      delete (instance as unknown as { metricsClient?: unknown }).metricsClient;
+    });
+    await watchPoll(id);
+    const [after] = await upcoming(id);
+    expect(after!.time - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(WATCH.QUIET_S);
   });
 
   it("skips a service the stand-in doesn't cover, and says why", async () => {

@@ -143,6 +143,34 @@ describe("Cloudflare read transport", () => {
     await expect(request).rejects.not.toThrow(TOKEN);
   });
 
+  it("keeps the longest pause a 429 asked for, even after the caller caught it", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "120" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "30" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": new Date(NOW + 300_000).toUTCString() } }))
+      .mockResolvedValueOnce(Response.json(ENVELOPE));
+    const client = clientFor(fetcher);
+    expect(client.retryAfter).toBeUndefined();
+    await client.get(AUDIT).catch(() => undefined);
+    expect(client.retryAfter).toBe(120);
+    await client.get(AUDIT).catch(() => undefined);
+    expect(client.retryAfter).toBe(120);
+    await client.get(AUDIT).catch(() => undefined);
+    expect(client.retryAfter).toBe(300);
+    await client.get(AUDIT);
+    expect(client.retryAfter).toBe(300);
+  });
+
+  it("asks for no pause after other failures or a 429 without Retry-After", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { "retry-after": "42" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    const client = clientFor(fetcher);
+    await expect(client.get(AUDIT)).rejects.toMatchObject({ kind: "http" });
+    await expect(client.get(AUDIT)).rejects.toMatchObject({ kind: "rate_limited" });
+    expect(client.retryAfter).toBeUndefined();
+  });
+
   it("keeps fetch failures, malformed JSON and v4 errors free of credentials", async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockRejectedValueOnce(new Error(`Authorization: Bearer ${TOKEN}`))

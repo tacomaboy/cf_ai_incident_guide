@@ -266,6 +266,11 @@ export interface CloudflareClient {
   /** Requests made so far. */
   readonly calls: number;
   /**
+   * The longest pause, in seconds, that a rate-limited request asked for (HTTP 429 Retry-After),
+   * kept even when the caller caught the error and read on without that part.
+   */
+  readonly retryAfter?: number;
+  /**
    * GET `path` under /accounts/{accountId}, e.g. "/workers/scripts/acme-checkout/deployments".
    * Resolves to the parsed body (a v4 envelope such as DeploymentsResponse).
    */

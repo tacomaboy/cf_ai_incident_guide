@@ -961,13 +961,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const repeatKey = metricsRepeatKey(plan, started);
     let read: RawSignalsRead | null = null;
     let failure = "";
+    const client = this.metricsClient(plan, started, now.getTime());
     try {
-      read = await readSignals(this.metricsClient(plan, started, now.getTime()), plan, started, { now });
+      read = await readSignals(client, plan, started, { now });
     } catch (error) {
       failure = describeMetricsError(error);
-      if (error instanceof CloudflareError && error.retryAfter) this.metricsBackoffS = error.retryAfter;
+      if (error instanceof CloudflareError && error.retryAfter) this.metricsBackoffS = Math.max(this.metricsBackoffS, error.retryAfter);
       console.warn("reading the Cloudflare metrics failed", error instanceof CloudflareError ? `${error.kind}: ${error.message}` : errorText(error));
     }
+    // A rate-limited part the read went on without (a breakdown, the rollback) still asks for a pause.
+    if (client.retryAfter) this.metricsBackoffS = Math.max(this.metricsBackoffS, client.retryAfter);
 
     // From here to the write there is no await, so nothing changes the record in between.
     const latest = this.state;
