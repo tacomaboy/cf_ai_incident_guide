@@ -14,8 +14,16 @@ import {
   type TimelineEntry,
   type TimelineKind,
 } from "../../shared/incident";
+import {
+  addPending,
+  pendingBasis,
+  pendingSummary,
+  type PendingChange,
+  type PendingProposal,
+} from "../../shared/pending";
 import { proposeRole } from "../../shared/roles";
 import { decideSuspect, findSuspect, STATUS_DECISION } from "../../shared/suspects";
+import type { JudgedTool, JudgeOutcome } from "./judge";
 import type { StatedStatus } from "./stated";
 
 /**
@@ -66,7 +74,18 @@ export type ToolContext = {
   impactStated: boolean;
   /** Whether the person's latest message gives this time: a clock time, or minutes or hours ago (see clockTimeStated). */
   timeStated: (iso: string) => boolean;
+  /**
+   * The judge (#57), asked only when the wording rules above don't find a change in the message:
+   * "apply" makes it, "confirm" holds it for a person to confirm (pendingChanges), "ask" refuses
+   * it as the rules would. Unset (commands, confirmations), the rules decide alone.
+   */
+  judge?: (ask: JudgeAsk) => Promise<JudgeOutcome>;
+  /** The Slack thread the message is in: a change held for confirmation can be confirmed there. */
+  threadTs?: string;
 };
+
+/** A change the judge is asked about: the tool, and the change in words. */
+export type JudgeAsk = { tool: JudgedTool; change: string };
 
 /**
  * statusAdvice goes to the model only: the feed and Slack show the message. `awaiting` marks a
@@ -112,6 +131,36 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     ...incident,
     timeline: [...incident.timeline, entry].sort((a, b) => a.at.localeCompare(b.at)),
   });
+
+  /**
+   * The wording rules didn't find the change: the judge decides (#57). Asking it awaits, so after
+   * an "apply" or a "confirm" each tool reads the record again and redoes its checks.
+   */
+  const judged = (tool: JudgedTool, change: string): Promise<JudgeOutcome> =>
+    context.judge ? context.judge({ tool, change }) : Promise.resolve("ask");
+
+  /** Holds a change for a person to confirm (judge 50 to 90). Nothing else on the record changes. */
+  const hold = async (proposal: PendingProposal): Promise<ToolResult> => {
+    const current = record.read();
+    const summary = pendingSummary(proposal);
+    const entry = {
+      ...proposal,
+      id: crypto.randomUUID().slice(0, 8),
+      summary,
+      at: now().toISOString(),
+      source: context.source,
+      ...(context.author ? { author: context.author } : {}),
+      ...(context.threadTs ? { threadTs: context.threadTs } : {}),
+      basis: pendingBasis(current, proposal),
+    } as PendingChange;
+    await record.write(addPending(current, entry));
+    const where = context.threadTs ? "by replying `@Incident Guide confirm` in the Slack thread, or with" : "with";
+    return {
+      ok: false,
+      error: `Not recorded yet: it isn't clear the message says to ${summary.charAt(0).toLowerCase()}${summary.slice(1)}, so it waits for a person to confirm it ${where} the Confirm button in the web app. Say in one short sentence that it needs their confirmation. Don't call this again for it.`,
+      awaiting: { id: entry.id, summary },
+    };
+  };
 
   return {
     add_timeline_event: tool({
@@ -164,20 +213,29 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         "Set the incident severity. SEV1: critical, most customers affected or data at risk. SEV2: major, a key feature broken for many customers. SEV3: minor, limited impact or a workaround exists.",
       inputSchema: z.object({ severity: z.enum(SEVERITIES) }),
       execute: async ({ severity }): Promise<ToolResult> => {
-        const current = record.read();
-        if (current.severity === severity) return { ok: true, message: `Severity was already ${severity}.` };
+        const already = (incident: Incident): ToolResult | null =>
+          incident.severity === severity ? { ok: true, message: `Severity was already ${severity}.` } : null;
+        const early = already(record.read());
+        if (early) return early;
         // Severity sets the update cadence (and, with Slack and Jira, who gets paged), so it is
-        // only ever what a person said: never the model's guess (#31).
+        // only ever what a person said: never the model's guess (#31). The rules, then the judge (#57).
         const stated = context.severitiesStated;
         if (!stated.includes(severity)) {
-          return {
-            ok: false,
-            error:
-              stated.length === 0
-                ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
-                : `They said ${stated.join(" or ")}, not ${severity}.`,
-          };
+          const outcome = await judged("set_severity", pendingSummary({ tool: "set_severity", input: { severity } }));
+          if (outcome === "ask") {
+            return {
+              ok: false,
+              error:
+                stated.length === 0
+                  ? "Nobody has given a severity. Don't set one: suggest a severity with a one-line reason, and ask them to confirm."
+                  : `They said ${stated.join(" or ")}, not ${severity}.`,
+            };
+          }
+          const late = already(record.read());
+          if (late) return late;
+          if (outcome === "confirm") return hold({ tool: "set_severity", input: { severity } });
         }
+        const current = record.read();
         const text = current.severity
           ? `Severity changed from ${current.severity} to ${severity}.`
           : `Severity set to ${severity}.`;
@@ -198,21 +256,29 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         ),
       }),
       execute: async ({ status, at: when }): Promise<ToolResult> => {
-        const current = record.read();
-        if (current.status === "resolved") {
-          return { ok: false, error: "The incident is already resolved; its status can't change." };
-        }
-        if (current.status === status) return { ok: true, message: `Status was already ${status}.` };
-        // Identified says the cause is known, and the first move to monitoring is the mitigation
-        // time the postmortem reports, so both are only ever what a person said (#53). Moving back
-        // to investigating claims neither.
-        if (status !== "investigating" && !context.statusesStated.includes(status)) {
-          return { ok: false, error: STATUS_NOT_STATED[status] };
-        }
+        const settled = (incident: Incident): ToolResult | null =>
+          incident.status === "resolved"
+            ? { ok: false, error: "The incident is already resolved; its status can't change." }
+            : incident.status === status
+              ? { ok: true, message: `Status was already ${status}.` }
+              : null;
+        const early = settled(record.read());
+        if (early) return early;
         const time = parseTime(when, now());
         if (!time.ok) return time;
-        const beforeStart = startsAfter(current, time.value);
+        const beforeStart = startsAfter(record.read(), time.value);
         if (beforeStart) return beforeStart;
+        // Identified says the cause is known, and the first move to monitoring is the mitigation
+        // time the postmortem reports, so both are only ever what a person said (#53): the rules,
+        // then the judge (#57). Moving back to investigating claims neither.
+        if (status !== "investigating" && !context.statusesStated.includes(status)) {
+          const outcome = await judged("set_status", pendingSummary({ tool: "set_status", input: { status, at: null } }));
+          if (outcome === "ask") return { ok: false, error: STATUS_NOT_STATED[status] };
+          const late = settled(record.read());
+          if (late) return late;
+          if (outcome === "confirm") return hold({ tool: "set_status", input: { status, at: when?.trim() ? time.value : null } });
+        }
+        const current = record.read();
         const text = `Status changed from ${current.status} to ${status}.`;
         const at = time.value;
         await update((incident) =>
@@ -249,12 +315,17 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       execute: async ({ role, person }): Promise<ToolResult> => {
         const clean = cleanText(person, MAX_NAME, "person");
         if (!clean.ok) return clean;
-        // Only a role somebody gave, never one assumed from who sent the message (#31).
+        // Only a role somebody gave, never one assumed from who sent the message (#31): the rules,
+        // then the judge (#57). Above 50 it is proposed either way, since the person named
+        // confirms a proposed role themselves (#37).
         if (!context.mayAssignRole(role, clean.value)) {
-          return {
-            ok: false,
-            error: `Nobody said ${clean.value} holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
-          };
+          const outcome = await judged("assign_role", `Give the ${ROLE_WORDS[role]} role to ${clean.value}`);
+          if (outcome === "ask") {
+            return {
+              ok: false,
+              error: `Nobody said ${clean.value} holds the ${role} role. Don't assume it; ask who is ${role === "commander" ? "running the incident" : `on ${role}`}.`,
+            };
+          }
         }
         // Proposed, not recorded: the person named confirms or rejects it in the web app (#37).
         const change = proposeRole(record.read(), role, clean.value, context.author, now().toISOString());
@@ -294,18 +365,24 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         owner: z.string().nullish().describe("Who will do it, if named."),
       }),
       execute: async ({ text, owner }): Promise<ToolResult> => {
-        // Only follow-up work a person named, never the model's own idea of what to do next (#53).
-        if (!context.mayAddActionItem) {
-          return {
-            ok: false,
-            error:
-              "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.",
-          };
-        }
         const clean = cleanText(text, MAX_TEXT, "text");
         if (!clean.ok) return clean;
         const cleanOwner = owner?.trim() ? cleanText(owner, MAX_NAME, "owner") : null;
         if (cleanOwner && !cleanOwner.ok) return cleanOwner;
+        // Only follow-up work a person named, never the model's own idea of what to do next (#53):
+        // the rules, then the judge (#57).
+        if (!context.mayAddActionItem) {
+          const proposal = { tool: "add_action_item" as const, input: { text: clean.value, owner: cleanOwner?.value ?? null } };
+          const outcome = await judged("add_action_item", pendingSummary(proposal));
+          if (outcome === "ask") {
+            return {
+              ok: false,
+              error:
+                "Nobody named follow-up work. Don't add an action item yourself: suggest it, and ask whether to add it as an action item.",
+            };
+          }
+          if (outcome === "confirm") return hold(proposal);
+        }
         const id = crypto.randomUUID().slice(0, 8);
         await update((incident) => ({
           ...incident,
@@ -345,22 +422,38 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         status: z.enum(SUSPECT_STATUSES),
       }),
       execute: async ({ change, status }): Promise<ToolResult> => {
-        const current = record.read();
-        const found = findSuspect(current.suspectedChanges, change);
-        if (!found.ok) return { ok: false, error: found.error };
-        const target = found.change;
-        const result = decideSuspect(current, target.url, STATUS_DECISION[status], context.author, now().toISOString());
-        if (!result.ok) return { ok: false, error: result.error };
-        if (!result.changed) return { ok: true, message: result.message };
-        // Only a decision a person stated, never the model's reading of the evidence (#17).
+        /** The decision on the record as it is now, or why there is nothing to write. */
+        const decide = (
+          incident: Incident,
+          lookup: string,
+        ): { done: ToolResult } | { target: SuspectedChange; next: Incident; message: string } => {
+          const found = findSuspect(incident.suspectedChanges, lookup);
+          if (!found.ok) return { done: { ok: false, error: found.error } as ToolResult };
+          const result = decideSuspect(incident, found.change.url, STATUS_DECISION[status], context.author, now().toISOString());
+          if (!result.ok) return { done: { ok: false, error: result.error } as ToolResult };
+          if (!result.changed) return { done: { ok: true, message: result.message } as ToolResult };
+          return { target: found.change, next: result.incident, message: result.message };
+        };
+        let decided = decide(record.read(), change);
+        if ("done" in decided) return decided.done;
+        const target = decided.target;
+        // Only a decision a person stated, never the model's reading of the evidence (#17): the
+        // rules, then the judge (#57).
         if (context.suspectDecision(target) !== status) {
-          return {
-            ok: false,
-            error: `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`,
-          };
+          const proposal = { tool: "mark_suspect" as const, input: { change: target.ref, url: target.url, status } };
+          const outcome = await judged("mark_suspect", pendingSummary(proposal));
+          if (outcome === "ask") {
+            return {
+              ok: false,
+              error: `Nobody said ${target.ref} ${SUSPECT_STATUS_SAID[status]}. Don't decide it yourself: ask, or point them to the buttons under Changes worth a look.`,
+            };
+          }
+          decided = decide(record.read(), target.url);
+          if ("done" in decided) return decided.done;
+          if (outcome === "confirm") return hold(proposal);
         }
-        await record.write(result.incident);
-        return { ok: true, message: result.message };
+        await record.write(decided.next);
+        return { ok: true, message: decided.message };
       },
     }),
 
@@ -369,14 +462,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         "Resolve the incident once the user says it is resolved or the fix is confirmed. Only when the user asks or clearly confirms.",
       inputSchema: z.object({ at: timeInput }),
       execute: async ({ at }): Promise<ToolResult> => {
-        const current = record.read();
-        if (current.status === "resolved") return { ok: true, message: "The incident was already resolved." };
-        if (!context.mayResolve) {
-          return {
-            ok: false,
-            error: "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.",
-          };
-        }
+        const already: ToolResult = { ok: true, message: "The incident was already resolved." };
+        if (record.read().status === "resolved") return already;
         const time = parseTime(at, now());
         if (!time.ok) return time;
         // Resolved is when a person says so: now, or a time they gave. Testing showed Llama 3.3
@@ -387,8 +474,21 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
             error: `Nobody gave ${time.value} as the time it was resolved. If they gave a time, ask them for it as a clock time (e.g. 13:52) instead of resolving; if they gave none, leave \`at\` out to resolve it now.`,
           };
         }
-        const beforeStart = startsAfter(current, time.value);
+        const beforeStart = startsAfter(record.read(), time.value);
         if (beforeStart) return beforeStart;
+        // Resolving starts the postmortem, so only when a person asks (userAskedToResolve), then
+        // the judge (#57).
+        if (!context.mayResolve) {
+          const outcome = await judged("resolve_incident", pendingSummary({ tool: "resolve_incident", input: { at: null } }));
+          if (outcome === "ask") {
+            return {
+              ok: false,
+              error: "The user hasn't asked to resolve the incident. Set the status to monitoring if a fix is in, and ask whether to resolve.",
+            };
+          }
+          if (record.read().status === "resolved") return already;
+          if (outcome === "confirm") return hold({ tool: "resolve_incident", input: { at: at?.trim() ? time.value : null } });
+        }
         await update((incident) =>
           appendTimeline(
             { ...incident, status: "resolved", resolvedAt: time.value },
@@ -407,6 +507,8 @@ const STATUS_NOT_STATED: Record<StatedStatus, string> = {
   monitoring:
     "Nobody said a fix, rollback or mitigation is in place. Don't move the status yourself: ask whether it is in place and when it took effect, or whether to set the status to monitoring.",
 };
+
+const ROLE_WORDS: Record<Role, string> = { commander: "incident commander", comms: "comms", ops: "ops" };
 
 const SUSPECT_STATUS_SAID: Record<SuspectStatus, string> = {
   confirmed: "is a cause",

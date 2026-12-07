@@ -13,11 +13,15 @@ const AI_ROUTES = [
 ];
 
 /**
- * Routes where a person decides something every channel hears about (#17): a role, and a change
- * worth a look. Each decision can post to the real Slack channel and comment on the Jira ticket,
- * and Confirm and Undo can be flipped back and forth.
+ * Routes where a person decides something every channel hears about (#17): a role, a change
+ * worth a look, and a change held for confirmation (#57). Each decision can post to the real Slack
+ * channel and comment on the Jira ticket, and Confirm and Undo can be flipped back and forth.
  */
-const DECISION_ROUTES = [/^\/agents\/incident-agent\/[^/]+\/roles\/?$/, /^\/agents\/incident-agent\/[^/]+\/suspects\/?$/];
+const DECISION_ROUTES = [
+  /^\/agents\/incident-agent\/[^/]+\/roles\/?$/,
+  /^\/agents\/incident-agent\/[^/]+\/suspects\/?$/,
+  /^\/agents\/incident-agent\/[^/]+\/pending\/?$/,
+];
 
 /** Who is asking: the client IP Cloudflare saw, or "local" in development. */
 export function clientKey(request: Request): string {

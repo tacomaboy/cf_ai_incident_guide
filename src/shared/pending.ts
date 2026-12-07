@@ -112,9 +112,15 @@ export function withoutPending(incident: Incident, id: string): Incident {
     : incident;
 }
 
-/** The latest proposal made in a Slack thread, for `@Incident Guide confirm` there. */
-export function pendingInThread(incident: Incident, threadTs: string): PendingChange | undefined {
-  return (incident.pendingChanges ?? []).filter((change) => change.threadTs === threadTs).at(-1);
+/**
+ * What `@Incident Guide confirm` (or `dismiss`) in a Slack thread settles: the changes still
+ * waiting from the latest message there that had any held.
+ */
+export function pendingInThread(incident: Incident, threadTs: string): PendingChange[] {
+  const inThread = livePending(incident).filter((change) => change.threadTs === threadTs);
+  const latest = inThread.at(-1);
+  if (!latest) return [];
+  return inThread.filter((change) => change.at === latest.at && change.author === latest.author);
 }
 
 /** What a change does, in words, for the button and the Slack prompt. */

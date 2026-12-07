@@ -38,6 +38,7 @@ import {
   type SuspectedChange,
   type TimelineEntry,
 } from "../../shared/incident";
+import { livePending, pendingInThread, pendingSummary, withoutPending, type PendingChange } from "../../shared/pending";
 import { decideRole, displayName } from "../../shared/roles";
 import {
   DECISION_STATUS,
@@ -74,6 +75,7 @@ import { channelsFor } from "../channels/registry";
 import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
+import { judgeChange, judgeContext, JUDGE_MODEL, outcomeFor, type JudgeOutcome } from "../llm/judge";
 import { chatModel, describeChatError } from "../llm/model";
 import { chatInstructions, metricsStatusAdvice, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
@@ -87,7 +89,7 @@ import {
   statusesStated,
   suspectDecisionStated,
 } from "../llm/stated";
-import { parseTime, recordTools, userAskedToResolve, type RecordAccess, type ToolResult } from "../llm/tools";
+import { parseTime, recordTools, userAskedToResolve, type JudgeAsk, type RecordAccess, type ToolContext, type ToolResult } from "../llm/tools";
 import { acknowledgeResponder, addResponderMentions, requestedResponders } from "../responder-requests";
 
 /** One chat request: the new message and a few settings. */
@@ -96,6 +98,9 @@ const MAX_CHAT_BODY_BYTES = 64 * 1024;
 const MAX_SMALL_BODY_BYTES = 1024;
 /** One message typed by the user. */
 const MAX_MESSAGE_CHARS = 4000;
+/** A held change's id (#57) is eight characters; anything much longer isn't one. */
+const MAX_PENDING_ID = 40;
+const NOT_WAITING = "That change isn't waiting for confirmation any more: it was confirmed or dismissed, or the record changed since.";
 /** Messages of history sent to the model. */
 const MAX_HISTORY = 40;
 /** Activity items a new page gets on connect, and the most a reconnect replays. */
@@ -166,6 +171,7 @@ type SlackInboxRow = { seq: number; message: string; received_at: number; attemp
  * - POST /postmortem  start the postmortem again after a failure
  * - POST /roles       the person a role names confirms or rejects it (#37)
  * - POST /suspects    a person confirms a change worth a look as a cause, rules it out, or puts it back (#17)
+ * - POST /pending     a person confirms or dismisses a change held for confirmation (#57)
  * - POST /channels    Retry on a channel that is out of sync (#14)
  * - POST /opening     start the opening Workflow again after a failure
  * - POST /join        add the requesting participant to connected incident channels
@@ -182,6 +188,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   private replying = false;
   private processingSlack = false;
+  /** Held changes being confirmed or dismissed now (#57), so a double click applies one once. */
+  private readonly settling = new Set<string>();
   private syncingDashboard = false;
   private readonly activity = new ActivityLog((strings, ...values) => this.sql(strings, ...values));
   /** Record changes waiting to reach Slack, Jira and the other channels (#14). */
@@ -361,6 +369,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.settleSuspect(request);
     }
+    if (path === "pending") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return this.settlePending(request);
+    }
     if (path === "channels") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return this.retryChannel(request);
@@ -475,6 +487,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         mayAddActionItem: actionItemStated(typed, lastReplyText),
         impactStated: impactStated(typed, lastReplyText),
         timeStated: (iso) => clockTimeStated(typed, iso, zone, new Date()),
+        judge: this.judgeFor({ message: typed, previousReply: lastReplyText, ...(name ? { author: name } : {}), source: "web" }),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -584,6 +597,120 @@ export class IncidentAgent extends Agent<Env, Incident> {
       this.notice(result.message);
     }
     return Response.json(this.snapshot(this.state));
+  }
+
+  // ---- The judge and changes held for confirmation (#57) ----
+
+  /**
+   * The judge for one message, asked only when the wording rules don't find a change in it. Each
+   * change is judged once per message. The score and its reason go to the logs, never to a person:
+   * the web app and the channels see only what happened. A failure falls back to the rules' refusal.
+   */
+  private judgeFor(said: {
+    message: string;
+    previousReply: string;
+    author?: string;
+    source: Source;
+  }): (ask: JudgeAsk) => Promise<JudgeOutcome> {
+    const outcomes = new Map<string, Promise<JudgeOutcome>>();
+    return (ask) => {
+      const key = `${ask.tool}\n${ask.change}`;
+      const known = outcomes.get(key);
+      if (known) return known;
+      const log = { incident: this.name, source: said.source, tool: ask.tool, change: ask.change, model: JUDGE_MODEL };
+      const outcome = judgeChange(this.env, {
+        tool: ask.tool,
+        change: ask.change,
+        message: said.message,
+        previousReply: said.previousReply,
+        ...(said.author ? { author: said.author } : {}),
+        context: judgeContext(this.state, ask.tool),
+      }).then(
+        (verdict) => {
+          const decided = outcomeFor(verdict.score);
+          console.log(JSON.stringify({ event: "judge", ...log, score: verdict.score, outcome: decided, reason: verdict.reason }));
+          return decided;
+        },
+        (error: unknown) => {
+          console.warn(JSON.stringify({ event: "judge_failed", ...log, error: error instanceof Error ? error.name : "Unknown error" }));
+          return "ask" as const;
+        },
+      );
+      outcomes.set(key, outcome);
+      return outcome;
+    };
+  }
+
+  /**
+   * Confirm or Dismiss on a change the judge held for confirmation. Anyone may decide: only roles
+   * need the person named, and a role is never held here (it is proposed to that person instead).
+   */
+  private async settlePending(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_SMALL_BODY_BYTES);
+    if (!body.ok) return plainText(body.error, body.status);
+    const { id, decision, author } = (body.value ?? {}) as { id?: unknown; decision?: unknown; author?: unknown };
+    if (typeof id !== "string" || id.length === 0 || id.length > MAX_PENDING_ID || (decision !== "confirm" && decision !== "dismiss")) {
+      return plainText("Send a held change's id and a decision (confirm or dismiss).", 400);
+    }
+    const entry = livePending(this.state).find((change) => change.id === id);
+    if (!entry) return plainText(NOT_WAITING, 409);
+    const result = await this.settleHeld(entry, decision === "confirm", "web", displayName(author));
+    if (!result.ok) return plainText(result.error, 409);
+    return Response.json(this.snapshot(this.state));
+  }
+
+  /**
+   * Applies or drops a held change, from the web app or `@Incident Guide confirm` in Slack. The
+   * change is made by its own tool, with the wording checks passed (a person has confirmed it) and
+   * the time of the message that asked for it; the tool still checks the record as it is now.
+   */
+  private async settleHeld(
+    entry: PendingChange,
+    confirm: boolean,
+    source: Source,
+    author: string | undefined,
+  ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    if (this.settling.has(entry.id)) return { ok: false, error: NOT_WAITING };
+    this.settling.add(entry.id);
+    try {
+      const who = author ?? "Someone";
+      const from = `${entry.author ? `${entry.author}'s` : "a"} message in ${entry.source === "slack" ? "Slack" : "the chat"}`;
+      if (!confirm) {
+        await this.commit(withoutPending(this.state, entry.id));
+        const message = `${who} dismissed "${entry.summary}", from ${from}.`;
+        this.notice(message);
+        return { ok: true, message };
+      }
+      let written = false;
+      const record: RecordAccess = {
+        ...this.record,
+        write: async (next) => {
+          written = true;
+          await this.commit(withoutPending(next, entry.id));
+        },
+      };
+      const at = new Date(entry.at);
+      const tools = recordTools(record, {
+        source,
+        ...(author ? { author } : {}),
+        now: () => (Number.isFinite(at.getTime()) ? at : new Date()),
+        mayResolve: true,
+        severitiesStated: entry.tool === "set_severity" ? [entry.input.severity] : [],
+        mayAssignRole: () => false,
+        suspectDecision: () => (entry.tool === "mark_suspect" ? entry.input.status : null),
+        statusesStated: entry.tool === "set_status" ? [entry.input.status] : [],
+        mayAddActionItem: true,
+        impactStated: false,
+        timeStated: () => true,
+      });
+      const result = await runHeld(tools, entry);
+      if (!written) await this.commit(withoutPending(this.state, entry.id));
+      if (!result.ok) return { ok: false, error: result.error };
+      this.notice(`${who} confirmed "${entry.summary}", from ${from}. ${result.message}`);
+      return { ok: true, message: result.message };
+    } finally {
+      this.settling.delete(entry.id);
+    }
   }
 
   /**
@@ -1480,7 +1607,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
       rows.length === SLACK_BATCH_SIZE ||
       rows.some((row) => {
         const message = JSON.parse(row.message) as SlackMessage;
-        return isSlackResolve(message) || slackSuspectCommand(message, this.state.suspectedChanges) !== null;
+        return (
+          isSlackResolve(message) ||
+          slackSuspectCommand(message, this.state.suspectedChanges) !== null ||
+          slackPendingCommand(message) !== null
+        );
       });
     return Math.max(rows[0]!.retry_at, immediate ? 0 : rows.at(-1)!.received_at + SLACK_QUIET_MS);
   }
@@ -1506,9 +1637,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     try {
       const messages = rows.map((row) => {
         const message = JSON.parse(row.message) as SlackMessage;
-        return { seq: row.seq, message, decision: slackSuspectCommand(message, this.state.suspectedChanges) };
+        const decision = slackSuspectCommand(message, this.state.suspectedChanges);
+        return { seq: row.seq, message, decision, held: decision ? null : slackPendingCommand(message) };
       });
-      const batch = messages.filter(({ message, decision }) => !isSlackResolve(message) && !decision);
+      const batch = messages.filter(({ message, decision, held }) => !isSlackResolve(message) && !decision && !held);
       try {
         await this.recordSlackBatch(batch);
       } finally {
@@ -1519,6 +1651,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
         for (const { seq, message, decision } of messages) {
           if (!decision) continue;
           await this.decideFromSlack(seq, message, decision);
+          this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
+        }
+        // Then confirmations of held changes (#57), after the extraction that may have held them.
+        for (const { seq, message, held } of messages) {
+          if (!held) continue;
+          await this.settleFromSlack(seq, message, held === "confirm");
           this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
         }
         for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
@@ -1548,22 +1686,49 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private async recordSlackBatch(batch: { seq: number; message: SlackMessage }[]): Promise<void> {
     if (batch.length === 0) return;
     const { changes, replies } = await extractSlack(this.env, this.state, batch.map(({ message }) => message));
+    const heard = batch.map(({ message }) => this.slackHeard(message));
     for (const { message, operation } of changes.sort((a, b) => a.message - b.message)) {
       const evidence = batch[message];
-      if (evidence) await this.applySlackOperation(evidence.message, operation);
+      if (evidence) await this.applySlackOperation(evidence.message, operation, heard[message]!);
     }
+    // One reply per message: the extraction's answer to a mention, then what was held or not
+    // recorded (#57). A held change is said even unmentioned, since the thread is where it is confirmed.
+    const answers = new Map<number, string>();
     for (const reply of replies) {
-      const entry = batch[reply.message];
-      if (entry?.message.mentioned && reply.text.trim()) {
-        this.queueSlackReply(entry.seq, entry.message.threadTs, reply.text.trim().slice(0, 1200));
-      }
+      if (!answers.has(reply.message) && reply.text.trim()) answers.set(reply.message, reply.text.trim().slice(0, 1200));
     }
+    batch.forEach((entry, index) => {
+      const text = slackReplyText(entry.message.mentioned ? answers.get(index) : undefined, heard[index]!, entry.message.mentioned);
+      if (text) this.queueSlackReply(entry.seq, entry.message.threadTs, text);
+    });
   }
 
+  /** What the judge made of one Slack message's changes (#57), for the reply in its thread. */
+  private slackHeard(message: SlackMessage): SlackHeard {
+    const judge = this.judgeFor({
+      message: message.text,
+      previousReply: "",
+      ...(message.author ? { author: message.author } : {}),
+      source: "slack",
+    });
+    const heard: SlackHeard = {
+      held: [],
+      asked: new Set(),
+      judge: async (ask) => {
+        const outcome = await judge(ask);
+        if (outcome === "ask") heard.asked.add(ask.change);
+        return outcome;
+      },
+    };
+    return heard;
+  }
+
+  /** Commands pass no judge: the rules decide alone, as the command is the statement. */
   private slackTools(
     message: SlackMessage,
     mayResolve = false,
     suspectDecision = (change: SuspectedChange) => suspectDecisionStated(message.text, "", change, this.state.suspectedChanges),
+    judge?: ToolContext["judge"],
   ) {
     const at = new Date(message.at);
     return recordTools(this.record, {
@@ -1578,7 +1743,32 @@ export class IncidentAgent extends Agent<Env, Incident> {
       mayAddActionItem: actionItemStated(message.text, ""),
       impactStated: impactStated(message.text, ""),
       timeStated: (iso) => clockTimeStated(message.text, iso, this.state.timeZone ?? "UTC", Number.isFinite(at.getTime()) ? at : new Date()),
+      ...(judge ? { judge, threadTs: message.threadTs } : {}),
     });
+  }
+
+  /**
+   * `@Incident Guide confirm` (or `dismiss`) in a thread where a change is held (#57): settles the
+   * changes held from the latest message there. Made changes reach Slack through the outbox, like
+   * any other; a dismissal, or a change that can no longer be made, gets a reply in the thread.
+   */
+  private async settleFromSlack(seq: number, message: SlackMessage, confirm: boolean): Promise<void> {
+    const waiting = pendingInThread(this.state, message.threadTs);
+    if (waiting.length === 0) {
+      this.queueSlackReply(seq, message.threadTs, "Nothing in this thread is waiting for confirmation.");
+      return;
+    }
+    const replies: string[] = [];
+    for (const entry of waiting) {
+      // An earlier one in this loop may have changed what this one rests on.
+      const live = livePending(this.state).find((change) => change.id === entry.id);
+      const result = live
+        ? await this.settleHeld(live, confirm, "slack", message.author)
+        : ({ ok: false, error: NOT_WAITING } as const);
+      if (!result.ok) replies.push(`${entry.summary}: ${result.error}`);
+      else if (!confirm) replies.push(`Dismissed: ${entry.summary}.`);
+    }
+    if (replies.length > 0) this.queueSlackReply(seq, message.threadTs, replies.join("\n"));
   }
 
   /**
@@ -1608,34 +1798,53 @@ export class IncidentAgent extends Agent<Env, Incident> {
     else this.notice(result.message);
   }
 
-  private async applySlackOperation(message: SlackMessage, operation: SlackOperation): Promise<void> {
-    const tools = this.slackTools(message);
+  private async applySlackOperation(message: SlackMessage, operation: SlackOperation, heard: SlackHeard): Promise<void> {
+    const tools = this.slackTools(message, false, undefined, heard.judge);
+    const held = (result: ToolResult | AsyncIterable<ToolResult>) => {
+      if ("ok" in result && !result.ok && result.awaiting) heard.held.push(result.awaiting.summary);
+    };
     switch (operation.type) {
       case "timeline":
         await tools.add_timeline_event.execute({ ...operation, at: operation.at ?? message.at }, SLACK_TOOL_OPTIONS);
         break;
       case "status": {
-        // Only a status the message states (#53), checked before it counts as the latest report,
-        // so one it doesn't state can't shadow a Jira change made before it.
-        if (operation.status !== "investigating" && !statusesStated(message.text, "").includes(operation.status)) break;
+        // Only a status the message states (#53), or one the judge finds in it (#57), checked
+        // before it counts as the latest report, so one it doesn't state can't shadow a Jira change
+        // made before it.
+        const { status } = operation;
+        let outcome: JudgeOutcome = "apply";
+        if (status !== "investigating" && !statusesStated(message.text, "").includes(status)) {
+          if (this.state.status === status) break;
+          outcome = await heard.judge({ tool: "set_status", change: pendingSummary({ tool: "set_status", input: { status, at: null } }) });
+          if (outcome === "ask") break;
+        }
         // A later web, Jira or Slack change wins over a delayed extraction.
         const time = parseTime(operation.at, new Date(message.at));
         if (!time.ok || this.state.status === "resolved" || time.value < this.state.startedAt) break;
         const at = Date.parse(operation.at?.trim() || message.at);
-        if (!this.noteCurrentFieldChange("status", at)) break;
-        await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS);
+        // A held change isn't a report until someone confirms it, but it mustn't undo a newer one.
+        if (outcome === "confirm" ? !newerThanRecord(this.state, "status", at) : !this.noteCurrentFieldChange("status", at)) break;
+        held(await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS));
         break;
       }
-      case "severity":
-        if (severitiesStated(message.text, "").includes(operation.severity) && this.noteCurrentFieldChange("severity", Date.parse(message.at))) {
-          await tools.set_severity.execute(operation, SLACK_TOOL_OPTIONS);
+      case "severity": {
+        const { severity } = operation;
+        let outcome: JudgeOutcome = "apply";
+        if (!severitiesStated(message.text, "").includes(severity)) {
+          if (this.state.severity === severity) break;
+          outcome = await heard.judge({ tool: "set_severity", change: pendingSummary({ tool: "set_severity", input: { severity } }) });
+          if (outcome === "ask") break;
         }
+        const at = Date.parse(message.at);
+        if (outcome === "confirm" ? !newerThanRecord(this.state, "severity", at) : !this.noteCurrentFieldChange("severity", at)) break;
+        held(await tools.set_severity.execute(operation, SLACK_TOOL_OPTIONS));
         break;
+      }
       case "role":
         await tools.assign_role.execute(operation, SLACK_TOOL_OPTIONS);
         break;
       case "action_item":
-        await tools.add_action_item.execute(operation, SLACK_TOOL_OPTIONS);
+        held(await tools.add_action_item.execute(operation, SLACK_TOOL_OPTIONS));
         break;
       case "impact":
         await tools.set_impact.execute(operation, SLACK_TOOL_OPTIONS);
@@ -1648,7 +1857,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         // delayed extraction. The tool checks that the message states this decision.
         const match = findSuspect(this.state.suspectedChanges, operation.change);
         if (match.ok && decidedAfter(match.change, message.at)) break;
-        await tools.mark_suspect.execute(operation, SLACK_TOOL_OPTIONS);
+        held(await tools.mark_suspect.execute(operation, SLACK_TOOL_OPTIONS));
         break;
       }
     }
@@ -1976,7 +2185,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   private async commit(next: Incident, origin?: string): Promise<void> {
     const previous = this.state;
-    let updated: Incident = { ...next };
+    // Held changes whose target has changed since are dropped (#57): confirming one would undo it.
+    const pending = livePending(next);
+    let updated: Incident = { ...next, ...(pending !== next.pendingChanges ? { pendingChanges: pending } : {}) };
 
     if (updated.status === "resolved") {
       updated = { ...updated, nextUpdateDue: undefined, alerts: {} };
@@ -2250,6 +2461,66 @@ function asSource(channel: string): Source {
 
 function isSlackResolve(message: SlackMessage): boolean {
   return message.mentioned && /^resolve(?: (?:this|the) incident)?[.!]?$/i.test(message.text);
+}
+
+/**
+ * `@Incident Guide confirm` or `dismiss`, alone, in the thread of a change held for confirmation
+ * (#57). With a ref after it, `confirm` is the command on a change worth a look instead.
+ */
+function slackPendingCommand(message: SlackMessage): "confirm" | "dismiss" | null {
+  if (!message.mentioned) return null;
+  const match = /^(confirm|dismiss)(?: (?:it|this|that))?[.!]?$/i.exec(message.text.trim());
+  return match ? (match[1]!.toLowerCase() as "confirm" | "dismiss") : null;
+}
+
+/** One Slack message's judge (#57), and what it held or refused, for the reply in its thread. */
+type SlackHeard = {
+  judge: (ask: JudgeAsk) => Promise<JudgeOutcome>;
+  /** Summaries of the changes held for confirmation. */
+  held: string[];
+  /** Changes the judge found the message doesn't state. */
+  asked: Set<string>;
+};
+
+/**
+ * The Guide's one reply to a Slack message: its answer to a mention, then the changes held for
+ * confirmation (said even unmentioned: the thread is where they are confirmed), then, to a mention,
+ * the changes not recorded because the message doesn't state them.
+ */
+function slackReplyText(answer: string | undefined, heard: SlackHeard, mentioned: boolean): string {
+  const parts = answer ? [answer] : [];
+  const list = (changes: Iterable<string>) => [...changes].map((change) => `${change.charAt(0).toLowerCase()}${change.slice(1)}`).join("; ");
+  if (heard.held.length > 0) {
+    const one = heard.held.length === 1;
+    parts.push(
+      `Not recorded yet, since it isn't clear the message asks for it: ${list(heard.held)}. Reply \`@Incident Guide confirm\` in this thread to make ${one ? "this change" : "these changes"}, or \`@Incident Guide dismiss\` to drop ${one ? "it" : "them"}.`,
+    );
+  }
+  if (mentioned && heard.asked.size > 0) {
+    parts.push(`Not recorded, since your message doesn't say to: ${list(heard.asked)}. Say so plainly here if you want ${heard.asked.size === 1 ? "it" : "them"} recorded.`);
+  }
+  return parts.join("\n\n");
+}
+
+/** Whether a change at `at` (ms) is newer than the record's last change to the field. */
+function newerThanRecord(incident: Incident, field: InboundField, at: number): boolean {
+  return Number.isFinite(at) && at >= (lastChangeAt(incident, field) ?? -Infinity);
+}
+
+/** Runs a held change's own tool (#57), with the input it was held with. */
+async function runHeld(tools: ReturnType<typeof recordTools>, entry: PendingChange): Promise<ToolResult> {
+  const options = { toolCallId: `pending-${entry.id}`, messages: [], context: {} };
+  const result =
+    entry.tool === "set_severity"
+      ? await tools.set_severity.execute(entry.input, options)
+      : entry.tool === "set_status"
+        ? await tools.set_status.execute(entry.input, options)
+        : entry.tool === "add_action_item"
+          ? await tools.add_action_item.execute(entry.input, options)
+          : entry.tool === "mark_suspect"
+            ? await tools.mark_suspect.execute({ change: entry.input.url, status: entry.input.status }, options)
+            : await tools.resolve_incident.execute(entry.input, options);
+  return "ok" in result ? result : { ok: false, error: "The change couldn't be made." };
 }
 
 type SlackSuspectCommand = { decision: SuspectDecision; change: string };

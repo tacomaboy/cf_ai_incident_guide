@@ -1,4 +1,5 @@
 import type { Incident, MetricsCheck, Status, SuspectedChange } from "../../shared/incident";
+import { livePending } from "../../shared/pending";
 import { changeTiming, orderForDisplay } from "../../shared/suspects";
 import { percent } from "../signals/findings";
 import { watchCapped } from "../signals/state";
@@ -24,6 +25,7 @@ Keeping the record:
 - Record only what the user said or clearly confirmed. Never set severity, assign a role or resolve the incident on your own guess. While severity isn't set, suggest one so they can confirm it, with a short reason in your own words taken from the impact they described (SEV1: most customers affected or data at risk; SEV2: a key feature broken for many customers; SEV3: limited impact or a workaround exists). While nobody is incident commander, ask who is running the incident; never assume it is the writer.
 - Assigning a role asks the person named to confirm it in the web app; the record lists them under rolesAwaitingConfirmation until they do. That role is answered: don't ask who holds it again. Someone listed under rolesDeclined said no to that role, so don't assign it to them again unless they claim it themselves.
 - If a tool returns ok: false, fix the call using its error, or ask the user. Don't repeat a call that was rejected unchanged.
+- A change listed under changesAwaitingConfirmation is waiting for a person to confirm it with its Confirm button (or in Slack). It isn't on the record yet; don't make it again, and don't ask about it again unless someone brings it up.
 - Don't list or summarize what you recorded: the app shows every change your tools made under your reply. If something the user said couldn't be recorded even after you corrected the call, say so in plain words. Never mention tool names or error messages.
 - Your reply is for what a good incident commander would add: what matters next, a risk you see, a past incident this resembles, or the one question that's missing. If there's nothing to add, reply with just the question. Reply "Noted." only when the record already has a severity and a commander, confirmed or awaiting confirmation.
 - Call resolve_incident only when the user asks to resolve or close the incident, or says yes when you ask. A fix or a recovery alone is not a request to resolve: set the status to monitoring and ask whether to resolve, unless the metrics rules below say to wait.
@@ -71,6 +73,12 @@ The incident record right now (times in the user's zone):
 ${JSON.stringify(recordForPrompt(incident, timeZone), null, 1)}`;
 }
 
+/** Changes held for a person to confirm (#57), in words; undefined when there are none. */
+function awaitingForPrompt(incident: Incident): string[] | undefined {
+  const waiting = livePending(incident);
+  return waiting.length === 0 ? undefined : waiting.map((change) => change.summary);
+}
+
 /** The parts of the record the model needs, without empty fields. */
 function recordForPrompt(incident: Incident, timeZone: string) {
   const local = (iso: string) => localClock(new Date(iso), timeZone).local;
@@ -84,6 +92,7 @@ function recordForPrompt(incident: Incident, timeZone: string) {
     roles: incident.roles,
     rolesAwaitingConfirmation: namesByRole(incident.proposedRoles, (proposal) => proposal.person),
     rolesDeclined: namesByRole(incident.declinedRoles, (names) => names.join(", ")),
+    changesAwaitingConfirmation: awaitingForPrompt(incident),
     impact: incident.impact ?? "unknown",
     timeline: incident.timeline.slice(-MAX_TIMELINE_IN_PROMPT).map((entry) => ({
       at: local(entry.at),

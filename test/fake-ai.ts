@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import { EMBEDDING_MODEL } from "../src/worker/llm/embeddings";
+import { JUDGE_MODEL } from "../src/worker/llm/judge";
 import { CHAT_MODEL } from "../src/worker/llm/model";
 
 /**
@@ -22,6 +23,15 @@ export type ChatRequest = {
 export type ModelReply = { text?: string; calls?: { name: string; args: Record<string, unknown> }[] };
 
 type Run = (model: string, input: unknown, options?: unknown) => Promise<unknown>;
+
+/** What the judge model (#57) is asked: the change, the message and who wrote it, as judgePrompt sends them. */
+export type JudgeQuestion = { proposedChange: string; message: string; writer: string; guideReplyBefore: string | null; record: string[] };
+
+/** The judge's answer to one question, or an Error to fail that call. */
+export type JudgeAnswer = { stated: boolean; confidence: number; reason?: string } | Error;
+
+/** Unless a test says otherwise, the judge finds no change stated: below 50, so the Guide asks, as the rules did. */
+const JUDGE_NOT_STATED: JudgeAnswer = { stated: false, confidence: 100 };
 
 /** What the Workflows' model calls answer unless a test says otherwise. */
 export const WORKFLOW_REPLIES = {
@@ -52,19 +62,29 @@ export const WORKFLOW_REPLIES = {
  * there fails that call; once they run out, the model says "Noted.". The Workflows' prompts (title, analysis, action items) and
  * the reasons for recent changes get `workflow`'s answers, or an error where one is an Error;
  * they never use up the chat turns. Embeddings are word-count vectors, so texts that share words
- * come out similar.
+ * come out similar. The judge (#57) answers with `judge`, by default "not stated" (the Guide asks);
+ * its questions are kept in `judged` and never use up the chat turns.
  */
 export function fakeWorkersAI(
   turns: (ModelReply | Error)[] = [],
   workflow: Partial<Record<keyof typeof WORKFLOW_REPLIES, string | Error>> = {},
+  judge: (question: JudgeQuestion) => JudgeAnswer = () => JUDGE_NOT_STATED,
 ) {
   const queue = [...turns];
   const chats: ChatRequest[] = [];
+  const judged: JudgeQuestion[] = [];
   const answers = { ...WORKFLOW_REPLIES, ...workflow };
   const run = vi.spyOn(env.AI as unknown as { run: Run }, "run").mockImplementation(async (model, input) => {
     if (model === EMBEDDING_MODEL) {
       const texts = (input as { text: string[] }).text;
       return { shape: [texts.length, DIMENSIONS], data: texts.map(wordVector) };
+    }
+    if (model === JUDGE_MODEL) {
+      const question = JSON.parse(userPrompt(input as ChatRequest)) as JudgeQuestion;
+      judged.push(question);
+      const answer = judge(question);
+      if (answer instanceof Error) throw answer;
+      return Response.json(completion({ text: JSON.stringify({ reason: "fake", ...answer }) }));
     }
     if (model !== CHAT_MODEL) throw new Error(`The fake doesn't know the model ${model}.`);
     const request = input as ChatRequest;
@@ -89,6 +109,8 @@ export function fakeWorkersAI(
     run,
     /** Every chat-turn request the model received, in order. */
     chats,
+    /** Every question the judge was asked, in order. */
+    judged,
     /** Replies not used yet. */
     unused: () => queue.length,
   };
@@ -98,6 +120,14 @@ export function fakeWorkersAI(
 export function systemPrompt(request: ChatRequest): string {
   const system = request.messages.find((message) => message.role === "system")?.content;
   return typeof system === "string" ? system : JSON.stringify(system ?? "");
+}
+
+/** The user prompt of a request, as text. */
+function userPrompt(request: ChatRequest): string {
+  const content = request.messages.find((message) => message.role === "user")?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((part: { text?: string }) => part.text ?? "").join("");
+  return "";
 }
 
 let callCount = 0;
