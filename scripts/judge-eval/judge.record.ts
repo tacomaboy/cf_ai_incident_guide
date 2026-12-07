@@ -36,6 +36,27 @@ async function recordCase(env: Pick<Env, "AI">, request: JudgeRequest, model: Ju
   }
 }
 
+/**
+ * The AI binding as getPlatformProxy hands it over, which can only carry plain data: the AI SDK
+ * passes an AbortSignal in run()'s options, so it is dropped here (the recorder's own deadline
+ * still stops a slow call) and the rest is copied as JSON.
+ */
+function plainAI(ai: Ai): Ai {
+  return new Proxy(ai, {
+    get(target, key, receiver) {
+      if (key !== "run") return Reflect.get(target, key, receiver);
+      return (model: string, input: unknown, options?: Record<string, unknown>) => {
+        const { signal: _signal, ...rest } = options ?? {};
+        return (target.run as (...args: unknown[]) => Promise<unknown>)(
+          model,
+          JSON.parse(JSON.stringify(input)),
+          options ? JSON.parse(JSON.stringify(rest)) : undefined,
+        );
+      };
+    },
+  });
+}
+
 function saveRecording(model: JudgeModelName, recording: Recording): void {
   const path = recordingPath(model);
   const temporary = new URL(`./.${model}.${randomUUID()}.tmp`, path);
@@ -72,7 +93,7 @@ test("record judge verdicts with Workers AI", async () => {
       if (!proxy.env.AI) throw new Error("No AI binding was provided by wrangler.jsonc.");
       const pending = queue.values();
       await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
-        for (const row of pending) verdicts[row.id] = await recordCase(proxy.env, row, model);
+        for (const row of pending) verdicts[row.id] = await recordCase({ AI: plainAI(proxy.env.AI) }, row, model);
       }));
 
       const sorted = Object.fromEntries(Object.keys(verdicts).sort().map((id) => [id, verdicts[id]!]));
