@@ -1,7 +1,7 @@
 name: CI
 
 # Every pull request and every push to main is type-checked, tested (in Node and in the Workers
-# runtime) and built.
+# runtime) and built. `npm test` also runs the scripts' node:test suite (`npm run test:scripts`).
 # A push to main is then deployed to Cloudflare, once the repository has the two secrets below.
 
 on:

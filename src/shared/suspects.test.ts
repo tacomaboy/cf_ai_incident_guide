@@ -40,6 +40,48 @@ const health = change("commit 3f9a2c1", {
 });
 const release = change("v1.8.0", { kind: "release", url: "https://github.com/acme/checkout/releases/tag/v1.8.0", score: 0.23 });
 
+describe("a Cloudflare deployment folded into its PR (#19)", () => {
+  const DEPLOY_URL = "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#d42";
+  const deployment = change("deploy 7f3a9c1", {
+    source: "cloudflare", where: "acme-checkout", kind: "deploy", url: DEPLOY_URL, title: "Deployed version 42 of acme-checkout", score: 0.98,
+  });
+  const folded = { ...pr48, reason: "", aliases: [DEPLOY_URL] };
+  const confirmed = (entry: SuspectedChange): SuspectedChange => ({ ...entry, status: "confirmed", decidedBy: "Sam", decidedAt: AT });
+
+  it("becomes the PR, decision kept and nothing added, when GitHub is read again after a scan without it", () => {
+    const { list, added } = mergeSuspects([confirmed(deployment)], [folded, health], { complete: true });
+    expect(added.map((c) => c.ref)).toEqual(["commit 3f9a2c1"]);
+    expect(list[0]).toEqual({
+      ...pr48, reason: deployment.reason, status: "confirmed", decidedBy: "Sam", decidedAt: AT, aliases: [DEPLOY_URL],
+    });
+  });
+
+  it("keeps the PR, decision and all, when a scan without GitHub finds the deployment on its own", () => {
+    const stored = confirmed({ ...pr48, aliases: [DEPLOY_URL] });
+    const { list, added } = mergeSuspects([stored], [deployment], { complete: false });
+    expect(added).toEqual([]);
+    expect(list).toEqual([stored]);
+    // Not outdated by a complete scan either: it was found, under its other url.
+    expect(mergeSuspects([stored], [deployment], { complete: true }).list).toEqual([stored]);
+  });
+
+  it("leaves a deployment entry alone when the PR it was folded into is listed already", () => {
+    const pr = confirmed(pr48);
+    const { list, added } = mergeSuspects([pr, deployment], [folded], { complete: true });
+    expect(added).toEqual([]);
+    expect(list.map((c) => c.url)).toEqual([pr48.url, DEPLOY_URL]);
+    expect(list[1]!.outdated).toBeUndefined();
+  });
+
+  it("is decided and named by either url", () => {
+    const incident = record({ suspectedChanges: [{ ...pr48, aliases: [DEPLOY_URL] }] });
+    const decided = decideSuspect(incident, DEPLOY_URL, "rule_out", "Sam", AT);
+    expect(decided).toMatchObject({ ok: true, changed: true });
+    expect(decided.ok && decided.incident.suspectedChanges[0]).toMatchObject({ url: pr48.url, status: "ruled_out" });
+    expect(findSuspect(incident.suspectedChanges, DEPLOY_URL)).toMatchObject({ ok: true, change: { url: pr48.url } });
+  });
+});
+
 describe("mergeSuspects", () => {
   it("adds new changes as suspected, in the order found", () => {
     const { list, added } = mergeSuspects([], [pr48, health], { complete: true });

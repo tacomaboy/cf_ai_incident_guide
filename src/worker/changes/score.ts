@@ -4,28 +4,44 @@
  * reason. The score is never shown; it would read as a probability (see "Recent changes" in
  * docs/DESIGN.md).
  *
- * score = proximity × kind × service scope × content, rounded to 2 places:
+ * score = proximity × kind × service scope × content × version, rounded to 2 places:
  * - proximity halves every HALF_LIFE_MIN minutes before the start. A change that landed up to
  *   AFTER_GRACE_MIN minutes after a reported start still counts a little, since reported starts
  *   are approximate; later ones, such as fixes, get nothing.
- * - kind: a production deploy weighs most, then a release, a PR and a lone commit.
- * - service scope: a change outside the service's folder in a shared repo weighs little.
+ * - kind: a production deploy weighs most, then a release or a Cloudflare configuration change,
+ *   a PR and a lone commit.
+ * - service scope: a change outside the service's folder in a shared repo weighs little. A
+ *   Cloudflare change on the service's Worker is in scope; an account or zone change that names
+ *   no Worker (CLOUDFLARE_ACCOUNT_REPO) is unsure, like a shared repository's.
  * - content: a change that only touches docs or tests weighs little.
+ * - version (#19): a change that put a Worker version live weighs half when the metrics show
+ *   another version carrying the failures (versionFactor).
  * A file list cut short (filesIncomplete) can show that a change touches the service's folder or
  * a non-docs file, but never that it doesn't: the files left unread could say otherwise.
  */
-import type { Incident } from "../../shared/incident";
+import type { Incident, MetricsCheck } from "../../shared/incident";
 import type { ChangeCandidate, ChangeKind, RawChanges, RepoScope } from "./types";
 
 export const HALF_LIFE_MIN = 90;
 export const AFTER_GRACE_MIN = 15;
 export const AFTER_FACTOR = 0.4;
-export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, pr: 0.8, commit: 0.7 };
+export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, config: 0.9, pr: 0.8, commit: 0.7 };
 /** A path-scoped repo's change whose files all fall outside the service's path. */
 export const OUTSIDE_PATH_FACTOR = 0.25;
 /** A shared or path-scoped repo's change whose files aren't known, or are cut short with none in the path. */
 export const UNSURE_SCOPE_FACTOR = 0.6;
 export const DOCS_FACTOR = 0.3;
+/** A change whose Worker version isn't the one failing, when the metrics say which one is. */
+export const VERSION_MISMATCH_FACTOR = 0.5;
+/** A version carrying this share of the failed requests or more is the failing one... */
+export const VERSION_FAILED_SHARE = 0.5;
+/** ...and so is one failing at this many times the other versions' rate or more. */
+export const VERSION_RATE_RATIO = 2;
+/**
+ * Where a Cloudflare account or zone change that names no Worker is filed (DNS, WAF, rulesets,
+ * routes). It may not be the service's, so it ranks as a shared repository's change would.
+ */
+export const CLOUDFLARE_ACCOUNT_REPO = "Cloudflare account";
 /** The first pass, before files are fetched: the changes worth fetching files for. */
 export const PRE_MIN = 0.1;
 export const PRE_LIMIT = 5;
@@ -36,11 +52,31 @@ export const TOP = 3;
 const DOCS_OR_TESTS = /(^|\/)(docs?|tests?|__tests__)\/|\.(md|mdx|txt|rst)$|\.(test|spec)\.[jt]sx?$|^LICENSE/i;
 
 /**
- * When the incident started, for scoring and the change window. Today that is the record's start;
- * this is the one place that switches to the metric onset once Cloudflare data arrives (#19).
+ * When the incident started, for scoring and the change window: the metric onset once the
+ * Cloudflare metrics found one (#19), otherwise the record's start. Once the onset is known, a
+ * person moving the start no longer moves the change window.
  */
-export function scanAnchor(incident: Pick<Incident, "startedAt">): number {
-  return Date.parse(incident.startedAt);
+export function scanAnchor(incident: Pick<Incident, "startedAt" | "metrics">): number {
+  const onset = incident.metrics?.onset ? Date.parse(incident.metrics.onset) : Number.NaN;
+  return Number.isFinite(onset) ? onset : Date.parse(incident.startedAt);
+}
+
+/**
+ * The metrics, when they describe `worker` (#19); undefined for another Worker's (the service
+ * changed since), whose onset and version split say nothing about this one. Metrics that name no
+ * Worker count as this one's.
+ */
+export function metricsFor(incident: Pick<Incident, "metrics">, worker: string | undefined): MetricsCheck | undefined {
+  const { metrics } = incident;
+  return worker && metrics && (!metrics.worker || metrics.worker === worker) ? metrics : undefined;
+}
+
+/** The ranking scopes of a Worker's Cloudflare changes: its own in scope, the account's unsure. */
+export function cloudflareScopes(worker: string): RepoScope[] {
+  return [
+    { repo: worker, shared: false },
+    { repo: CLOUDFLARE_ACCOUNT_REPO, shared: true },
+  ];
 }
 
 /**
@@ -134,6 +170,53 @@ export function groupCandidates(raw: RawChanges, repo: string): ChangeCandidate[
   return [...byUrl.values()];
 }
 
+/**
+ * GitHub's changes with the Worker's Cloudflare deployments folded in (#19). A Cloudflare
+ * deployment whose SHA (from its tag or message) names a GitHub PR or commit is that change's
+ * deploy: the GitHub change becomes a "deploy" at the earlier of the two deploy times and carries
+ * the Worker version, so the version factor applies to it. Its url stays the key, so people's
+ * decisions on it carry over, and the deployment's url becomes one of its aliases, so a decision
+ * made while GitHub couldn't be read (the deployment listed on its own) carries over too. Any
+ * other Cloudflare change stands on its own, and so does a
+ * rollback: putting an old version back isn't a deploy of the old commit's change.
+ * The inputs aren't changed.
+ */
+export function linkWorkerDeploys(github: readonly ChangeCandidate[], cloudflare: readonly ChangeCandidate[]): ChangeCandidate[] {
+  const linked = github.map((change) => ({ ...change }));
+  /** When the deployment that set a change's Worker version went out, so the earliest one wins. */
+  const versionAt = new Map<ChangeCandidate, number>();
+  const rest: ChangeCandidate[] = [];
+  for (const deploy of cloudflare) {
+    const sha = deploy.kind === "deploy" && !isRollbackChange(deploy) ? deploy.sha : undefined;
+    const matches = sha ? linked.filter((change) => change.sha !== undefined && sameSha(change.sha, sha)) : [];
+    const target = matches.find((change) => change.prNumber !== undefined) ?? matches[0];
+    const at = deploy.deployedAt ?? deploy.at;
+    const ms = Date.parse(at);
+    if (!target || !Number.isFinite(ms)) {
+      rest.push(deploy);
+      continue;
+    }
+    target.kind = "deploy";
+    // The deployment's own url goes along, so a scan that couldn't read GitHub (and so listed the
+    // deployment on its own) and one that could find the same entry (mergeSuspects).
+    if (!target.aliases?.includes(deploy.url)) target.aliases = [...(target.aliases ?? []), deploy.url];
+    if (target.deployedAt === undefined || earlier(at, target.deployedAt)) target.deployedAt = at;
+    const seen = versionAt.get(target);
+    if (deploy.workerVersion !== undefined && (seen === undefined || ms < seen)) {
+      versionAt.set(target, ms);
+      target.workerVersion = deploy.workerVersion;
+      if (deploy.versionNumber !== undefined) target.versionNumber = deploy.versionNumber;
+      else delete target.versionNumber;
+    }
+  }
+  return [...linked, ...rest];
+}
+
+/** A Cloudflare deployment that put an older version back ("Rolled back acme-checkout to version 41"). */
+export function isRollbackChange(change: Pick<ChangeCandidate, "origin" | "kind" | "title">): boolean {
+  return change.origin === "cloudflare" && change.kind === "deploy" && /^Rolled back\b/.test(change.title);
+}
+
 /** Two SHAs name the same commit: equal, or one a prefix (7 or more characters) of the other. */
 function sameSha(a: string, b: string): boolean {
   const x = a.toLowerCase();
@@ -185,9 +268,47 @@ export function contentFactor(files: string[] | null, incomplete = false): numbe
   return !incomplete && files && files.length > 0 && files.every((file) => DOCS_OR_TESTS.test(file)) ? DOCS_FACTOR : 1;
 }
 
-export function scoreChange(change: ChangeCandidate, { anchorMs, scope }: { anchorMs: number; scope?: RepoScope }): number {
+/** Requests and failures by Worker version, as the metrics check stores them (metrics.versions). */
+export type VersionShare = NonNullable<MetricsCheck["versions"]>[number];
+
+/**
+ * How surely the Worker version a change put live is the one failing, from the metrics' split of
+ * requests and failures by version. 1 when the change put no version live, when there is no
+ * version data or no failure in it, or when its version isn't in the data; 1 when its version
+ * carries VERSION_FAILED_SHARE of the failures or more, or fails at VERSION_RATE_RATIO times the
+ * other versions' rate or more; otherwise VERSION_MISMATCH_FACTOR.
+ */
+export function versionFactor(change: Pick<ChangeCandidate, "workerVersion">, versions?: readonly VersionShare[]): number {
+  const id = change.workerVersion?.toLowerCase();
+  if (!id || !versions || versions.length === 0) return 1;
+  const own = versions.filter((version) => version.id.toLowerCase() === id);
+  if (own.length === 0) return 1;
+  const total = count(versions, "failed");
+  if (total <= 0) return 1;
+  const failed = count(own, "failed");
+  if (failed / total >= VERSION_FAILED_SHARE) return 1;
+  const requests = count(own, "requests");
+  const otherRequests = count(versions, "requests") - requests;
+  const ownRate = requests > 0 ? failed / requests : 0;
+  const otherRate = otherRequests > 0 ? (total - failed) / otherRequests : 0;
+  return ownRate > 0 && ownRate >= VERSION_RATE_RATIO * otherRate ? 1 : VERSION_MISMATCH_FACTOR;
+}
+
+/** A field summed over versions, a missing or negative count read as 0. */
+function count(versions: readonly VersionShare[], field: "requests" | "failed"): number {
+  return versions.reduce((total, version) => total + (Number.isFinite(version[field]) && version[field] > 0 ? version[field] : 0), 0);
+}
+
+export function scoreChange(
+  change: ChangeCandidate,
+  { anchorMs, scope, versions }: { anchorMs: number; scope?: RepoScope; versions?: readonly VersionShare[] },
+): number {
   const score =
-    proximity(minutesBefore(change, anchorMs)) * KIND_WEIGHT[change.kind] * scopeFactor(change, scope) * contentFactor(change.files, change.filesIncomplete === true);
+    proximity(minutesBefore(change, anchorMs)) *
+    KIND_WEIGHT[change.kind] *
+    scopeFactor(change, scope) *
+    contentFactor(change.files, change.filesIncomplete === true) *
+    versionFactor(change, versions);
   return Math.round(score * 100) / 100;
 }
 
@@ -199,7 +320,7 @@ export type RankedChange = { change: ChangeCandidate; score: number };
  */
 export function rankChanges(
   candidates: readonly ChangeCandidate[],
-  { anchorMs, scopes }: { anchorMs: number; scopes: readonly RepoScope[] },
+  { anchorMs, scopes, versions }: { anchorMs: number; scopes: readonly RepoScope[]; versions?: readonly VersionShare[] },
   { min, limit }: { min: number; limit: number },
 ): RankedChange[] {
   const scopeOf = (repo: string) => scopes.find((scope) => scope.repo.toLowerCase() === repo.toLowerCase());
@@ -208,7 +329,7 @@ export function rankChanges(
     return Number.isFinite(minutes) ? minutes : Infinity;
   };
   return candidates
-    .map((change) => ({ change, score: scoreChange(change, { anchorMs, scope: scopeOf(change.repo) }) }))
+    .map((change) => ({ change, score: scoreChange(change, { anchorMs, scope: scopeOf(change.repo), versions }) }))
     .filter(({ score }) => score >= min)
     .sort(
       (a, b) =>

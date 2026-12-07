@@ -9,6 +9,7 @@ import type {
   JiraAssignee,
   Role,
   Severity,
+  Signal,
   Source,
   Status,
   SuspectedChange,
@@ -31,6 +32,8 @@ export type IncidentEvent =
   | { type: "action_item_added"; item: ActionItem }
   | { type: "suspect_found"; change: SuspectedChange }
   | { type: "suspect_updated"; change: SuspectedChange }
+  /** A Cloudflare metrics finding (#19) new to the record, keyed by its kind, minute and Worker. */
+  | { type: "signal_found"; signal: Signal }
   | { type: "reminder"; kind: "status_update_due" | "no_commander"; since: string }
   | { type: "links_changed"; links: Incident["links"] }
   | { type: "channel_reply"; text: string; threadTs?: string }

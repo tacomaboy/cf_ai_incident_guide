@@ -3,10 +3,16 @@
  * stand-in, or nowhere. Real GitHub follows the channels' rule (#14): only CHANNELS_WORKSPACE's
  * incidents read the repositories, so public visitors never make the Guide read a private repo,
  * and every other workspace gets the stand-in when SIMULATED_CHANNELS lists "github".
+ *
+ * Cloudflare's changes (#19: the Worker's deployments and the account's audit log) come with the
+ * metrics: the plan reads the Worker metricsPlan picks (src/worker/signals/config.ts), real or
+ * simulated, so the changes and the metrics always describe the same Worker.
  */
 import { normalizeService, type Incident } from "../../shared/incident";
 import { channelSettings, simulates } from "../channels/config";
-import { scanAnchor } from "./score";
+import { metricsPlan } from "../signals/config";
+import type { CloudflareTarget } from "../signals/types";
+import { metricsFor, scanAnchor } from "./score";
 import { SIMULATED_REPOSITORY, SIMULATED_SERVICE } from "./fixture";
 import type { RepoScope } from "./types";
 
@@ -114,26 +120,75 @@ export function windowHours(env: Env): number {
 
 /** Where an incident's changes come from, and what to read there. */
 export type ScanPlan = {
-  source: "github" | "simulated";
+  /** GitHub's part: real, the recorded stand-in, or "none" when only Cloudflare is read. */
+  source: "github" | "simulated" | "none";
   /** Only for real GitHub. */
   token?: string;
   service: string;
+  /** The repositories to read; empty when `source` is "none". */
   scopes: RepoScope[];
   windowHours: number;
+  /** Every source the plan reads is a stand-in; each change also says whether it is simulated. */
   simulated: boolean;
+  /** The Worker whose deployments and account audit log are read (#19), when Cloudflare is. */
+  cloudflare?: CloudflareTarget;
+  /** Why GitHub isn't read, when only Cloudflare is (`source` "none"); the skip text GitHub alone would give. */
+  githubSkip?: string;
 };
 
 /** A plan, or why there is nothing to scan (shown as the scan's detail). */
 export type ChangePlan = ScanPlan | { skip: string };
 
 /**
- * Real GitHub needs GITHUB_TOKEN, an incident in CHANNELS_WORKSPACE and its service mapped in
- * GITHUB_REPOSITORIES. Otherwise the recorded stand-in, when SIMULATED_CHANNELS lists "github";
- * it covers only checkout. Otherwise GitHub isn't connected.
+ * GitHub's part and Cloudflare's, skipped only when neither has anything to read (with GitHub's
+ * skip text). GitHub: real GitHub needs GITHUB_TOKEN, an incident in CHANNELS_WORKSPACE and its
+ * service mapped in GITHUB_REPOSITORIES; otherwise the recorded stand-in, when SIMULATED_CHANNELS
+ * lists "github", which covers only checkout; otherwise GitHub isn't connected. Cloudflare: the
+ * Worker metricsPlan picks for the metrics, real or simulated.
  */
 export function changePlan(env: Env, incident: Pick<Incident, "service" | "workspace">): ChangePlan {
   if (!incident.service) return { skip: "Waiting for the affected service" };
   const service = normalizeService(incident.service) ?? incident.service;
+  const github = githubPlan(env, incident, service);
+  const cloudflare = cloudflareTarget(env, incident);
+  if (!cloudflare) return github;
+  if ("skip" in github) {
+    return {
+      source: "none",
+      service,
+      scopes: [],
+      windowHours: windowHours(env),
+      simulated: cloudflare.source === "simulated",
+      cloudflare,
+      githubSkip: github.skip,
+    };
+  }
+  return { ...github, simulated: github.simulated && cloudflare.source === "simulated", cloudflare };
+}
+
+let planFailureWarned = false;
+
+/**
+ * The Worker to read Cloudflare changes from, or null when Cloudflare is skipped. A metricsPlan
+ * that throws skips Cloudflare too (warned once per isolate), so it can never break GitHub's part.
+ */
+function cloudflareTarget(env: Env, incident: Pick<Incident, "service" | "workspace">): CloudflareTarget | null {
+  try {
+    const plan = metricsPlan(env, incident);
+    return "skip" in plan ? null : plan;
+  } catch (error) {
+    if (!planFailureWarned) {
+      planFailureWarned = true;
+      const message = error instanceof Error ? error.message : String(error);
+      // Long runs of token-like characters are cut, in case a setting's value reached the message.
+      console.warn("Cloudflare changes are skipped: planning them failed:", message.replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]").slice(0, 200));
+    }
+    return null;
+  }
+}
+
+/** GitHub's part of the plan (#17), or why GitHub is skipped. */
+function githubPlan(env: Env, incident: Pick<Incident, "workspace">, service: string): ScanPlan | { skip: string } {
   const { GITHUB_TOKEN, GITHUB_REPOSITORIES } = changeSettings(env);
   const { CHANNELS_WORKSPACE } = channelSettings(env);
   const token = GITHUB_TOKEN?.trim();
@@ -162,10 +217,11 @@ export function changePlan(env: Env, incident: Pick<Incident, "service" | "works
 }
 
 /**
- * What a scan with this plan looks at: the source, service, start (to the minute), window and
- * repositories. A scan whose inputs match the last one's has nothing new to find.
+ * What a scan with this plan looks at: the source, service, start (to the minute: the metric
+ * onset once known, see scanAnchor), window and repositories, and the Cloudflare source and Worker
+ * when Cloudflare is read. A scan whose inputs match the last one's has nothing new to find.
  */
-export function scanInputs(plan: ScanPlan, incident: Pick<Incident, "startedAt">): string {
+export function scanInputs(plan: ScanPlan, incident: Pick<Incident, "startedAt" | "metrics">): string {
   const anchor = scanAnchor(incident);
   return JSON.stringify([
     plan.source,
@@ -173,5 +229,17 @@ export function scanInputs(plan: ScanPlan, incident: Pick<Incident, "startedAt">
     Number.isFinite(anchor) ? new Date(anchor).toISOString().slice(0, 16) : "",
     plan.windowHours,
     plan.scopes.map(({ repo, path }) => (path ? `${repo}:${path}` : repo)),
+    ...(plan.cloudflare ? [cloudflareInputs(plan.cloudflare, incident)] : []),
   ]);
+}
+
+/**
+ * Cloudflare's part of the inputs: the source and Worker, then "onset" once this Worker's metric
+ * onset is known. An onset in the start's own minute leaves the anchor as it was, but the version
+ * split read with it is new to the ranking (versionFactor), so the scan looks once more. The
+ * onset is kept by later reads, so this changes once and can't loop.
+ */
+function cloudflareInputs(target: CloudflareTarget, incident: Pick<Incident, "metrics">): string[] {
+  const onset = metricsFor(incident, target.worker)?.onset;
+  return [target.source, target.worker, ...(onset && Number.isFinite(Date.parse(onset)) ? ["onset"] : [])];
 }

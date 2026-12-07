@@ -1,4 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import { agent, chat, feed, newId, record, request, scanned, settled, settleSuspect, simulatedPosts } from "./app";
@@ -82,10 +83,13 @@ async function readThrough(reader: ReadableStreamDefaultReader<string>, expected
 
 describe("the opening Workflow's look for recent changes", () => {
   it("finds the seeded change once the first turn records the service, and posts it as a lead", async () => {
+    // This project turns simulated Cloudflare off (vitest.config.ts), so no metric onset moves the start.
+    expect(env.SIMULATED_CHANNELS).toBe("slack,jira,github");
     const ai = fakeWorkersAI(SAMPLE_TURN);
     const { id, state } = await sampleIncident();
 
     expect(state.service).toBe("checkout");
+    expect(state.metrics).toMatchObject({ status: "skipped", detail: "Cloudflare isn't connected" });
     expect(state.startedAt).toBe(state.timeline[0]!.at);
     const step = state.opening.steps.find((candidate) => candidate.name === "changes");
     expect(step).toMatchObject({ status: "done", detail: "2 changes worth a look in acme/checkout (simulated); top PR #48" });
@@ -104,12 +108,14 @@ describe("the opening Workflow's look for recent changes", () => {
       simulated: true,
     });
     expect(health).toMatchObject({ ref: "commit 3f9a2c1", kind: "commit", score: 0.48, reason: HEALTH_REASON, status: "suspected" });
-    expect(state.changeScan).toMatchObject({ status: "done", repositories: ["acme/checkout"], simulated: true });
+    expect(state.changeScan).toMatchObject({ status: "done", repositories: ["acme/checkout"], githubSimulated: true });
+    // Cloudflare isn't read here, so it gets no badge of its own.
+    expect(state.changeScan).not.toHaveProperty("cloudflareSimulated");
 
     // One notice in the feed, and each simulated channel hears about each lead with its reason.
     const notices = await changeNotices(id);
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain("leads to check, not confirmed causes) from simulated GitHub history");
+    expect(notices[0]).toContain(String.raw`leads to check, not confirmed causes) from acme/checkout \(simulated\):`);
     expect(notices[0]).toContain("**PR #48**");
     const posts = await simulatedPosts(id);
     // Channels give the landing time absolute (the web app and the prompt give it relative).
@@ -319,7 +325,7 @@ describe("find_recent_changes", () => {
     await ageLastScan(id);
     const since = new Date().toISOString();
     const asked = await chat(id, "Check GitHub again please");
-    expect(asked.body).toContain("Checking acme/checkout (simulated GitHub history) for changes since");
+    expect(asked.body).toContain("Checking acme/checkout (simulated) for changes since");
     const rescanned = await scanned(id, since);
     expect(rescanned.changeScan).toMatchObject({ status: "done", detail: "2 changes worth a look in acme/checkout (simulated); top PR #48" });
     expect(rescanned.suspectedChanges).toEqual(state.suspectedChanges);

@@ -1,5 +1,6 @@
 import type { Incident, SuspectedChange } from "../../shared/incident";
-import { changeLanded, suspectVerdict } from "../../shared/suspects";
+import { changeLanded, httpsUrl, suspectVerdict } from "../../shared/suspects";
+import { unlinkable } from "../signals/findings";
 import { channelSettings, simulates } from "./config";
 import { SlackApiError, slackApi } from "./slack-api";
 import { slackInbound } from "./slack-inbound";
@@ -47,7 +48,7 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
     simulated: false,
     canDeliver: (incident) => Boolean(incident.links.slackChannelId),
     subscribes: [
-      "severity_changed", "status_changed", "resolved", "suspect_found", "suspect_updated",
+      "severity_changed", "status_changed", "resolved", "suspect_found", "suspect_updated", "signal_found",
       "reminder", "links_changed", "postmortem_ready", "channel_reply", "jira_assignee_changed", "jira_comment",
     ],
     provision: {
@@ -250,10 +251,14 @@ function link(value: string | undefined, label: string): string | undefined {
   return `<${escapeSlack(url.href.replaceAll("|", "%7C"))}|${escapeSlack(label.replaceAll("|", " "))}>`;
 }
 
-/** A change as Slack names it: its ref and title, linked when the url is http(s). */
+/**
+ * A change as Slack names it: its ref and title, linked when the url is http(s). A title (from
+ * GitHub or a Cloudflare audit description) outside that link can't become one: Slack links bare
+ * URLs and emails, so unlinkable breaks them up.
+ */
 function suspectLink(change: SuspectedChange): string {
   const label = `${change.ref} ${change.title}`;
-  return link(change.url, label) ?? escapeSlack(label);
+  return link(change.url, label) ?? escapeSlack(unlinkable(label));
 }
 
 function slackMarkdown(markdown: string): string {
@@ -281,10 +286,17 @@ function slackUpdate(incident: Incident, event: IncidentEvent): string | undefin
     case "suspect_found": {
       // Absolute, so it stays right when the start moves; the web app shows it relative.
       const landed = changeLanded(event.change, incident.timeZone);
-      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${landed ? ` · ${escapeSlack(landed)}` : ""}${event.change.reason ? `\n${escapeSlack(event.change.reason)}` : ""}`;
+      return `*Change worth a look:* ${suspectLink(event.change)}${event.change.simulated ? " _(simulated)_" : ""}${landed ? ` · ${escapeSlack(landed)}` : ""}${event.change.reason ? `\n${escapeSlack(unlinkable(event.change.reason))}` : ""}`;
     }
     case "suspect_updated":
       return `${suspectLink(event.change)}: ${escapeSlack(suspectVerdict(event.change))}.`;
+    case "signal_found": {
+      // The summary carries request paths and exception messages from Workers Logs, which anyone
+      // can write: Slack links bare URLs and emails, so unlinkable breaks them up.
+      const { summary, dashboardUrl, simulated } = event.signal;
+      return [`*Metrics:* ${escapeSlack(unlinkable(summary))}`, simulated ? "_(simulated)_" : undefined, link(httpsUrl(dashboardUrl), "Dashboard")]
+        .filter(Boolean).join(" ");
+    }
     case "reminder":
       return event.kind === "status_update_due"
         ? "*A status update is due.*"

@@ -1,4 +1,4 @@
-# Demo environment: Slack, Jira and GitHub (#18, #17)
+# Demo environment: Slack, Jira, GitHub (#18, #17) and Cloudflare (#19)
 
 How to set up the Slack workspace and Jira site the demo runs against, and the read-only GitHub token it looks for recent changes with, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
 
@@ -163,3 +163,19 @@ Until this is set up, and always for workspaces other than `CHANNELS_WORKSPACE`,
    For each mapped repository, the script reads every endpoint the Guide uses: the repository, one page each of commits, closed pull requests, releases and deployments, then a commit's files, a pull request's files and a deployment's statuses. It prints `ok` or `FIX` for each, with the permission GitHub says that endpoint needs (its `X-Accepted-GitHub-Permissions` header): Metadata, Contents, Pull requests or Deployments, each Read-only. It only sends GET requests, never a write, not even one meant to fail, and it never prints the token. Like `check:channels`, it reads `.dev.vars` (or `--vars <file>`), and with `--ask` it asks for the values instead.
 
 **Deployments.** A change that reached production is timed by its GitHub deployment. If the repository deploys without recording GitHub deployments, its changes are timed by when they merged. #20 deploys the demo repository from GitHub Actions with `environment: production`, so that GitHub records them.
+
+## 9. Cloudflare (#19)
+
+The Guide reads Worker request and error counts, Workers Logs, deployments and audit entries. Live reads apply to incidents in `CHANNELS_WORKSPACE`. Other workspaces get simulated data for `checkout`.
+
+1. **Create the token.** In Cloudflare, open **Manage Account > Account API Tokens**. Make an account token scoped to the demo account and set an expiry. Grant **Account Analytics: Read**, **Workers Scripts: Read** and **Audit Logs: Read**.
+2. **Choose whether to include Workers Logs.** Try **Workers Observability: Read** if the token page offers it. The telemetry query API documents only an **Observability Write**-labelled permission. The Guide still sends only read queries. You decide whether to grant it. Without telemetry access, the path, HTTP status and exception breakdown is missing. Open the token's page to check its permissions, account scope and expiry.
+3. **Set the values.** Use the account token as `CLOUDFLARE_READ_TOKEN` and the account's 32-character ID as `CLOUDFLARE_READ_ACCOUNT_ID`. Set `CLOUDFLARE_WORKERS` to one Worker per service, such as `checkout=acme-checkout; payments=acme-payments`. Match the service names in the incident record. Put the values in your local `.dev.vars` or export them before running `npm run dev:channels`. For the deployed app, `npm run setup:channels` asks for all three after GitHub and uploads them in the same batch. Keep the Guide token separate from `CLOUDFLARE_API_TOKEN`, which CI uses to deploy and has broader permissions.
+4. **Check access and links.** Run `npm run check:cloudflare`. Add `-- --ask` to enter values in hidden prompts or `-- --vars <file>` to check another local file. Open the printed Metrics, Deployments and Logs links in the dashboard. Confirm they land on the right Worker. Check the account-wide links too.
+5. **Record the #20 demo.** After the fault and rollback, leave traffic running through 10 full recovery minutes and allow two more minutes for metrics to arrive. Use the actual fault and rollback timestamps, including their time zones.
+
+   ```sh
+   npm run record:cloudflare -- --worker acme-checkout --fault <ISO> --rollback <ISO>
+   ```
+
+   Recording uses Workers Logs along with analytics and change history. The script writes the scrubbed fixture to `src/worker/signals/fixtures/checkout-5xx.json`. Review the fixture before committing it.

@@ -1,0 +1,390 @@
+import { CloudflareError } from "../signals/types";
+import type {
+  AuditEntry,
+  AuditLogResponse,
+  CloudflareClient,
+  DashboardLinks,
+  Deployment,
+  DeploymentsResponse,
+  ResultInfo,
+  VersionDetail,
+  VersionsResponse,
+  WorkerVersion,
+} from "../signals/types";
+import type { ChangeCandidate, ChangeList, ChangeSource } from "./types";
+
+const WORKER_PAGE = 100;
+const AUDIT_PAGE = 500;
+const MAX_DETAILS = 2;
+const MAX_AUDIT_CHANGES = 20;
+const MAX_TEXT = 120;
+const SAFE_ID = /^[a-z0-9_-]+$/i;
+const WORKER_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const SHA = /(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])/i;
+const SCRIPT_CONTENT = /\/workers\/scripts\/[^/]+(?:\/(?:content|deployments|versions(?:\/[^/]+)?))?$/;
+const WORKER_URI = /\/workers\/(?:scripts|services)\/([^/]+)/;
+const AUDIT_ACTIONS = new Set(["create", "update", "delete"]);
+
+/** What the pure helpers need to build candidates. */
+export type CloudflareChangeContext = {
+  worker: string;
+  links: DashboardLinks;
+  simulated: boolean;
+};
+
+/** Changes from one Worker and its account, using at most six read calls. */
+export function cloudflareChanges(
+  client: CloudflareClient,
+  target: { worker: string; service: string },
+  links: DashboardLinks,
+) {
+  const context: CloudflareChangeContext = { worker: target.worker, links, simulated: client.simulated };
+  const script = `/workers/scripts/${target.worker}`;
+
+  return {
+    kind: "cloudflare",
+    label: client.simulated ? "Cloudflare (simulated)" : "Cloudflare",
+
+    async list(worker, since, until): Promise<ChangeList> {
+      if (worker !== target.worker || !WORKER_NAME.test(worker) ||
+          !Number.isFinite(since) || !Number.isFinite(until) || since > until) {
+        return { candidates: [], partial: false };
+      }
+      const start = new Date(since).toISOString();
+      const end = new Date(until).toISOString();
+      const within = (time: string | undefined) => {
+        const at = Date.parse(time ?? "");
+        return at >= since && at <= until;
+      };
+      const [workerChanges, audit] = await Promise.all([
+        readDeployments(client, script, start, end, within, context),
+        readAudit(client, start, end, within, context),
+      ]);
+      return {
+        candidates: [...workerChanges.candidates, ...audit.candidates],
+        partial: workerChanges.partial || audit.partial,
+        ...(audit.notes ? { notes: audit.notes } : {}),
+      };
+    },
+
+    async files(_worker: string, _change: ChangeCandidate) {
+      return null;
+    },
+  } satisfies ChangeSource;
+}
+
+async function readDeployments(
+  client: CloudflareClient,
+  script: string,
+  since: string,
+  until: string,
+  within: (time: string | undefined) => boolean,
+  context: CloudflareChangeContext,
+): Promise<ChangeList> {
+  const [deployPage, versionPage] = await Promise.all([
+    client.get<DeploymentsResponse>(`${script}/deployments`, { since, until, per_page: WORKER_PAGE }),
+    client.get<VersionsResponse>(`${script}/versions`, { per_page: WORKER_PAGE }),
+  ]);
+  const deployItems = deployPage.result?.deployments;
+  const versionItems = versionPage.result?.items;
+  const deployments = orderedDeployments(deployItems ?? []);
+  const versions = new Map((versionItems ?? []).filter((item) => item?.id).map((item) => [item.id, item]));
+  let partial = !deployItems || pageMayContinue(deployItems.length, WORKER_PAGE, deployPage.result_info);
+  const versionsCut = !versionItems || pageMayContinue(versionItems.length, WORKER_PAGE, versionPage.result_info);
+
+  // `since` leaves out the deployment the window's first one replaced. When that first one may be
+  // a rollback, read it (spending one of the detail calls, to stay within six).
+  let detailBudget = MAX_DETAILS;
+  const first = deployments[0];
+  if (first && within(first.created_on) && mayRollBack(first, versions)) {
+    detailBudget--;
+    try {
+      const before = await client.get<DeploymentsResponse>(`${script}/deployments`, {
+        until: new Date(Date.parse(since) - 1).toISOString(),
+        per_page: WORKER_PAGE,
+      });
+      // The newest one, whichever order the API lists them in.
+      const prior = orderedDeployments(before.result?.deployments ?? [])
+        .filter((deployment) => Date.parse(deployment.created_on) < Date.parse(first.created_on))
+        .at(-1);
+      if (prior) deployments.unshift(prior);
+    } catch (error) {
+      if (stopped(error)) partial = true;
+      else if (!unavailable(error)) throw error;
+    }
+  }
+
+  // Spend detail calls on the newest candidates missing a message or a tag. A rollback needs
+  // none: its title names only the version, and its old version's SHA isn't folded.
+  const detailIds = new Set<string>();
+  for (let index = deployments.length - 1; index >= 0 && detailIds.size < detailBudget; index--) {
+    const deployment = deployments[index]!;
+    const previous = deployments[index - 1];
+    if (!within(deployment.created_on) || (previous && rolledBack(previous, deployment, versions))) continue;
+    const selected = selectedVersion(previous, deployment, versions);
+    if (!selected || !safeId(selected.version_id)) continue;
+    const fields = annotations(deployment, versions.get(selected.version_id));
+    if (!fields.message || !fields.tag) detailIds.add(selected.version_id);
+  }
+  const details = await Promise.allSettled([...detailIds].map((id) =>
+    client.get<VersionDetail>(`${script}/versions/${id}`),
+  ));
+  for (const detail of details) {
+    if (detail.status === "fulfilled") {
+      const version = detail.value.result;
+      if (version?.id) {
+        const listed = versions.get(version.id);
+        versions.set(version.id, { ...listed, ...version, annotations: { ...listed?.annotations, ...version.annotations } });
+      }
+      continue;
+    }
+    const error: unknown = detail.reason;
+    if (stopped(error)) partial = true;
+    else if (!unavailable(error)) throw error;
+  }
+  // A long-lived Worker always fills the versions page; that matters only when a deployment
+  // compared here (one in the window, or the one before it) names a version the page lacks.
+  const compared = deployments.filter((deployment, index) =>
+    within(deployment.created_on) || within(deployments[index + 1]?.created_on));
+  if (versionsCut && compared.some((deployment) =>
+    (deployment.versions ?? []).some((item) => item?.version_id && !versions.has(item.version_id)))) partial = true;
+  const candidates = deploymentCandidates(deployments, [...versions.values()], context).filter(({ at }) => within(at));
+  return { candidates, partial };
+}
+
+/** A full cutover to a version older than one that already existed may roll back what came before. */
+function mayRollBack(deployment: Deployment, versions: ReadonlyMap<string, WorkerVersion>): boolean {
+  const target = deployment.versions?.[0];
+  if (deployment.versions?.length !== 1 || !target?.version_id || target.percentage !== 100) return false;
+  const number = versionNumber(versions.get(target.version_id));
+  const at = Date.parse(deployment.created_on);
+  return number !== undefined && [...versions.values()].some((version) =>
+    (versionNumber(version) ?? 0) > number && !(Date.parse(version.metadata?.created_on ?? "") >= at));
+}
+
+async function readAudit(
+  client: CloudflareClient,
+  since: string,
+  before: string,
+  within: (time: string | undefined) => boolean,
+  context: CloudflareChangeContext,
+): Promise<ChangeList> {
+  // Views are dropped below anyway; asking Cloudflare to leave them out keeps reads from filling
+  // the two pages. An API that refuses the filter (a 400) is asked once more without it.
+  let filtered = true;
+  const read = (cursor?: string) => client.get<AuditLogResponse>("/logs/audit", {
+    since, before, limit: AUDIT_PAGE, direction: "desc",
+    ...(filtered ? { "action_type.not": "view" } : {}),
+    ...(cursor ? { cursor } : {}),
+  });
+  const entries = new Map<string, AuditEntry>();
+  const candidates = () => auditCandidates([...entries.values()], context);
+  let cursor: string | undefined;
+  let partial = false;
+  for (let page = 0; page < 2; page++) {
+    let response: AuditLogResponse;
+    try {
+      try {
+        response = await read(cursor);
+      } catch (error) {
+        if (page > 0 || !filtered || !(error instanceof CloudflareError && error.status === 400)) throw error;
+        filtered = false;
+        response = await read(cursor);
+      }
+    } catch (error) {
+      // A token without Audit Logs Read gets a 403 every time: that is a note, not a limit, so the
+      // scan isn't partial for it. Losing a later page does cut the list short.
+      if (unavailable(error)) {
+        return { candidates: candidates(), partial: page > 0, notes: ["Cloudflare audit log unavailable."] };
+      }
+      if (stopped(error)) {
+        return { candidates: candidates(), partial: true, notes: ["Cloudflare audit log read cut short."] };
+      }
+      throw error;
+    }
+    const items = response.result;
+    if (!items) return { candidates: candidates(), partial: true, notes: ["Cloudflare audit log response was incomplete."] };
+    for (const item of items) if (within(item?.action?.time)) entries.set(item.id, item);
+    cursor = response.result_info?.cursor;
+    // Only the last page read says whether more may follow: a full first page whose cursor led
+    // to a last one lost nothing.
+    partial = Boolean(cursor) || pageMayContinue(items.length, AUDIT_PAGE, response.result_info);
+    if (!cursor) break;
+  }
+  return { candidates: candidates(), partial };
+}
+
+function pageMayContinue(count: number, size: number, info?: ResultInfo): boolean {
+  return count >= (info?.per_page || size) ||
+    (info?.total_pages ?? 0) > (info?.page ?? 1) ||
+    (info?.total_count ?? 0) > count;
+}
+
+function unavailable(error: unknown): boolean {
+  return error instanceof CloudflareError &&
+    (error.kind === "forbidden" || error.kind === "not_found" || error.status === 403 || error.status === 404);
+}
+
+function stopped(error: unknown): boolean {
+  return error instanceof CloudflareError && (error.kind === "budget" || error.kind === "timeout");
+}
+
+/** Deployments as candidates, compared in order of creation. */
+export function deploymentCandidates(
+  deployments: readonly Deployment[],
+  versions: readonly WorkerVersion[],
+  context: CloudflareChangeContext,
+): ChangeCandidate[] {
+  const byId = new Map(versions.filter((item) => item?.id).map((version) => [version.id, version]));
+  const { worker, links, simulated } = context;
+  return orderedDeployments(deployments).flatMap((deployment, index, ordered) => {
+    const previous = ordered[index - 1];
+    const selected = selectedVersion(previous, deployment, byId);
+    if (!selected || !safeId(deployment.id) || !safeId(selected.version_id)) return [];
+    const id = selected.version_id;
+    const version = byId.get(id);
+    const number = versionNumber(version);
+    const short = id.slice(0, 7);
+    const { message, sha } = annotations(deployment, version);
+    const share = selected.percentage;
+    const traffic = Number.isFinite(share) && share > 0 && share < 100 ? ` to ${share}% of traffic` : "";
+    // A rollback puts an older version back, so it shares that version with the deployment that
+    // first shipped it: its ref says what it was, so people can name either one in chat.
+    const rollback = previous !== undefined && rolledBack(previous, deployment, byId);
+    const title = rollback
+      ? `Rolled back ${worker} to version ${number}`
+      : `Deployed version ${number ?? short} of ${worker}${traffic}${message ? `: ${cap(message)}` : ""}`;
+    return [{
+      repo: worker,
+      kind: "deploy",
+      ref: `${rollback ? "rollback" : "deploy"} ${short}`,
+      title,
+      description: cap(cleanText(version?.metadata?.source) || cleanText(deployment.source)),
+      url: `${links.deployments}#${deployment.id}`,
+      at: deployment.created_on,
+      deployedAt: deployment.created_on,
+      workerVersion: id,
+      ...(number !== undefined ? { versionNumber: number } : {}),
+      ...(sha ? { sha: sha.toLowerCase() } : {}),
+      files: null,
+      origin: "cloudflare",
+      ...(simulated ? { simulated: true } : {}),
+    }];
+  });
+}
+
+function orderedDeployments(deployments: readonly Deployment[]): Deployment[] {
+  return deployments.filter((deployment) => Number.isFinite(Date.parse(deployment?.created_on ?? "")))
+    .sort((a, b) => Date.parse(a.created_on) - Date.parse(b.created_on));
+}
+
+function versionNumber(version: WorkerVersion | undefined): number | undefined {
+  return version && Number.isFinite(version.number) ? version.number : undefined;
+}
+
+function safeId(id: unknown): id is string {
+  return typeof id === "string" && SAFE_ID.test(id);
+}
+
+/** Prefer a version new to the split, then the newest known version. */
+function selectedVersion(
+  previous: Deployment | undefined,
+  deployment: Deployment,
+  versions: ReadonlyMap<string, WorkerVersion>,
+): Deployment["versions"][number] | undefined {
+  const active = (deployment.versions ?? []).filter((version) => version?.version_id);
+  const prior = new Set(previous?.versions?.map((version) => version?.version_id));
+  const added = active.filter((version) => !prior.has(version.version_id));
+  const choices = added.length > 0 ? added : active;
+  return choices.sort((a, b) =>
+    (versionNumber(versions.get(b.version_id)) ?? 0) - (versionNumber(versions.get(a.version_id)) ?? 0) ||
+    (b.percentage ?? 0) - (a.percentage ?? 0),
+  )[0];
+}
+
+function annotations(deployment: Deployment, version: WorkerVersion | undefined) {
+  const versionTag = cleanText(version?.annotations?.["workers/tag"]);
+  const deployTag = cleanText(deployment.annotations?.["workers/tag"]);
+  const versionMessage = cleanText(version?.annotations?.["workers/message"]);
+  const deployMessage = cleanText(deployment.annotations?.["workers/message"]);
+  return {
+    message: deployMessage || versionMessage,
+    tag: versionTag || deployTag,
+    sha: (versionTag.match(SHA) ?? deployTag.match(SHA) ?? deployMessage.match(SHA) ?? versionMessage.match(SHA))?.[0],
+  };
+}
+
+/** Audit entries as config candidates, newest first, with at most 20 kept. */
+export function auditCandidates(entries: readonly AuditEntry[], context: CloudflareChangeContext): ChangeCandidate[] {
+  const { worker, links, simulated } = context;
+  return entries.flatMap((entry): ChangeCandidate[] => {
+    const action = entry?.action;
+    if (!action || !AUDIT_ACTIONS.has(action.type) || action.result !== "success" ||
+        !safeId(entry.id) || !Number.isFinite(Date.parse(action.time))) return [];
+    const rawUri = entry.raw?.uri;
+    const uri = typeof rawUri === "string" ? rawUri.split(/[?#]/, 1)[0]!.replace(/\/+$/, "") : "";
+    if (SCRIPT_CONTENT.test(uri)) return [];
+    const named = auditWorker(entry, uri);
+    if (named && named !== worker) return [];
+    const scope = cleanText(entry.resource?.scope).toLowerCase();
+    if (!named && scope && scope !== "account" && scope !== "zone") return [];
+    const type = cleanText(entry.resource?.type);
+    return [{
+      repo: named ? worker : "Cloudflare account",
+      kind: "config",
+      ref: `config ${entry.id.slice(0, 7)}`,
+      title: cap(cleanText(action.description) || `${action.type} ${type || "configuration"}`),
+      description: "",
+      url: `${links.auditLog}#${entry.id}`,
+      at: action.time,
+      files: null,
+      origin: "cloudflare",
+      ...(simulated ? { simulated: true } : {}),
+    }];
+  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_AUDIT_CHANGES);
+}
+
+/** A Worker name comes from the script or service path, or the ID of a Worker resource. */
+function auditWorker(entry: AuditEntry, uri: string): string | undefined {
+  const fromPath = WORKER_URI.exec(uri)?.[1];
+  if (fromPath) {
+    try {
+      return decodeURIComponent(fromPath);
+    } catch {
+      return fromPath;
+    }
+  }
+  const type = cleanText(entry.resource?.type).toLowerCase();
+  const id = entry.resource?.id;
+  const product = cleanText(entry.resource?.product).toLowerCase();
+  if (id && WORKER_NAME.test(id) &&
+      (/^workers?(?:[_ -](?:script|service|settings|secrets?))?$/.test(type) ||
+        (/^workers?$/.test(product) && /^(?:script|service|settings)$/.test(type)))) return id;
+  return undefined;
+}
+
+/** A full cutover to an older version is a rollback, including from a split deployment. */
+export function isRollback(prev: Deployment, next: Deployment, versions: readonly WorkerVersion[]): boolean {
+  return rolledBack(prev, next, new Map(versions.filter((item) => item?.id).map((version) => [version.id, version])));
+}
+
+function rolledBack(prev: Deployment, next: Deployment, versions: ReadonlyMap<string, WorkerVersion>): boolean {
+  const target = next.versions?.[0];
+  if (next.versions?.length !== 1 || !target?.version_id || target.percentage !== 100) return false;
+  const number = versionNumber(versions.get(target.version_id));
+  return number !== undefined && (prev.versions ?? []).some((version) =>
+    (versionNumber(versions.get(version?.version_id)) ?? 0) > number,
+  );
+}
+
+/** Strip addresses before extracting a SHA, clipping text or returning a candidate. */
+function cleanText(value: unknown): string {
+  return typeof value === "string"
+    ? value.replace(/[^\s<>()\[\],;:"@]+@[^\s<>()\[\],;:"@]+/g, "[redacted]")
+      .replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+}
+
+function cap(value: string): string {
+  return value.length <= MAX_TEXT ? value : `${value.slice(0, MAX_TEXT - 1).trimEnd()}…`;
+}

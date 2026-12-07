@@ -126,6 +126,29 @@ export async function scanned(id: string, since: string): Promise<Incident> {
 }
 
 /**
+ * Runs a booked metrics check now, as the scheduler does when it falls due (#19), and waits for a
+ * check that started at or after `since`. Like `scanned`, the check runs detached from the alarm,
+ * so this waits on the record, and `since` is taken before whatever booked the check.
+ */
+export async function metricsChecked(id: string, since: string): Promise<Incident> {
+  const stub = await agent(id);
+  await runInDurableObject(stub, (instance) => {
+    const due = Math.floor(Date.now() / 1000) * 1000;
+    instance.sql`UPDATE cf_agents_jobs SET time = ${due} WHERE fn = 'metricsCheckDue'`;
+  });
+  await runDurableObjectAlarm(stub);
+  return vi.waitFor(
+    async () => {
+      const state = await record(id);
+      const check = state.metrics;
+      if (!check || check.status === "running" || Date.parse(check.at) < Date.parse(since)) throw new Error("still checking");
+      return state;
+    },
+    { timeout: 10_000, interval: 50 },
+  );
+}
+
+/**
  * What the simulated channels posted to the feed, as "<channel>: <text>", once the outbox has
  * delivered everything waiting: a delivered row is deleted, so an empty outbox means no post is
  * still on its way.

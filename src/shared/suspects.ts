@@ -35,11 +35,23 @@ export const STATUS_LABELS: Record<SuspectStatus, string> = {
   ruled_out: "Ruled out",
 };
 
+/** A change's url and the other urls it goes by (aliases). */
+export function suspectUrls(change: Pick<SuspectedChange, "url" | "aliases">): string[] {
+  return [change.url, ...(change.aliases ?? [])];
+}
+
 /**
- * What a scan found, merged into the record's list. Matched by url:
+ * What a scan found, merged into the record's list. Matched by url, or by an alias (a Cloudflare
+ * deployment's url, once folded into the GitHub change it shipped, #19):
  * - A change found again keeps its status, who decided it and its reason (when it has one), and
  *   takes the scan's score, time, title, ref, repository, kind and simulated mark. It is no
  *   longer outdated.
+ * - A deployment listed on its own (GitHub couldn't be read) that the scan found folded into its
+ *   PR becomes that PR: it takes the PR's url and source, keeps its own url as an alias, and
+ *   keeps the decision, so the same change is never news twice. When the PR is listed already,
+ *   the deployment entry is left as it is.
+ * - A change the record lists under an alias (the deployment of a listed PR, found on its own
+ *   because GitHub couldn't be read) counts as found again and is left as it is.
  * - After a complete scan, a `suspected` change it didn't find is marked outdated. A decided
  *   change is never marked, nor one a person put back on the list, and a partial scan marks
  *   nothing.
@@ -55,22 +67,38 @@ export function mergeSuspects(
 ): { list: SuspectedChange[]; added: SuspectedChange[] } {
   const byUrl = new Map<string, SuspectedChange>();
   for (const change of found) if (!byUrl.has(change.url)) byUrl.set(change.url, change);
+  const byAlias = new Map<string, SuspectedChange>();
+  for (const change of byUrl.values()) for (const alias of change.aliases ?? []) if (!byAlias.has(alias)) byAlias.set(alias, change);
+  const listed = new Set(current.map((entry) => entry.url));
+  /** The found changes a stored entry has taken on under an alias, so only one entry does. */
+  const adopted = new Set<SuspectedChange>();
 
   let changed = false;
   const kept = current.map((entry) => {
+    let next = entry;
     const again = byUrl.get(entry.url);
-    const next = again
-      ? refreshed(entry, again)
-      : complete && entry.status === "suspected" && !entry.outdated && !entry.decidedAt
-        ? { ...entry, outdated: true as const }
-        : entry;
+    const folded = again ? undefined : byAlias.get(entry.url);
+    if (again) {
+      next = refreshed(entry, again);
+    } else if (folded && !listed.has(folded.url) && !adopted.has(folded)) {
+      adopted.add(folded);
+      next = refreshed({ ...entry, source: folded.source, url: folded.url, aliases: [...(entry.aliases ?? []), entry.url] }, folded);
+    } else if (folded || (entry.aliases ?? []).some((alias) => byUrl.has(alias))) {
+      // Found under another url, so not outdated; the entry stays as it is.
+      if (entry.outdated) {
+        const { outdated: _outdated, ...rest } = entry;
+        next = rest;
+      }
+    } else if (complete && entry.status === "suspected" && !entry.outdated && !entry.decidedAt) {
+      next = { ...entry, outdated: true as const };
+    }
     if (next !== entry) changed = true;
     return next;
   });
 
-  const known = new Set(current.map((entry) => entry.url));
+  const known = new Set(current.flatMap(suspectUrls));
   const added = [...byUrl.values()]
-    .filter((change) => !known.has(change.url))
+    .filter((change) => !suspectUrls(change).some((url) => known.has(url)))
     .slice(0, MAX_NEW_PER_SCAN)
     .map(newEntry);
   if (!changed && added.length === 0) return { list: current, added };
@@ -79,7 +107,8 @@ export function mergeSuspects(
 
 /** A stored change updated from a scan that found it again; the same object when nothing differs. */
 function refreshed(entry: SuspectedChange, again: SuspectedChange): SuspectedChange {
-  const { outdated: _outdated, simulated: _simulated, ...rest } = entry;
+  const { outdated: _outdated, simulated: _simulated, aliases: _aliases, ...rest } = entry;
+  const aliases = [...new Set([...(entry.aliases ?? []), ...(again.aliases ?? [])])].filter((url) => url !== entry.url);
   const next: SuspectedChange = {
     ...rest,
     where: again.where,
@@ -90,6 +119,7 @@ function refreshed(entry: SuspectedChange, again: SuspectedChange): SuspectedCha
     score: again.score,
     reason: entry.reason || again.reason,
     ...(again.simulated ? { simulated: true as const } : {}),
+    ...(aliases.length ? { aliases } : {}),
   };
   return sameFields(entry, next) ? entry : next;
 }
@@ -102,7 +132,9 @@ function newEntry(change: SuspectedChange): SuspectedChange {
 
 function sameFields(a: SuspectedChange, b: SuspectedChange): boolean {
   const keys = Object.keys(a) as (keyof SuspectedChange)[];
-  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+  const same = (x: unknown, y: unknown) =>
+    x === y || (Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((item, i) => item === y[i]));
+  return keys.length === Object.keys(b).length && keys.every((key) => same(a[key], b[key]));
 }
 
 function trimmed(list: SuspectedChange[]): SuspectedChange[] {
@@ -139,7 +171,7 @@ export function decideSuspect(
   if (incident.status === "resolved") {
     return { ok: false, status: 409, error: "The incident is resolved, so its changes can't be confirmed or ruled out any more." };
   }
-  const index = incident.suspectedChanges.findIndex((change) => change.url === url);
+  const index = suspectIndex(incident.suspectedChanges, url);
   if (index < 0) return { ok: false, status: 404, error: "That change isn't in the list of changes worth a look." };
 
   const change = incident.suspectedChanges[index];
@@ -161,6 +193,15 @@ export function decideSuspect(
     reopen: `${who} put ${change.ref} back on the list.`,
   }[decision];
   return { ok: true, incident: { ...incident, suspectedChanges }, changed: true, message };
+}
+
+/**
+ * The listed change with this url, or else the one that goes by it as an alias (a deployment
+ * folded into its PR, named by a button or link from before the fold); -1 when none.
+ */
+export function suspectIndex(list: readonly SuspectedChange[], url: string): number {
+  const index = list.findIndex((change) => change.url === url);
+  return index >= 0 ? index : list.findIndex((change) => change.aliases?.includes(url));
 }
 
 /**
@@ -238,8 +279,9 @@ export type SuspectMatch = { ok: true; change: SuspectedChange } | { ok: false; 
 
 /**
  * The listed change someone named, as people write it in chat or Slack. Tried in order: its
- * exact url; its ref ("PR #48", "pr 48", "#48", "48", "commit 3f9a2c1"); a SHA prefix of 7 or more
- * characters; a release tag. "acme/checkout PR #48" narrows to one repository. No match, or
+ * exact url, or another url it goes by (aliases); its ref ("PR #48", "pr 48", "#48", "48", "commit 3f9a2c1"); a SHA prefix of 7 or more
+ * characters; a release tag. "acme/checkout PR #48" narrows to one repository, and a listed
+ * Worker's name to its changes ("acme-checkout rollback 41a0000"). No match, or
  * more than one, is an error that lists the refs to choose from.
  */
 export function findSuspect(list: readonly SuspectedChange[], text: string): SuspectMatch {
@@ -247,11 +289,21 @@ export function findSuspect(list: readonly SuspectedChange[], text: string): Sus
   if (list.length === 0) return { ok: false, error: "There are no changes worth a look yet." };
   const byUrl = list.filter((change) => change.url === wanted);
   if (byUrl.length === 1) return { ok: true, change: byUrl[0] };
+  const byAlias = byUrl.length === 0 ? list.filter((change) => change.aliases?.includes(wanted)) : [];
+  if (byAlias.length === 1) return { ok: true, change: byAlias[0] };
 
-  const qualified = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\s+(\S.*)$/.exec(wanted);
-  const inRepo = qualified ? list.filter((change) => change.where.toLowerCase() === qualified[1].toLowerCase()) : [];
+  // "acme/checkout PR #48", or a listed `where` with no slash: a Worker ("acme-checkout deploy
+  // 41a0000", as the prompt names Cloudflare changes) or "Cloudflare account".
+  const lower = wanted.toLowerCase();
+  const listedWhere = list
+    .map((change) => change.where)
+    .filter((where) => where && lower.startsWith(`${where.toLowerCase()} `))
+    .sort((a, b) => b.length - a.length)[0];
+  const qualified = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\s+(\S.*)$/.exec(wanted)?.slice(1) ??
+    (listedWhere ? [listedWhere, wanted.slice(listedWhere.length)] : undefined);
+  const inRepo = qualified ? list.filter((change) => change.where.toLowerCase() === qualified[0]!.toLowerCase()) : [];
   const pool = inRepo.length > 0 ? inRepo : list;
-  const term = inRepo.length > 0 && qualified ? qualified[2].trim() : wanted;
+  const term = inRepo.length > 0 && qualified ? qualified[1]!.trim() : wanted;
 
   const pr = /^(?:(?:pr|pull request|pull)\s*)?#?\s*(\d+)$/i.exec(term)?.[1];
   const sha = /^(?:(?:commit|deploy|sha)\s+)?([0-9a-f]{7,40})$/i.exec(term)?.[1]?.toLowerCase();

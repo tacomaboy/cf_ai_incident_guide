@@ -1,18 +1,23 @@
 /**
  * Recent changes (#17): where the Guide looks for what changed before an incident started. A
  * change source only reads; it delivers and provisions nothing, so it isn't a channel. GitHub has
- * a real, GET-only source (github.ts) and a recorded stand-in (fixture.ts).
+ * a real, GET-only source (github.ts) and a recorded stand-in (fixture.ts). Cloudflare (#19)
+ * adds the Worker's deployments and the account's audit log (cloudflare.ts).
  */
 
-export type ChangeKind = "pr" | "commit" | "release" | "deploy";
+/** "config" is a Cloudflare audit-log change: a Worker setting, a secret, DNS, WAF and the like. */
+export type ChangeKind = "pr" | "commit" | "release" | "deploy" | "config";
 
 /** One change in a repository, grouped so a PR, its merge commit and its deploy are one. */
 export type ChangeCandidate = {
-  /** "owner/repo". */
+  /**
+   * "owner/repo". For a Cloudflare change, the Worker's name ("acme-checkout"), or "Cloudflare
+   * account" for an account or zone change that names no Worker.
+   */
   repo: string;
   /** "deploy" when a production deployment shipped it. */
   kind: ChangeKind;
-  /** How people name it: "PR #48", "commit 3f9a2c1", "v1.8.0" or "deploy 3f9a2c1". */
+  /** How people name it: "PR #48", "commit 3f9a2c1", "v1.8.0", "deploy 3f9a2c1" or "config 1a2b3c4". */
   ref: string;
   title: string;
   description: string;
@@ -30,6 +35,17 @@ export type ChangeCandidate = {
   filesIncomplete?: true;
   /** From the recorded stand-in history, not a real repository. */
   simulated?: true;
+  /** Read from Cloudflare (deployments or the audit log); unset means GitHub. */
+  origin?: "cloudflare";
+  /** The Worker version a Cloudflare deployment put live, for the ranking's version factor. */
+  workerVersion?: string;
+  /** That version's sequential number, e.g. 42. */
+  versionNumber?: number;
+  /**
+   * The urls of the Cloudflare deployments folded into this GitHub change (linkWorkerDeploys), so
+   * a scan that found one on its own (GitHub unread) is matched with it (mergeSuspects).
+   */
+  aliases?: string[];
 };
 
 /** A merged pull request into the default branch. */
@@ -91,14 +107,21 @@ export type RepoScope = {
 };
 
 export type ChangeSource = {
-  kind: "github" | "simulated";
-  /** For details and notices, e.g. "GitHub" or "GitHub (simulated)". */
+  kind: "github" | "simulated" | "cloudflare";
+  /** For details and notices, e.g. "GitHub", "GitHub (simulated)" or "Cloudflare". */
   label: string;
-  /** The repo's changes between `since` and `until` (epoch milliseconds). */
-  list(repo: string, since: number, until: number): Promise<{ candidates: ChangeCandidate[]; partial: boolean }>;
+  /**
+   * The repo's (for Cloudflare, the Worker's) changes between `since` and `until` (epoch
+   * milliseconds). `partial` means a limit cut the list short; `notes` say what else wasn't read
+   * (e.g. "Cloudflare audit log unavailable."), for the scan's detail.
+   */
+  list(repo: string, since: number, until: number): Promise<ChangeList>;
   /** A change's files, or null when they can't be read. */
   files(repo: string, change: ChangeCandidate): Promise<ChangeFiles | null>;
 };
+
+/** One source's list of changes. */
+export type ChangeList = { candidates: ChangeCandidate[]; partial: boolean; notes?: string[] };
 
 /** What a source read of a change's files; `complete` is false when more may follow the names. */
 export type ChangeFiles = { names: string[]; complete: boolean };

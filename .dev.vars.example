@@ -7,7 +7,7 @@
 # Jira secret from the workspace id, so only the webhook URL changes each run. A different workspace
 # id, such as after clearing the local app's storage, gives a different secret. Never put the
 # deployed app's values here.
-# Production: `npm run setup:channels -- --url <app>` sets the Slack, Jira and GitHub ones, checking
+# Production: `npm run setup:channels -- --url <app>` sets the Slack, Jira, GitHub and Cloudflare ones, checking
 # each; any one can also be set with `npx wrangler secret put NAME`.
 #
 # Every integration is optional. Leave a channel's values blank and a simulated adapter
@@ -53,6 +53,10 @@ GITHUB_REPOSITORIES=
 # settings above, this one applies to every workspace, the simulated history included.
 CHANGE_WINDOW_HOURS=
 
-# Cloudflare (#19): a read-only API token for analytics, Workers observability and the audit log.
-CLOUDFLARE_ACCOUNT_ID=
-CLOUDFLARE_API_TOKEN=
+# Cloudflare (#19): use a separate account token scoped to the demo account. Give it Account
+# Analytics Read, Workers Scripts Read and Audit Logs Read. See docs/demo-setup.md, section 9,
+# for the optional Observability permission and npm run check:cloudflare.
+CLOUDFLARE_READ_TOKEN=
+CLOUDFLARE_READ_ACCOUNT_ID=
+# One Worker per service, for example checkout=acme-checkout; payments=acme-payments.
+CLOUDFLARE_WORKERS=

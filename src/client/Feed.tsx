@@ -23,6 +23,7 @@ const TOOL_LABELS: Record<string, string> = {
   add_action_item: "Action item",
   resolve_incident: "Resolve",
   find_recent_changes: "Changes",
+  query_metrics: "Metrics",
   mark_suspect: "Change",
 };
 

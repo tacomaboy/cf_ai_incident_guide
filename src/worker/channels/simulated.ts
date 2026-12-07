@@ -1,6 +1,7 @@
 import { ROLE_PHRASES } from "../../shared/roles";
 import { changeLanded, escapeMarkdown, httpsUrl, suspectVerdict } from "../../shared/suspects";
-import type { Incident, Severity, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
+import type { Incident, Severity, Signal, Status, SuspectedChange, TimelineKind } from "../../shared/incident";
+import { signalMarkdown } from "../signals/findings";
 import type { ChannelAdapter, ChannelServices, IncidentEvent, IncidentEventType } from "./types";
 
 /**
@@ -73,6 +74,7 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
         "action_item_added",
         "suspect_found",
         "suspect_updated",
+        "signal_found",
         "reminder",
         "postmortem_ready",
       ],
@@ -93,13 +95,16 @@ export function simulatedSlack(services: ChannelServices): ChannelAdapter {
             return event.assignee ? `Jira assignee: ${event.assignee}.` : "Jira assignee cleared.";
           case "timeline_entry":
           case "jira_comment":
+            if (event.type === "timeline_entry" && event.entry.source === "cloudflare") return null;
             return `${KIND_LABELS[event.entry.kind]}: ${event.entry.text}${event.entry.author ? ` (${event.entry.author})` : ""}`;
           case "action_item_added":
             return `Action item: ${event.item.text}${event.item.owner ? ` (${event.item.owner})` : ""}`;
           case "suspect_found":
-            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Change worth a look: ${suspectLabel(event.change)}${landedText(event.change, incident, " · ")}${event.change.reason ? `\n${signalMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `${suspectLabel(event.change, false)}: ${suspectVerdict(event.change)}.`;
+          case "signal_found":
+            return `**Metrics:** ${signalPost(event.signal)}`;
           case "reminder":
             return event.kind === "status_update_due"
               ? "A status update is due."
@@ -131,6 +136,7 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
         "action_item_added",
         "suspect_found",
         "suspect_updated",
+        "signal_found",
         "postmortem_ready",
       ],
       format: (incident, event) => {
@@ -150,9 +156,11 @@ export function simulatedJira(services: ChannelServices): ChannelAdapter {
           case "action_item_added":
             return `Linked issue created: ${event.item.text}`;
           case "suspect_found":
-            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${escapeMarkdown(event.change.reason)}` : ""}`;
+            return `Comment: change worth a look, ${suspectLabel(event.change)}${landedText(event.change, incident, ", ")}.${event.change.reason ? ` ${signalMarkdown(event.change.reason)}` : ""}`;
           case "suspect_updated":
             return `Comment: ${suspectLabel(event.change, false)}, ${suspectVerdict(event.change)}.`;
+          case "signal_found":
+            return `Comment: ${signalPost(event.signal)}`;
           case "postmortem_ready":
             return "Postmortem attached to the ticket.";
           default:
@@ -175,11 +183,28 @@ function landedText(change: SuspectedChange, incident: Incident, separator: stri
 
 /**
  * A change as the feed names it: its ref and title, linked when the url is https (GitHub titles
- * are untrusted, so they are escaped), with a "(simulated)" label on the recorded stand-in history.
+ * and Cloudflare audit descriptions are untrusted, so they are escaped, and without that link
+ * signalMarkdown keeps them from making links of their own), with a "(simulated)" label on the
+ * recorded stand-in history.
  */
 function suspectLabel(change: SuspectedChange, withLabel = true): string {
-  const text = escapeMarkdown(`${change.ref} ${change.title}`);
   const url = httpsUrl(change.url);
-  const named = url ? `[${text}](${url})` : text;
+  const named = url ? `[${escapeMarkdown(`${change.ref} ${change.title}`)}](${url})` : signalMarkdown(`${change.ref} ${change.title}`);
   return withLabel && change.simulated ? `${named} (simulated)` : named;
+}
+
+/**
+ * A finding as the feed shows it: its summary, "(simulated)" when it is, and an https link to the
+ * dashboard. The summary carries untrusted text (request paths and exception messages from Workers
+ * Logs), so signalMarkdown keeps it from making links of its own, as in the feed's own notice.
+ */
+function signalPost(signal: Signal): string {
+  const url = httpsUrl(signal.dashboardUrl)?.replace(/[()|\s]/g, urlCharacter);
+  const label = signal.simulated ? " (simulated)" : "";
+  return `${signalMarkdown(signal.summary)}${label}${url ? ` [Dashboard](${url})` : ""}`;
+}
+
+/** encodeURIComponent leaves parentheses alone, and an unbalanced one ends a Markdown link. */
+function urlCharacter(character: string): string {
+  return character === "(" ? "%28" : character === ")" ? "%29" : encodeURIComponent(character);
 }

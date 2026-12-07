@@ -140,6 +140,16 @@ describe("eventsBetween", () => {
     expect(eventsBetween(found, next)).toEqual([{ type: "suspect_updated", change: updated }]);
   });
 
+  it("announces no new suspect when a deployment entry takes on the url of the PR it shipped", () => {
+    const deployUrl = "https://dash.cloudflare.com/acct/workers/deployments#d42";
+    const deployment: SuspectedChange = { ...suspect, source: "cloudflare", kind: "deploy", ref: "deploy 7f3a9c1", url: deployUrl, status: "confirmed" };
+    const prev = edit(base, { suspectedChanges: [deployment] });
+    const folded: SuspectedChange = { ...suspect, kind: "deploy", aliases: [deployUrl] };
+    const next = edit(prev, { suspectedChanges: mergeSuspects(prev.suspectedChanges, [folded], { complete: true }).list });
+    expect(next.suspectedChanges).toMatchObject([{ url: suspect.url, status: "confirmed", aliases: [deployUrl] }]);
+    expect(eventsBetween(prev, next)).toEqual([]);
+  });
+
   it("emits no suspect event when the suspect is unchanged", () => {
     const prev = edit(base, { suspectedChanges: [suspect] });
     expect(eventsBetween(prev, structuredClone(prev))).toEqual([]);

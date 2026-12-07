@@ -4,7 +4,8 @@ import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
-import { STATUS_LABELS, changeTiming, orderForDisplay } from "../shared/suspects";
+import { MeasuredImpactFact, SignalsSection } from "./SignalsSection";
+import { STATUS_LABELS, changeTiming, httpsUrl, orderForDisplay } from "../shared/suspects";
 import { SuspectDecisionButtons, type SuspectDecider } from "./SuspectDecision";
 
 function capitalize(s: string): string {
@@ -18,16 +19,28 @@ function unlinked(channels: ChannelHealth[], id: string): string {
     : "Not connected";
 }
 
-/** What the last look for changes did, in a line. */
-function scanLine(incident: Incident): string {
-  const scan = incident.changeScan;
+/** What the last look for changes did, in a line. A running scan's detail names the sources it reads. */
+function scanLine(scan: Incident["changeScan"]): string {
   if (!scan) return "Not checked yet.";
-  if (scan.status === "running") return "Checking GitHub…";
+  if (scan.status === "running") return `${scan.detail.replace(/[.…]$/, "")}…`;
   if (scan.status === "done") {
     const where = scan.repositories?.length ? scan.repositories.join(", ") : "GitHub";
     return `Checked ${where} at ${formatTime(scan.at)}.`;
   }
   return scan.detail;
+}
+
+/** The last look for changes, with a badge for each source that was a stand-in. */
+export function ChangeScanStatus({ scan }: { scan: Incident["changeScan"] }) {
+  // Records from before the two flags carry `simulated`, which meant GitHub's stand-in.
+  const github = scan?.githubSimulated ?? (scan?.simulated && !scan.cloudflareSimulated);
+  return (
+    <p className="muted change-scan">
+      {scanLine(scan)}
+      {github && <span className="tag-simulated">Simulated GitHub history</span>}
+      {scan?.cloudflareSimulated && <span className="tag-simulated">Simulated Cloudflare changes</span>}
+    </p>
+  );
 }
 
 export function JobSteps({ job }: { job: Job }) {
@@ -122,6 +135,7 @@ export function RecordPanel({
   onRetryOpening?: () => Promise<string | null>;
 }) {
   const { severity, status, service, impact, startedAt, detectedAt, mitigatedAt, resolvedAt, nextUpdateDue } = incident;
+  const { metrics, impactMetrics } = incident;
 
   return (
     <div className="record-panel">
@@ -161,7 +175,10 @@ export function RecordPanel({
           </div>
           <div className="fact">
             <dt>Started</dt>
-            <dd>{formatDateTime(startedAt)}</dd>
+            <dd>
+              {formatDateTime(startedAt)}
+              {startedAt === metrics?.onset && <span className="muted"> (from Cloudflare metrics)</span>}
+            </dd>
           </div>
           {detectedAt && (
             <div className="fact">
@@ -173,6 +190,12 @@ export function RecordPanel({
             <div className="fact">
               <dt>Mitigated</dt>
               <dd>{formatDateTime(mitigatedAt)}</dd>
+            </div>
+          )}
+          {metrics?.recoveredAt && (
+            <div className="fact">
+              <dt>Recovered</dt>
+              <dd><time dateTime={metrics.recoveredAt}>{formatDateTime(metrics.recoveredAt)}</time></dd>
             </div>
           )}
           {resolvedAt && (
@@ -187,8 +210,11 @@ export function RecordPanel({
               <dd>{formatTime(nextUpdateDue)}</dd>
             </div>
           )}
+          <MeasuredImpactFact metrics={metrics} impactMetrics={impactMetrics} status={status} />
         </dl>
       </section>
+
+      <SignalsSection metrics={metrics} signals={incident.signals} startedAt={startedAt} />
 
       <section className="panel-section">
         <h2 className="section-title">Links</h2>
@@ -251,10 +277,7 @@ export function RecordPanel({
       <section className="panel-section">
         <h2 className="section-title">Changes worth a look</h2>
         <p className="muted">Leads to check, not confirmed causes.</p>
-        <p className="muted change-scan">
-          {scanLine(incident)}
-          {incident.changeScan?.simulated && <span className="tag-simulated">Simulated GitHub history</span>}
-        </p>
+        <ChangeScanStatus scan={incident.changeScan} />
         {incident.suspectedChanges.length === 0 ? (
           <p className="empty">None yet. The Guide checks GitHub once it knows the affected service.</p>
         ) : (
@@ -262,9 +285,15 @@ export function RecordPanel({
             {orderForDisplay(incident.suspectedChanges).map((change) => {
               const timing = changeTiming(change.at, incident.startedAt);
               const earlier = change.status === "suspected" && change.outdated;
+              // Only https urls become links, as in SignalsSection.
+              const href = httpsUrl(change.url);
               return (
                 <li key={change.url} className={"suspect " + change.status + (earlier ? " outdated" : "")}>
-                  <a href={change.url} target="_blank" rel="noreferrer">{change.ref} {change.title}</a>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noopener noreferrer">{change.ref} {change.title}</a>
+                  ) : (
+                    <span>{change.ref} {change.title}</span>
+                  )}
                   <span className="muted">
                     {change.kind} · {change.where} · {formatTime(change.at)}
                     {timing && ` · ${timing}`}

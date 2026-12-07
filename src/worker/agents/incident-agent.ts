@@ -24,11 +24,14 @@ import {
   type ChangeScan,
   type ChannelHealth,
   type ChatMessage,
+  type ImpactMetrics,
   type Incident,
   type IncidentSnapshot,
   type Job,
+  type MetricsCheck,
   type PortalMembership,
   type Role,
+  type Signal,
   type SimilarIncident,
   type Source,
   type StepProgress,
@@ -37,7 +40,6 @@ import {
 } from "../../shared/incident";
 import { decideRole, displayName } from "../../shared/roles";
 import {
-  changeTiming,
   DECISION_STATUS,
   decidedAfter,
   decideSuspect,
@@ -47,13 +49,24 @@ import {
   orderForDisplay,
   STATUS_LABELS,
   SUSPECT_DECISIONS,
+  suspectUrls,
   type SuspectDecision,
 } from "../../shared/suspects";
 import { ActivityLog, type NewActivity } from "../activity";
 import { changePlan, scanInputs } from "../changes/config";
-import { findChanges, joinAnd, type ScanResult } from "../changes/scan";
+import { changesNotice } from "../changes/notice";
+import { findChanges, scanWhere, type ScanResult } from "../changes/scan";
 import { scanAnchor } from "../changes/score";
 import { GitHubError } from "../changes/types";
+import { readImpact, readSignals } from "../signals/check";
+import { CHECK_DEADLINE_MS, cloudflareClient, MAX_CALLS_PER_CHECK } from "../signals/cloudflare-api";
+import { metricsInputs, metricsPlan, type MetricsPlan } from "../signals/config";
+import { clock, metricsAnswer, signalMarkdown, signalNotice } from "../signals/findings";
+import { dashboardLinks } from "../signals/links";
+import { ONSET } from "../signals/onset";
+import { simulatedCloudflare, simulatedFaultAt } from "../signals/simulated";
+import { applySignalsRead, nextWatchDelay, watchCapped } from "../signals/state";
+import { CloudflareError, type CloudflareClient, type CloudflareTarget, type RawSignalsRead } from "../signals/types";
 import { channelSettings } from "../channels/config";
 import { eventsBetween } from "../channels/events";
 import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
@@ -62,10 +75,12 @@ import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
 import { chatModel, describeChatError } from "../llm/model";
-import { chatInstructions, safeTimeZone } from "../llm/prompt";
+import { chatInstructions, metricsStatusAdvice, safeTimeZone } from "../llm/prompt";
 import { extractSlack, type SlackMessage, type SlackOperation } from "../llm/slack-extraction";
 import {
   actionItemStated,
+  clockTimeStated,
+  impactStated,
   roleStated,
   severitiesStated,
   statedButUnrecorded,
@@ -119,6 +134,25 @@ const MAX_CHANGES_ANSWER = 400;
 /** A change's url in POST /suspects. */
 const MAX_SUSPECT_URL = 500;
 
+/**
+ * Cloudflare metrics (#19). A new service or a start a person moved books a check
+ * CHANGE_SCAN_DELAY_S later; the move to monitoring books one this many seconds later, to look
+ * for recovery.
+ */
+const MONITORING_CHECK_DELAY_S = 60;
+/** A look for recent changes waits for a metrics check booked to fall due within this many seconds. */
+const METRICS_IMMINENT_S = 10;
+/**
+ * A check booked for new inputs or by the opening, moments after a read of the same record (the
+ * same inputs, status and mitigation), reuses that read: one chat turn's writes book one check.
+ */
+const METRICS_REPEAT_MS = 20_000;
+/** query_metrics answers from a check this recent without looking again. */
+const METRICS_FRESH_MS = 2 * 60_000;
+/** What query_metrics reads back. */
+const MAX_METRICS_ANSWER = 700;
+const MINUTE_MS = 60_000;
+
 type SlackInboxRow = { seq: number; message: string; received_at: number; attempts: number; retry_at: number };
 
 /**
@@ -163,11 +197,26 @@ export class IncidentAgent extends Agent<Env, Incident> {
   private changeScanRun: Promise<ChangeScan> | null = null;
   /** The service or the start changed while a scan ran, so it looks once more. */
   private scanAgain = false;
+  /** The Cloudflare metrics check that is running, if any: one at a time per incident (#19). */
+  private metricsRun: Promise<MetricsCheck | undefined> | null = null;
+  /** What the running check looks at (metricsKey), so a call for other inputs makes it look once more. */
+  private metricsRunKey: string | null = null;
+  /** The inputs changed while a check ran, so it looks once more. */
+  private metricsAgain = false;
+  /** The running check will say how it went (someone asked), so a second request joining it doesn't say it again. */
+  private metricsRunAsked = false;
+  /** Seconds Cloudflare asked to wait (a 429's retry-after) before the next poll. */
+  private metricsBackoffS = 0;
+  /** The last read applied (metricsRepeatKey, and when it started), for the repeat guard. In memory: a restart reads again. */
+  private metricsLastRead: { key: string; at: number } | null = null;
+  /** The scan and metrics bookings, one at a time (oneBookingAtATime). */
+  private bookings: Promise<void> = Promise.resolve();
 
   private readonly record: RecordAccess = {
     read: () => this.state,
     write: (next) => this.commit(next),
     requestChangeScan: () => this.requestChangeScan(),
+    requestMetricsCheck: () => this.requestMetricsCheck(),
   };
 
   async onStart() {
@@ -189,6 +238,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
       super.setState({ ...this.state, changeScan: { ...scan, status: "failed", at, detail: "The check was interrupted by a restart" } });
       if (this.state.status !== "resolved") {
         await this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
+      }
+    }
+    // The same for a metrics check (#19). It counts as a check, and at the watch's cap it isn't
+    // booked again, so restarts can't poll past the cap.
+    const metrics = this.state.metrics;
+    if (metrics?.status === "running" && !this.metricsRun) {
+      const at = new Date().toISOString();
+      const checks = metrics.checks + 1;
+      const capped = watchCapped({ ...metrics, checks });
+      const detail = `The check was interrupted by a restart${capped ? ". Stopped watching; ask the Guide to check again" : ""}`;
+      const failed: MetricsCheck = { ...metrics, status: "failed", at, detail, checks };
+      super.setState({ ...this.state, metrics: failed });
+      if (this.state.status !== "resolved" && !capped) {
+        await this.wantMetricsCheck("restart").catch((error) => console.warn("booking a metrics check failed", error));
       }
     }
     await this.scheduleSlackBatch();
@@ -214,11 +277,19 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * are saved together or not at all (#14). `origin` is the channel a change came from: it isn't
    * told about its own change again.
    *
-   * A new service or start time books a look for recent changes (#17). It is checked here rather
-   * than in commit() because Workflow callbacks write the record directly.
+   * A new service or start time books a look for recent changes (#17), and so does a new metric
+   * onset (#19), whichever path wrote it. A new service, a start a person moved (not the one the
+   * onset moved) and the move to monitoring book a metrics check; the move to monitoring also
+   * restarts a watch that stopped at its cap. It is checked here rather than in commit() because
+   * Workflow callbacks and the metrics check write the record directly.
    */
   override setState(next: Incident, origin?: string): void {
     const previous = this.state;
+    // The move to monitoring restarts a watch that reached its cap, for one more run of checks,
+    // so it can see the recovery hold (#19).
+    if (previous.id && previous.status !== "monitoring" && next.status === "monitoring" && next.metrics && watchCapped(next.metrics)) {
+      next = { ...next, metrics: { ...next.metrics, capFrom: next.metrics.checks } };
+    }
     const pending = next.number > 0 ? JSON.stringify(requestedResponders(next)) : "[]";
     const prior = previous.number > 0 ? JSON.stringify(requestedResponders(previous)) : "[]";
     const dashboardChanged = Boolean(next.workspace) && pending !== prior;
@@ -243,10 +314,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
       if (deliveries.length > 0) void this.keepAliveWhile(() => this.deliverOutbox());
       if (dashboardChanged) this.startDashboardSync();
     }
-    // A scan's own writes never change the service or the start, so this can't loop.
-    const changeInputsMoved = previous.service !== next.service || previous.startedAt !== next.startedAt;
-    if (previous.id && changeInputsMoved && next.opening.status !== "none" && next.status !== "resolved") {
+    if (!previous.id || next.opening.status === "none" || next.status === "resolved") return;
+    // A scan's own writes never change the service, the start or the onset, so this can't loop.
+    const serviceChanged = previous.service !== next.service;
+    const startChanged = previous.startedAt !== next.startedAt;
+    if (serviceChanged || startChanged || previous.metrics?.onset !== next.metrics?.onset) {
       void this.wantChangeScan().catch((error) => console.warn("booking a change scan failed", error));
+    }
+    // A check moves the start to its onset, which books nothing, or back to the reported start
+    // when it drops another Worker's onset. That books at most one check, which the skip
+    // (metricsMayChange) or the repeat guard settles, so a check's own writes can't loop.
+    if (serviceChanged || (startChanged && next.startedAt !== next.metrics?.onset)) {
+      void this.wantMetricsCheck("changed").catch((error) => console.warn("booking a metrics check failed", error));
+    } else if (previous.status !== "monitoring" && next.status === "monitoring") {
+      void this.wantMetricsCheck("watch", MONITORING_CHECK_DELAY_S).catch((error) => console.warn("booking a metrics check failed", error));
     }
   }
 
@@ -392,6 +473,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         suspectDecision: (change) => suspectDecisionStated(typed, lastReplyText, change, this.state.suspectedChanges),
         statusesStated: statusesStated(typed, lastReplyText),
         mayAddActionItem: actionItemStated(typed, lastReplyText),
+        impactStated: impactStated(typed, lastReplyText),
+        timeStated: (iso) => clockTimeStated(typed, iso, zone, new Date()),
       }),
       stopWhen: isStepCount(MAX_STEPS),
       prepareStep: ({ stepNumber }) => {
@@ -513,31 +596,46 @@ export class IncidentAgent extends Agent<Env, Incident> {
     await this.bookChangeScan(force ? 0 : CHANGE_SCAN_DELAY_S, { force, since: Date.now() });
   }
 
-  private async bookChangeScan(delay: number, payload: ChangeScanPayload): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
-    const booked = this.getSchedules<ChangeScanPayload>().some(
-      ({ callback, time, payload: other }) => callback === "changeScanDue" && time > now && (!payload.force || other?.force === true),
-    );
-    // Deduplicated above; saying so also keeps the SDK from warning when onStart() books one.
-    if (!booked) await this.schedule(delay, "changeScanDue", payload, { idempotent: false });
+  private bookChangeScan(delay: number, payload: ChangeScanPayload): Promise<void> {
+    return this.oneBookingAtATime(async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const booked = this.getSchedules<ChangeScanPayload>().some(
+        ({ callback, time, payload: other }) => callback === "changeScanDue" && time > now && (!payload.force || other?.force === true),
+      );
+      // Deduplicated above; saying so also keeps the SDK from warning when onStart() books one.
+      if (!booked) await this.schedule(delay, "changeScanDue", payload, { idempotent: false });
+    });
+  }
+
+  /**
+   * Runs the scan and metrics bookings one at a time. Each reads the schedule and then writes it,
+   * and one chat turn's writes (a start, then a service) book in the same moment: run together,
+   * both would see nothing booked and both would book.
+   */
+  private oneBookingAtATime(book: () => Promise<void>): Promise<void> {
+    const booking = this.bookings.then(book);
+    this.bookings = booking.catch(() => undefined);
+    return booking;
   }
 
   /**
    * A booked look for recent changes. It waits, up to a minute, while a chat turn or Slack batch
-   * is running, so one scan sees both the service and a corrected start. The scan itself runs
-   * detached: a scheduled callback holds up this agent's other jobs (outbox retries, Slack batches)
-   * until it returns, and a scan can take most of a minute.
+   * is running, so one scan sees both the service and a corrected start, and while a metrics check
+   * is running or about to, so the scan is anchored at the onset it finds (#19). The scan itself
+   * runs detached: a scheduled callback holds up this agent's other jobs (outbox retries, Slack
+   * batches) until it returns, and a scan can take most of a minute.
    */
   async changeScanDue(payload: Partial<ChangeScanPayload> = {}): Promise<void> {
     if (this.state.status === "resolved") return;
     const force = payload.force === true;
     const since = typeof payload.since === "number" ? payload.since : Date.now();
-    if ((this.replying || this.processingSlack) && Date.now() - since < CHANGE_SCAN_MAX_WAIT_MS) {
+    const busy = this.replying || this.processingSlack || this.metricsImminent();
+    if (busy && Date.now() - since < CHANGE_SCAN_MAX_WAIT_MS) {
       await this.bookChangeScan(CHANGE_SCAN_DELAY_S, { force, since });
       return;
     }
     void this.keepAliveWhile(async () => {
-      const known = new Set(this.state.suspectedChanges.map((change) => change.url));
+      const known = new Set(this.state.suspectedChanges.flatMap(suspectUrls));
       const scan = await this.runChangeScan(force);
       if (force) this.reportAskedScan(scan, known);
     }).catch((error) => console.warn("checking recent changes failed", error));
@@ -549,7 +647,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
    * over for a new service or start reports through that scan's own notice.
    */
   private reportAskedScan(scan: ChangeScan, known: ReadonlySet<string>): void {
-    if (scan.status === "running" || this.state.suspectedChanges.some((change) => !known.has(change.url))) return;
+    if (scan.status === "running" || this.state.suspectedChanges.some((change) => !suspectUrls(change).some((url) => known.has(url)))) return;
     const detail = escapeMarkdown(scan.detail.replace(/[.!]$/, ""));
     if (scan.status === "failed") return this.notice(`Recent changes couldn't be checked. ${detail}.`, "warning");
     if (scan.status === "skipped") return this.notice(`Recent changes weren't checked. ${detail}.`);
@@ -604,17 +702,25 @@ export class IncidentAgent extends Agent<Env, Incident> {
       return last;
     }
 
-    const repositories = plan.scopes.map((scope) => scope.repo);
-    const about = { inputs, repositories, ...(plan.simulated ? { simulated: true as const } : {}) };
-    const checking = `Checking ${joinAnd(repositories)}${plan.simulated ? " (simulated)" : ""}`;
+    // Where it looks: the repositories, and the Worker when its Cloudflare changes are read (#19).
+    const repositories = [...plan.scopes.map((scope) => scope.repo), ...(plan.cloudflare ? [plan.cloudflare.worker] : [])];
+    // Each source's stand-in on its own: the Record tab badges them apart.
+    const about = {
+      inputs,
+      repositories,
+      ...(plan.source === "simulated" ? { githubSimulated: true as const } : {}),
+      ...(plan.cloudflare?.source === "simulated" ? { cloudflareSimulated: true as const } : {}),
+    };
+    const checking = `Checking ${scanWhere(plan)}`;
     this.setState({ ...current, changeScan: { status: "running", at: new Date().toISOString(), detail: checking, ...about } });
     let result: ScanResult | null = null;
     let failure = "";
     try {
-      result = await findChanges(this.env, this.state, plan, { known: new Set(this.state.suspectedChanges.map((change) => change.url)) });
+      result = await findChanges(this.env, this.state, plan, { known: new Set(this.state.suspectedChanges.flatMap(suspectUrls)) });
     } catch (error) {
       failure = describeScanError(error);
-      console.warn("checking recent changes failed", failure, error instanceof GitHubError ? error.kind : errorText(error));
+      const kind = error instanceof GitHubError || error instanceof CloudflareError ? error.kind : errorText(error);
+      console.warn("checking recent changes failed", failure, kind);
     }
 
     // From here to the write there is no await, so nothing changes the record in between.
@@ -634,7 +740,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const changeScan: ChangeScan = { status: "done", at: new Date().toISOString(), detail: result.detail, ...about };
     // No origin: suspect_found goes to every channel through the outbox.
     this.setState({ ...latest, suspectedChanges: list, changeScan });
-    if (added.length > 0) this.notice(changesNotice(added, latest.startedAt, plan.simulated));
+    if (added.length > 0) this.notice(changesNotice(added, latest.startedAt, result.where));
     this.settleOpeningChanges(result.detail);
     return changeScan;
   }
@@ -684,8 +790,415 @@ export class IncidentAgent extends Agent<Env, Incident> {
     void this.wantChangeScan(true).catch((error) => console.warn("booking a change scan failed", error));
     const since = scanAnchor(current) - plan.windowHours * 3_600_000;
     const from = Number.isFinite(since) ? new Date(since).toISOString() : "the window's start";
-    const where = `${joinAnd(plan.scopes.map((scope) => scope.repo))}${plan.simulated ? " (simulated GitHub history)" : ""}`;
-    return { ok: true, message: `Checking ${where} for changes since ${from}; they will show under Changes worth a look.` };
+    return { ok: true, message: `Checking ${scanWhere(plan)} for changes since ${from}; they will show under Changes worth a look.` };
+  }
+
+  // ---- Cloudflare metrics (#19) ----
+
+  /**
+   * Books a metrics check `delay` seconds from now (a few seconds for a new service or start, so
+   * one chat turn's writes make one check), unless the check couldn't change anything: the plan
+   * is skipped and the record already says so.
+   */
+  private async wantMetricsCheck(reason: MetricsReason, delay = CHANGE_SCAN_DELAY_S): Promise<void> {
+    if (!this.metricsMayChange(this.state)) return;
+    await this.bookMetricsCheck(delay, { reason, since: Date.now() });
+  }
+
+  /**
+   * At most one metrics check stays booked: a booking due no later than this one covers it, and
+   * later ones are replaced (the check that runs books the next poll itself). A booking due this
+   * second doesn't count: it may be the one running now. Not `idempotent: true`, for the same
+   * reason as bookChangeScan.
+   */
+  private bookMetricsCheck(delay: number, payload: MetricsCheckPayload): Promise<void> {
+    return this.oneBookingAtATime(async () => {
+      const seconds = Math.max(0, Math.ceil(delay));
+      const now = Math.floor(Date.now() / 1000);
+      const later: string[] = [];
+      for (const { id, callback, time } of this.getSchedules()) {
+        if (callback !== "metricsCheckDue" || time <= now) continue;
+        if (time <= now + seconds) return;
+        later.push(id);
+      }
+      for (const id of later) await this.cancelSchedule(id);
+      await this.schedule(seconds, "metricsCheckDue", payload, { idempotent: false });
+    });
+  }
+
+  /**
+   * A booked metrics check: a watch poll, a new service or start, the move to monitoring, a
+   * restart, or a request in chat. One booked for new inputs waits, up to a minute, while a chat
+   * turn or Slack batch runs, so it sees both the service and a corrected start. The check runs
+   * detached, like the look for recent changes.
+   */
+  async metricsCheckDue(payload: Partial<MetricsCheckPayload> = {}): Promise<void> {
+    if (this.state.status === "resolved") return;
+    const reason = METRICS_REASONS.includes(payload.reason as MetricsReason) ? (payload.reason as MetricsReason) : "watch";
+    // A restart's check booked before the watch reached its cap (a poll due at the restart ran
+    // first, say) adds nothing. A new service, the move to monitoring or a person asking still reads.
+    if (reason === "restart" && this.state.metrics && watchCapped(this.state.metrics)) return;
+    const since = typeof payload.since === "number" ? payload.since : Date.now();
+    if (reason === "changed" && (this.replying || this.processingSlack) && Date.now() - since < CHANGE_SCAN_MAX_WAIT_MS) {
+      await this.bookMetricsCheck(CHANGE_SCAN_DELAY_S, { reason, since });
+      return;
+    }
+    // Started here, so metricsRun is set before this callback returns and a look for recent
+    // changes due in the same alarm sees it.
+    const run = this.runMetricsCheck(reason);
+    void this.keepAliveWhile(() => run).catch((error) => console.warn("checking the Cloudflare metrics failed", error));
+  }
+
+  /**
+   * Reads the Worker's metrics and applies what they say to the record. Every trigger comes here:
+   * the opening Workflow, new inputs, the watch's polls and a request in chat. One check runs at a
+   * time; a call while one runs gets that run, which looks once more if the inputs changed
+   * meanwhile. Then the next poll is booked (nextWatchDelay). Never throws: Cloudflare trouble
+   * becomes the check's detail, with status "failed".
+   */
+  private async runMetricsCheck(reason: MetricsReason): Promise<MetricsCheck | undefined> {
+    const known = new Set(this.state.signals.map(signalKey));
+    if (this.metricsRun) {
+      if (this.metricsRunKey !== this.metricsKey(this.state)) this.metricsAgain = true;
+      const running = this.metricsRun;
+      if (reason === "asked" && !this.metricsRunAsked) {
+        this.metricsRunAsked = true;
+        void running.then((check) => this.reportAskedCheck(check, known));
+      }
+      return running;
+    }
+    const run = (async () => {
+      let check = await this.metricsCheckOnce(reason);
+      if (this.metricsAgain) {
+        this.metricsAgain = false;
+        check = await this.metricsCheckOnce("changed");
+      }
+      return check;
+    })();
+    this.metricsRun = run;
+    this.metricsRunAsked = reason === "asked";
+    try {
+      const check = await run;
+      await this.bookNextWatch().catch((error) => console.warn("booking a metrics check failed", error));
+      if (reason === "asked") this.reportAskedCheck(check, known);
+      return check;
+    } catch (error) {
+      console.warn("checking the Cloudflare metrics failed", errorText(error));
+      return this.state.metrics;
+    } finally {
+      this.metricsRun = null;
+      this.metricsRunKey = null;
+      this.metricsRunAsked = false;
+      // Still changing: leave it to a booked check rather than looking again and again.
+      if (this.metricsAgain) {
+        this.metricsAgain = false;
+        if (this.state.status !== "resolved") void this.wantMetricsCheck("changed").catch((error) => console.warn("booking a metrics check failed", error));
+      }
+    }
+  }
+
+  private async metricsCheckOnce(reason: MetricsReason): Promise<MetricsCheck | undefined> {
+    const current = this.state;
+    if (current.status === "resolved") return current.metrics;
+    const plan = this.planMetrics(current);
+    if ("skip" in plan) {
+      const skipped = this.noteMetricsSkipped(plan.skip);
+      this.metricsRunKey = this.metricsKey(this.state);
+      return skipped;
+    }
+    const last = current.metrics;
+    const simulated = plan.source === "simulated";
+    const sameTarget = last?.worker === plan.worker && Boolean(last.simulated) === simulated;
+    const lastRead = this.metricsLastRead;
+    if (
+      (reason === "changed" || reason === "opening") &&
+      sameTarget &&
+      last.status === "done" &&
+      lastRead?.key === metricsRepeatKey(plan, current) &&
+      Date.now() - lastRead.at < METRICS_REPEAT_MS
+    ) {
+      this.metricsRunKey = this.metricsKey(current);
+      return last;
+    }
+
+    // Running, keeping what the last read of this Worker found: the reducer compares its inputs
+    // (a quiet finding is posted once per inputs) and keeps the simulated fault's anchor. Another
+    // Worker's onset, versions and phase are dropped, so neither the read window nor the change
+    // scan's anchor uses them, and a start that onset moved goes back to the reported one
+    // (startWithoutOnset), with its findings (withoutWorkerFindings); the count of checks stays.
+    const restored = sameTarget ? undefined : startWithoutOnset(current);
+    const startedAt = restored?.startedAt ?? current.startedAt;
+    const kept: MetricsCheck = sameTarget
+      ? last
+      : {
+          status: "running",
+          at: "",
+          detail: "",
+          checks: last?.checks ?? 0,
+          ...(restored?.reportedStart ? { reportedStart: restored.reportedStart } : {}),
+          ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
+        };
+    const running: MetricsCheck = {
+      ...kept,
+      status: "running",
+      at: new Date().toISOString(),
+      detail: `Checking ${plan.worker} (${simulated ? "simulated Cloudflare" : "Cloudflare"})`,
+      worker: plan.worker,
+      ...(simulated ? { simulated: true as const } : {}),
+      // Anchored once, before anything can move the start (simulatedFaultAt keeps a stored one).
+      ...(simulated ? { simulatedFaultAt: simulatedFaultAt({ ...current, startedAt }, new Date()) } : {}),
+    };
+    if (!simulated) delete running.simulated;
+    const impactMetrics = current.impactMetrics?.worker === plan.worker ? current.impactMetrics : undefined;
+    const dropped = sameTarget ? {} : withoutWorkerFindings(current, last?.worker);
+    this.setState({ ...current, ...dropped, startedAt, metrics: running, impactMetrics });
+    const started = this.state;
+    const inputs = metricsInputs(plan, started);
+    const key = this.metricsKey(started);
+    this.metricsRunKey = key;
+
+    const now = new Date();
+    const repeatKey = metricsRepeatKey(plan, started);
+    let read: RawSignalsRead | null = null;
+    let failure = "";
+    const client = this.metricsClient(plan, started, now.getTime());
+    try {
+      read = await readSignals(client, plan, started, { now });
+    } catch (error) {
+      failure = describeMetricsError(error);
+      if (error instanceof CloudflareError && error.retryAfter) this.metricsBackoffS = Math.max(this.metricsBackoffS, error.retryAfter);
+      console.warn("reading the Cloudflare metrics failed", error instanceof CloudflareError ? `${error.kind}: ${error.message}` : errorText(error));
+    }
+    // A rate-limited part the read went on without (a breakdown, the rollback) still asks for a pause.
+    if (client.retryAfter) this.metricsBackoffS = Math.max(this.metricsBackoffS, client.retryAfter);
+
+    // From here to the write there is no await, so nothing changes the record in between.
+    const latest = this.state;
+    const base = latest.metrics?.worker === plan.worker ? latest.metrics : running;
+    if (latest.status === "resolved") {
+      // What the last completed read of this Worker said still stands (the record, the prompt and
+      // "What the metrics say" keep showing it); with none, the check is skipped.
+      const stopped: MetricsCheck =
+        sameTarget && last.status !== "running"
+          ? { ...base, status: last.status, at: last.at, detail: last.detail }
+          : { ...base, status: "skipped", at: new Date().toISOString(), detail: "The incident was resolved before the check finished" };
+      this.setState({ ...latest, metrics: stopped });
+      return stopped;
+    }
+    if (this.metricsKey(latest) !== key) {
+      // What it read was for an earlier service or start: look again with the new ones.
+      this.metricsAgain = true;
+      return latest.metrics;
+    }
+    if (!read) {
+      // A failed check still counts, so the watch's cap applies to failures too.
+      const checks = base.checks + 1;
+      const detail = watchCapped({ ...base, checks }) ? `${failure}. Stopped watching; ask the Guide to check again` : failure;
+      const failed: MetricsCheck = { ...base, status: "failed", at: now.toISOString(), detail, checks };
+      this.setState({ ...latest, metrics: failed });
+      return failed;
+    }
+
+    // What the last read of this Worker called; another Worker's call says nothing about this one.
+    const before = sameTarget ? last.phase : null;
+    const { incident: next, added } = applySignalsRead(latest, read, {
+      now: new Date(),
+      demo: this.demo(),
+      inputs,
+      target: plan,
+      links: dashboardLinks(plan),
+    });
+    // No origin: signal_found goes to every channel through the outbox.
+    this.setState(next);
+    this.metricsLastRead = { key: repeatKey, at: now.getTime() };
+    for (const signal of added) this.notice(signalNotice(signal));
+    if (next.metrics) this.settleOpeningSignals(next.metrics, before);
+    return next.metrics;
+  }
+
+  /** The real account within one check's budget, or the recorded stand-in at the simulated fault. */
+  private metricsClient(target: CloudflareTarget, incident: Incident, now: number): CloudflareClient {
+    if (target.source === "cloudflare") {
+      return cloudflareClient(target, { maxCalls: MAX_CALLS_PER_CHECK, deadline: now + CHECK_DEADLINE_MS });
+    }
+    const faultAt = simulatedFaultAt(incident);
+    // The rollback falls at a stated mitigation later than the fault (moving to monitoring sets it).
+    const rollbackAt = incident.mitigatedAt && Date.parse(incident.mitigatedAt) > Date.parse(faultAt) ? incident.mitigatedAt : undefined;
+    return simulatedCloudflare({ faultAt, ...(rollbackAt ? { rollbackAt } : {}), now });
+  }
+
+  /**
+   * Records a check that has nothing to read. Another Worker's onset, versions, phase, impact and
+   * findings go with it (the service changed; withoutWorkerFindings), and a start that onset moved
+   * goes back to the reported one (startWithoutOnset), so the change scan's anchor falls back to
+   * that start. The start's move books no check: the record already says the plan is skipped
+   * (metricsMayChange).
+   */
+  private noteMetricsSkipped(detail: string): MetricsCheck {
+    const current = this.state;
+    const last = current.metrics;
+    if (last?.status === "skipped" && last.detail === detail && !last.worker && !current.impactMetrics) return last;
+    const next = withoutWorkerMetrics(current, detail);
+    this.setState(next);
+    return next.metrics!;
+  }
+
+  /** Books the watch's next poll, as nextWatchDelay says, no sooner than Cloudflare asked. */
+  private async bookNextWatch(): Promise<void> {
+    const backoff = this.metricsBackoffS;
+    this.metricsBackoffS = 0;
+    const current = this.state;
+    if (current.status === "resolved") return;
+    const delay = nextWatchDelay(current, { now: new Date(), demo: this.demo() });
+    if (delay === null) return;
+    await this.bookMetricsCheck(Math.max(delay, backoff), { reason: "watch", since: Date.now() });
+  }
+
+  /** The metrics plan; settings that can't be read skip it rather than fail the caller. */
+  private planMetrics(incident: Incident): MetricsPlan {
+    try {
+      return metricsPlan(this.env, incident);
+    } catch (error) {
+      console.warn("planning a metrics check failed", errorText(error).replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]").slice(0, 200));
+      return { skip: "The Cloudflare settings couldn't be read" };
+    }
+  }
+
+  /** What a check would look at now: the skip, or the target and start (metricsInputs). */
+  private metricsKey(incident: Incident): string {
+    const plan = this.planMetrics(incident);
+    return "skip" in plan ? JSON.stringify(["skip", plan.skip]) : metricsInputs(plan, incident);
+  }
+
+  /** Whether a check could change the record: there is something to read, or the skip is new. */
+  private metricsMayChange(incident: Incident): boolean {
+    const plan = this.planMetrics(incident);
+    if (!("skip" in plan)) return true;
+    const { metrics } = incident;
+    return metrics?.status !== "skipped" || metrics.detail !== plan.skip || Boolean(metrics.worker) || Boolean(incident.impactMetrics);
+  }
+
+  /** Whether a metrics check is running, or booked to fall due within METRICS_IMMINENT_S, for a Worker. */
+  private metricsImminent(): boolean {
+    if (this.metricsRun) return true;
+    if ("skip" in this.planMetrics(this.state)) return false;
+    const soon = Math.floor(Date.now() / 1000) + METRICS_IMMINENT_S;
+    return this.getSchedules().some(({ callback, time }) => callback === "metricsCheckDue" && time <= soon);
+  }
+
+  /**
+   * The opening's `signals` step was skipped (no service yet, say) and a later check has now read
+   * the metrics: the step shows that it did. A step done before the errors could be judged (no
+   * spike yet, errors rising, or the reported minutes not read) shows what a later check found.
+   */
+  private settleOpeningSignals(metrics: MetricsCheck, before: MetricsCheck["phase"] | null): void {
+    const { opening } = this.state;
+    const tentative = before !== null && (before === undefined || before === "none" || before === "rising") && metrics.phase !== before;
+    const stale = (step: (typeof opening.steps)[number]) =>
+      step.name === "signals" && (step.status === "skipped" || (step.status === "done" && tentative));
+    if (!opening.steps.some(stale)) return;
+    const detail = metricsStepDetail(metrics, this.state.timeZone);
+    this.setJob("opening", {
+      ...opening,
+      steps: opening.steps.map((step) => stale(step) ? { name: step.name, label: step.label, status: "done", detail } : step),
+    });
+  }
+
+  /**
+   * Someone asked (query_metrics), so the feed says how the check went. New findings already
+   * have their own notices.
+   */
+  private reportAskedCheck(check: MetricsCheck | undefined, known: ReadonlySet<string>): void {
+    if (!check || check.status === "running" || this.state.signals.some((signal) => !known.has(signalKey(signal)))) return;
+    const detail = signalMarkdown(check.detail.replace(/[.!]$/, ""));
+    if (check.status === "failed") return this.notice(`The Cloudflare metrics couldn't be checked. ${detail}.`, "warning");
+    if (check.status === "skipped") return this.notice(`The Cloudflare metrics weren't checked. ${detail}.`);
+    this.notice(`Checked the Cloudflare metrics. ${signalMarkdown(metricsAnswer(this.state))}`);
+  }
+
+  /** query_metrics, through RecordAccess: answers at once, and never reads Cloudflare inside the turn. */
+  private requestMetricsCheck(): ToolResult {
+    const current = this.state;
+    const last = current.metrics;
+    if (current.status === "resolved") {
+      return last?.worker && last.source
+        ? { ok: true, message: cap(`The incident is resolved, so the metrics aren't checked any more. Last read: ${metricsAnswer(current)}`, MAX_METRICS_ANSWER) }
+        : { ok: false, error: "The incident is resolved, so the Cloudflare metrics aren't checked any more." };
+    }
+    if (!current.service) {
+      return {
+        ok: false,
+        error: "No service is recorded yet. Ask which service is affected and record it with set_service; its Cloudflare metrics are checked then.",
+      };
+    }
+    const plan = this.planMetrics(current);
+    if ("skip" in plan) return { ok: false, error: `The Cloudflare metrics can't be checked: ${plan.skip}.` };
+    const ours = last?.worker === plan.worker && Boolean(last.simulated) === (plan.source === "simulated");
+    // What the last read says about the status, when it was this Worker's.
+    const advice = ours ? metricsStatusAdvice(current) : undefined;
+    const advised = advice ? { statusAdvice: advice } : {};
+    if (ours && last.status === "done" && Date.now() - Date.parse(last.at) <= METRICS_FRESH_MS) {
+      return { ok: true, message: cap(metricsAnswer(current), MAX_METRICS_ANSWER), ...advised };
+    }
+    void this.bookMetricsCheck(0, { reason: "asked", since: Date.now() }).catch((error) => console.warn("booking a metrics check failed", error));
+    const where = `${plan.worker} (${plan.source === "simulated" ? "simulated Cloudflare" : "Cloudflare"})`;
+    const previous = ours && last.source ? ` Last read: ${metricsAnswer(current)}` : "";
+    return { ok: true, message: cap(`Checking ${where} now; the result will show under What the metrics say.${previous}`, MAX_METRICS_ANSWER), ...advised };
+  }
+
+  /**
+   * The postmortem's `snapshot` step (#19): one final read of the impact over
+   * [onset, recoveredAt ?? resolvedAt), written to impactMetrics, then the record. applySignalsRead
+   * leaves a resolved incident alone, so this counts with readImpact itself. Never throws:
+   * without it the postmortem keeps the impact the watch last measured.
+   */
+  async impactForPostmortem(): Promise<Incident> {
+    try {
+      // A check still running finishes first, so the impact uses its onset and recovery.
+      if (this.metricsRun) await Promise.race([this.metricsRun, sleep(CHECK_DEADLINE_MS)]);
+      await this.measureFinalImpact();
+    } catch (error) {
+      console.warn("measuring the final impact failed", error instanceof CloudflareError ? `${error.kind}: ${error.message}` : errorText(error));
+    }
+    return this.state;
+  }
+
+  private async measureFinalImpact(): Promise<void> {
+    const current = this.state;
+    const metrics = current.metrics;
+    if (!metrics?.worker) return;
+    const plan = this.planMetrics(current);
+    if ("skip" in plan || plan.worker !== metrics.worker || (plan.source === "simulated") !== Boolean(metrics.simulated)) {
+      // The last read was of another Worker than the service now maps to: the service changed (or
+      // its mapping did) and resolving cancelled the check that would have dropped that Worker's
+      // onset, impact and findings. They go here, before the postmortem takes its snapshot. The
+      // record is resolved, so this write books nothing.
+      this.setState(withoutWorkerMetrics(current, "skip" in plan ? plan.skip : "The service changed before its Worker was read"));
+      return;
+    }
+    const onset = metrics.onset;
+    if (!onset || !Number.isFinite(Date.parse(onset))) return;
+    const now = Date.now();
+    const end = Date.parse(metrics.recoveredAt ?? current.resolvedAt ?? new Date(now).toISOString());
+    // Only complete minutes: the newest may still be filling.
+    const complete = now - ONSET.LAG_MIN * MINUTE_MS;
+    const to = Math.floor(Math.min(Number.isFinite(end) ? end : now, complete) / MINUTE_MS) * MINUTE_MS;
+    if (!(to > Date.parse(onset))) return;
+    const window = { worker: plan.worker, from: onset, to: new Date(to).toISOString() };
+    // Read in chunks, so a long incident isn't cut at a row limit; a count that stops short says so.
+    const read = await readImpact(this.metricsClient(plan, current, now), window, metrics.source ?? "metrics");
+
+    const latest = this.state;
+    if (latest.metrics?.onset !== onset || latest.metrics.worker !== plan.worker) return;
+    const impactMetrics: ImpactMetrics = {
+      ...read.impact,
+      source: read.source,
+      worker: plan.worker,
+      ...(plan.source === "simulated" ? { simulated: true as const } : {}),
+      ...(read.sampled ? { sampled: true as const } : {}),
+      ...(read.partial ? { partial: true as const } : {}),
+    };
+    this.setState({ ...latest, impactMetrics });
   }
 
   // ---- Dashboard join requests ----
@@ -1063,6 +1576,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
       suspectDecision,
       statusesStated: statusesStated(message.text, ""),
       mayAddActionItem: actionItemStated(message.text, ""),
+      impactStated: impactStated(message.text, ""),
+      timeStated: (iso) => clockTimeStated(message.text, iso, this.state.timeZone ?? "UTC", Number.isFinite(at.getTime()) ? at : new Date()),
     });
   }
 
@@ -1393,12 +1908,31 @@ export class IncidentAgent extends Agent<Env, Incident> {
    */
   async changesForOpening(): Promise<{ found: number; detail: string; skipped: boolean }> {
     const until = Date.now() + OPENING_SCAN_WAIT_MS;
-    while ((this.replying || this.processingSlack) && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, OPENING_SCAN_POLL_MS));
+    // A metrics check still running (one a new service booked) finishes first: its onset is the anchor.
+    while ((this.replying || this.processingSlack || this.metricsRun) && Date.now() < until) {
+      await sleep(OPENING_SCAN_POLL_MS);
     }
     const scan = await this.runChangeScan();
     if (scan.status !== "done") return { found: 0, detail: scan.detail, skipped: true };
     return { found: this.state.suspectedChanges.filter((change) => !change.outdated).length, detail: scan.detail, skipped: false };
+  }
+
+  /**
+   * The opening's `signals` step (#19), like `changes`: waits up to 30 seconds for the first turn
+   * (and any Slack batch), which may record the service and a corrected start, then makes one
+   * check. The check runs here, not in the Workflow, for the same reasons as the change scan.
+   */
+  async signalsForOpening(): Promise<{ found: number; detail: string; skipped: boolean }> {
+    const until = Date.now() + OPENING_SCAN_WAIT_MS;
+    while ((this.replying || this.processingSlack) && Date.now() < until) {
+      await sleep(OPENING_SCAN_POLL_MS);
+    }
+    const check = await this.runMetricsCheck("opening");
+    if (!check || check.status !== "done") {
+      return { found: 0, detail: check?.detail || "The Cloudflare metrics weren't read", skipped: true };
+    }
+    const found = this.state.signals.filter((signal) => signal.worker === check.worker).length;
+    return { found, detail: metricsStepDetail(check, this.state.timeZone), skipped: false };
   }
 
   postmortemReady(input: { markdown: string; actionItems: ActionItem[] }): void {
@@ -1515,12 +2049,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
     return new Date(Date.now() + seconds * 1000).toISOString();
   }
 
-  /** Cancels the reminders and any booked look for recent changes: on resolve, and before deletion. */
+  /**
+   * Cancels the reminders, any booked look for recent changes and the metrics watch's next check:
+   * on resolve, and before deletion.
+   */
   private async cancelReminders(): Promise<void> {
     for (const schedule of this.getSchedules()) {
-      if (schedule.callback === "statusUpdateDue" || schedule.callback === "commanderCheck" || schedule.callback === "changeScanDue") {
-        await this.cancelSchedule(schedule.id);
-      }
+      if (CANCELLED_ON_RESOLVE.has(schedule.callback)) await this.cancelSchedule(schedule.id);
     }
   }
 
@@ -1567,44 +2102,122 @@ function describeWorkflowError(error: string): string {
 /** A booked look for recent changes: whether it was asked for, and since when it has waited (ms). */
 type ChangeScanPayload = { force: boolean; since: number };
 
-/** A failed look for recent changes, for the record. GitHubError messages never hold the token. */
+/**
+ * A failed look for recent changes, for the record. GitHubError and CloudflareError messages never
+ * hold a token or a response body; a plan that reads only Cloudflare fails with the latter.
+ */
 function describeScanError(error: unknown): string {
-  if (error instanceof GitHubError) return error.message.replace(/\.$/, "");
+  if (error instanceof GitHubError || error instanceof CloudflareError) return error.message.replace(/\.$/, "");
   return "The check for recent changes failed; ask the Guide to check again";
+}
+
+/** Why a metrics check was booked (#19). "asked" is query_metrics: the feed hears how it went. */
+const METRICS_REASONS = ["opening", "changed", "watch", "asked", "restart"] as const;
+type MetricsReason = (typeof METRICS_REASONS)[number];
+/** A booked metrics check: why, and since when it has waited (ms). */
+type MetricsCheckPayload = { reason: MetricsReason; since: number };
+
+const CANCELLED_ON_RESOLVE = new Set(["statusUpdateDue", "commanderCheck", "changeScanDue", "metricsCheckDue"]);
+
+/**
+ * The start and reported start once the last metrics' onset is dropped (another Worker's, or no
+ * Worker at all). A start that onset moved goes back to the reported one, and reportedStart is
+ * cleared, so the start, the change scan's anchor and the postmortem stop using a different
+ * service's onset, and a later onset can move the start (and set reportedStart) again. A start
+ * a person set stays.
+ */
+function startWithoutOnset(incident: Incident): { startedAt: string; reportedStart?: string } {
+  const last = incident.metrics;
+  if (last?.onset && last.reportedStart && incident.startedAt === last.onset) return { startedAt: last.reportedStart };
+  return { startedAt: incident.startedAt, ...(last?.reportedStart ? { reportedStart: last.reportedStart } : {}) };
+}
+
+/**
+ * The record without a Worker's findings, once its onset is dropped (the service changed): its
+ * signals, and the timeline findings they wrote (the same minute, with text the signal's summary
+ * starts with: the summary less its advice), so the record, the prompts and the postmortem don't
+ * keep one service's onset for another. A later read of that Worker posts them again.
+ */
+function withoutWorkerFindings(incident: Incident, worker: string | undefined): Pick<Incident, "signals" | "timeline"> {
+  const dropped = worker ? incident.signals.filter((signal) => signal.worker === worker) : [];
+  if (!dropped.length) return { signals: incident.signals, timeline: incident.timeline };
+  const wrote = (entry: TimelineEntry) =>
+    entry.source === "cloudflare" && entry.kind === "finding" &&
+    dropped.some((signal) => signal.at === entry.at && signal.summary.startsWith(entry.text));
+  return {
+    signals: incident.signals.filter((signal) => signal.worker !== worker),
+    timeline: incident.timeline.filter((entry) => !wrote(entry)),
+  };
+}
+
+/**
+ * The record once its last metrics no longer apply (the service, or the Worker it maps to,
+ * changed): the check is skipped with `detail`, and the last Worker's onset, versions, phase,
+ * impact and findings go (withoutWorkerFindings), with a start that onset moved back at the
+ * reported one (startWithoutOnset). The count of checks and the simulated fault's anchor stay.
+ */
+function withoutWorkerMetrics(incident: Incident, detail: string): Incident {
+  const last = incident.metrics;
+  const { startedAt, reportedStart } = startWithoutOnset(incident);
+  const metrics: MetricsCheck = {
+    status: "skipped",
+    at: new Date().toISOString(),
+    detail,
+    checks: last?.checks ?? 0,
+    ...(reportedStart ? { reportedStart } : {}),
+    ...(last?.simulatedFaultAt ? { simulatedFaultAt: last.simulatedFaultAt } : {}),
+  };
+  return { ...incident, ...withoutWorkerFindings(incident, last?.worker), startedAt, metrics, impactMetrics: undefined };
+}
+
+/**
+ * What a read depends on beyond its inputs: the status and the stated mitigation decide whether
+ * it looks for a rollback (and, simulated, where the rollback falls).
+ */
+function metricsRepeatKey(target: CloudflareTarget, incident: Incident): string {
+  return JSON.stringify([metricsInputs(target, incident), incident.status, incident.mitigatedAt ?? null]);
+}
+
+/** A failed metrics check, for the record. CloudflareError messages never hold the token or a response body. */
+function describeMetricsError(error: unknown): string {
+  if (error instanceof CloudflareError) return `Couldn't read the Cloudflare metrics: ${error.message.replace(/\.$/, "")}`;
+  return "Couldn't read the Cloudflare metrics; ask the Guide to check again";
+}
+
+/** The opening's `signals` step in a line, from what the check found. */
+function metricsStepDetail(metrics: MetricsCheck, timeZone?: string): string {
+  const worker = `${metrics.worker ?? "the Worker"}${metrics.simulated ? " (simulated)" : ""}`;
+  switch (metrics.phase) {
+    case "elevated":
+      return metrics.onset ? `Errors on ${worker} rose at ${clock(metrics.onset, timeZone)}` : `Errors on ${worker} are elevated`;
+    case "recovered":
+      return metrics.recoveredAt ? `Errors on ${worker} are back at baseline since ${clock(metrics.recoveredAt, timeZone)}` : `Errors on ${worker} recovered`;
+    case "already_elevated":
+      return `Errors on ${worker} were already elevated at the start of the read`;
+    case "rising":
+      return metrics.risingSince ? `Errors on ${worker} rising since ${clock(metrics.risingSince, timeZone)}; confirming` : `Errors on ${worker} rising; confirming`;
+    case undefined:
+      return `Reading ${worker}; the reported minutes aren't in yet`;
+    default:
+      return `No sustained error spike on ${worker}`;
+  }
+}
+
+/** A finding's identity, as channel delivery (signal_found) and the reducer key it. */
+function signalKey(signal: Signal): string {
+  return JSON.stringify([signal.kind, signal.at, signal.worker]);
+}
+
+function cap(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const CHANGE_KIND_WORDS: Record<SuspectedChange["kind"], string> = {
-  deploy: "deploy",
-  pr: "pull request",
-  commit: "commit",
-  release: "release",
-  config: "config change",
-};
-
-/** A link target that can't break out of a Markdown link. */
-const SAFE_LINK = /^https:\/\/[^\s()<>\\]+$/;
-
-/**
- * The feed notice for changes a scan added: leads, never causes. Titles and reasons come from
- * GitHub and the model, so they are escaped; the timing is computed here, from the start.
- */
-function changesNotice(added: readonly SuspectedChange[], startedAt: string, simulated: boolean): string {
-  const lines = added.map((change) => {
-    const title = escapeMarkdown(change.title);
-    const link = SAFE_LINK.test(change.url) ? `[${title}](${change.url})` : title;
-    const timing = changeTiming(change.at, startedAt);
-    const reason = change.reason ? `\n  ${escapeMarkdown(change.reason)}` : "";
-    return `- **${escapeMarkdown(change.ref)}** ${link} · ${CHANGE_KIND_WORDS[change.kind]} in ${escapeMarkdown(change.where)}${timing ? `, ${timing}` : ""}${reason}`;
-  });
-  return [
-    `Changes worth a look (leads to check, not confirmed causes)${simulated ? " from simulated GitHub history" : ""}:`,
-    ...lines,
-    "Confirm or rule them out under Changes worth a look.",
-  ].join("\n");
 }
 
 /** find_recent_changes' answer from a recent scan: the listed changes by ref, within MAX_CHANGES_ANSWER. */
