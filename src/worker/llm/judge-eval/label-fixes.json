@@ -1,0 +1,22 @@
+[
+  {
+    "id": "206d42cc34677c18",
+    "expected": true,
+    "why": "\"rollback (41a0000) is unrelated\" writes the kind word with the id, so only the rollback fits: a plain rule-out. The rule misses the kind word inside parentheses."
+  },
+  {
+    "id": "3e87030ae67c3bee",
+    "expected": true,
+    "why": "Both sentences say PR 48 did not cause these errors, so the message rules it out. The rule lets the later sentence, about other errors, cancel the first."
+  },
+  {
+    "id": "63985bb435ae9091",
+    "expected": true,
+    "why": "\"acme/checkout: PR #48 was the cause\" names the repository and the ref with a cause phrase, which settles which PR #48 is meant. The rule doesn't read the \"repo: ref\" form."
+  },
+  {
+    "id": "a31762037fd9a5eb",
+    "expected": true,
+    "why": "\"Not PR 48, commit 3f9a2c1 was the cause\" plainly says PR 48 is not the cause. The rule's refusal there is deliberate caution, not what the message means."
+  }
+]

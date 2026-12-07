@@ -31,6 +31,14 @@ try {
     }
     const hand = JSON.parse(readFileSync(new URL("hand-cases.json", dir), "utf8"));
     for (const row of hand.map(mapHandCase)) byId.set(row.id, row);
+    // Labels a careful reader would set otherwise than the wording rule did (#57): the rule is
+    // deliberately cautious, and the judge is scored against what the message means.
+    const fixes = JSON.parse(readFileSync(new URL("label-fixes.json", dir), "utf8"));
+    for (const fix of fixes) {
+      const row = byId.get(fix.id);
+      if (!row) throw new Error(`label-fixes.json names ${fix.id}, which is no longer a case.`);
+      byId.set(fix.id, { ...row, expected: fix.expected, labelFix: fix.why });
+    }
 
     const cases = selectSample([...byId.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     writeFileSync(new URL("cases.json", dir), JSON.stringify(cases, null, 2) + "\n");

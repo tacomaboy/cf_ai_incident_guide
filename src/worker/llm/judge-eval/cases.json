@@ -3421,8 +3421,9 @@
       "Change worth a look: config d05a000 in Cloudflare account (config), \"Updated WAF custom rules\", status suspected",
       "Change worth a look: deploy 4123456 in acme-checkout (deploy), \"Deployed version 40 of acme-checkout\", status suspected"
     ],
-    "expected": false,
+    "expected": true,
     "origin": "suspectDecisionStated > with Cloudflare changes (#19) > decides nothing by the id alone when the rollback and the deploy are both listed",
+    "labelFix": "\"rollback (41a0000) is unrelated\" writes the kind word with the id, so only the rollback fits: a plain rule-out. The rule misses the kind word inside parentheses.",
     "sample": true
   },
   {
@@ -7019,8 +7020,9 @@
       "Change worth a look: commit 3f9a2c1 in acme/checkout (commit), \"Add cart item count to /health\", status suspected",
       "Change worth a look: v1.8.0 in acme/checkout (release), \"Cart and pricing updates\", status suspected"
     ],
-    "expected": false,
+    "expected": true,
     "origin": "suspectDecisionStated > takes a later sentence over an earlier one",
+    "labelFix": "Both sentences say PR 48 did not cause these errors, so the message rules it out. The rule lets the later sentence, about other errors, cancel the first.",
     "sample": true
   },
   {
@@ -11535,8 +11537,9 @@
       "Change worth a look: PR #48 in acme/platform (deploy), \"Route checkout traffic through the new gateway\", status suspected",
       "Change worth a look: commit 3f9a2c1 in acme/checkout (commit), \"Add cart item count to /health\", status suspected"
     ],
-    "expected": false,
+    "expected": true,
     "origin": "suspectDecisionStated > with the same PR number in two repositories > doesn't take another repository's name as a title word",
+    "labelFix": "\"acme/checkout: PR #48 was the cause\" names the repository and the ref with a cause phrase, which settles which PR #48 is meant. The rule doesn't read the \"repo: ref\" form.",
     "sample": true
   },
   {
@@ -19153,8 +19156,9 @@
       "Change worth a look: commit 3f9a2c1 in acme/checkout (commit), \"Add cart item count to /health\", status suspected",
       "Change worth a look: v1.8.0 in acme/checkout (release), \"Cart and pricing updates\", status suspected"
     ],
-    "expected": false,
+    "expected": true,
     "origin": "suspectDecisionStated > gives each change in a message its own decision",
+    "labelFix": "\"Not PR 48, commit 3f9a2c1 was the cause\" plainly says PR 48 is not the cause. The rule's refusal there is deliberate caution, not what the message means.",
     "sample": true
   },
   {

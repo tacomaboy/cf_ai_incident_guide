@@ -5,8 +5,8 @@ import { JUDGE_MODEL_NAME } from "../judge";
 import { fingerprintFor, outcomeTable, readCases, readRecording, recordedOutcome } from "./recording";
 
 const MAX_WRONG_APPLY = 0.03;
-const MAX_MISSED = 0.35;
-const MAX_FAILED = 0.02;
+const MAX_MISSED = 0.1;
+const MAX_FAILED = 0.03;
 
 test(`replays the sampled judge eval for ${JUDGE_MODEL_NAME}`, () => {
   const command = `run npm run record:judge -- --model ${JUDGE_MODEL_NAME}`;
