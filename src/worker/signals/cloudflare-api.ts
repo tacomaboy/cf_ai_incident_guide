@@ -12,11 +12,12 @@ import {
 
 export const CF_API = "https://api.cloudflare.com/client/v4";
 /**
- * Cloudflare requests one metrics check may make, and how long it may take. The worst case is 9:
- * the series and the scope with a degrade retry each, the Workers Logs series fallback, Logs
- * paths and exceptions, then deployments and versions.
+ * Cloudflare requests one metrics check may make, and how long it may take. The worst case is 11
+ * (check.ts): the series and the scope with a degrade retry each (4), one Workers Logs series
+ * read (after GraphQL fails, or the 5xx fallback, never both), Logs paths, statuses and
+ * exceptions (3), then the deployments since the onset, the one before it and the versions (3).
  */
-export const MAX_CALLS_PER_CHECK = 10;
+export const MAX_CALLS_PER_CHECK = 11;
 export const CHECK_DEADLINE_MS = 30_000;
 /** Each request's own timeout. */
 export const CALL_TIMEOUT_MS = 8_000;

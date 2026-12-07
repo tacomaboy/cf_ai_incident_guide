@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as script from "../../../scripts/check-cloudflare.mjs";
 import { scopeQuery, seriesQuery } from "./graphql";
 import { safePath } from "./paths";
-import { exceptionsBody, pathsBody, seriesBody } from "./telemetry";
+import { exceptionsBody, pathsBody, seriesBody, statusesBody } from "./telemetry";
 import type { GraphQLFeatures, ReadWindow } from "./types";
 
 // `npm run check:cloudflare` and `record:cloudflare` send copies of the Worker's queries
@@ -37,6 +37,7 @@ describe("the scripts' copies of the query builders", () => {
     for (const [copy, original] of [
       [script.seriesBody, seriesBody],
       [script.pathsBody, pathsBody],
+      [script.statusesBody, statusesBody],
       [script.exceptionsBody, exceptionsBody],
     ] as const) {
       expect(JSON.stringify(copy(window))).toBe(JSON.stringify(original(window)));

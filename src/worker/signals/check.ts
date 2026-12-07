@@ -2,7 +2,8 @@
  * The I/O for one metrics check (#19), within the client's call budget (MAX_CALLS_PER_CHECK):
  * 1. the per-minute series from GraphQL Workers analytics (Workers Logs when GraphQL can't be read);
  * 2. the scope, over [onset hint ?? end − 30 min, end]: GraphQL's split by version, location and
- *    invocation status, and Workers Logs' paths, HTTP statuses and exceptions, in parallel;
+ *    invocation status, and Workers Logs' paths, HTTP statuses (a query of their own, so a long
+ *    tail of paths can't crowd a 500 out) and exceptions, in parallel;
  * 3. the 5xx fallback: when the Logs statuses show at least MIN_FAILED HTTP 5xx over the scope
  *    and more than twice GraphQL's invocation errors there (a Worker that returns a 500 without
  *    throwing), the series is read from Workers Logs instead;
@@ -18,7 +19,7 @@ import { isRollback } from "../changes/cloudflare";
 import { readInvocationScope, readInvocationSeries } from "./graphql";
 import { computeImpact, fillMinutes, findOnset, ONSET, rate } from "./onset";
 import { metricsWindow } from "./state";
-import { readLogScope, readLogSeries } from "./telemetry";
+import { GROUP_LIMIT, readLogScope, readLogSeries } from "./telemetry";
 import {
   CloudflareError,
   type Breakdown,
@@ -113,11 +114,20 @@ export async function readSignals(
     notes.push(failure("The Workers metrics breakdown", graph.reason));
   }
   if (logs.status === "fulfilled") {
-    const { paths, statuses, exceptions, missing } = logs.value;
+    const { paths, statuses, exceptions, missing, truncated } = logs.value;
     breakdown.paths = paths;
     breakdown.statuses.push(...statuses);
     breakdown.exceptions = exceptions;
     breakdown.missing.push(...missing);
+    // A breakdown at Workers Logs' group limit may have lost its less common groups.
+    if (truncated.includes("paths")) {
+      partial = true;
+      notes.push(`Workers Logs returned the most path groups one query gives (${GROUP_LIMIT.toLocaleString("en-US")}), so the path breakdown covers the busiest paths only.`);
+    }
+    if (truncated.includes("statuses")) {
+      partial = true;
+      notes.push(`Workers Logs returned the most status groups one query gives (${GROUP_LIMIT.toLocaleString("en-US")}), so some HTTP statuses may not be counted.`);
+    }
     // Without the statuses no HTTP 5xx is counted, so the 5xx fallback (step 3) can't see a Worker
     // that returns a 500 without throwing: never silently.
     if (missing.includes("statuses")) {

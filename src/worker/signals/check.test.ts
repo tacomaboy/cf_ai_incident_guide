@@ -4,7 +4,7 @@ import { IMPACT_CHUNK_MIN, readImpact, readSignals } from "./check";
 import { MAX_CALLS_PER_CHECK } from "./cloudflare-api";
 import { simulatedCloudflare, SIMULATED_WORKER } from "./simulated";
 import { applySignalsRead } from "./state";
-import { CloudflareError, type CloudflareClient, type DashboardLinks, type SeriesData, type SimulatedCloudflareTarget } from "./types";
+import { CloudflareError, TELEMETRY_KEYS, type CloudflareClient, type DashboardLinks, type SeriesData, type SimulatedCloudflareTarget } from "./types";
 
 const epoch = Date.parse("2026-12-06T21:00:00Z");
 const at = (minutes: number) => new Date(epoch + minutes * 60_000).toISOString();
@@ -99,8 +99,8 @@ describe("readSignals against the simulated Cloudflare", () => {
     expect(read.breakdown.paths.find((path) => path.path === "/checkout")).toMatchObject({ failed: 55 });
     expect(read.breakdown.exceptions[0]).toMatchObject({ message: "payment provider timed out after 2000 ms", versionId: BAD });
     expect(read.breakdown.statuses).toEqual(expect.arrayContaining([expect.objectContaining({ status: "500", source: "logs" })]));
-    // Series, GraphQL scope and two Workers Logs queries: no deployments while errors are elevated.
-    expect(client.attempts).toBe(4);
+    // Series, GraphQL scope and three Workers Logs queries: no deployments while errors are elevated.
+    expect(client.attempts).toBe(5);
 
     // Applied, it finds the onset at the fault, at the fixture's rates.
     const { incident: next, added } = applySignalsRead(record, read, context(now));
@@ -125,8 +125,8 @@ describe("readSignals against the simulated Cloudflare", () => {
     // Version numbers come from the versions list.
     expect(read.breakdown.versions).toEqual(expect.arrayContaining([expect.objectContaining({ id: BAD, number: 42 })]));
     expect(read.partial).toBe(false);
-    // Four reads plus the deployments since the onset, the one before it and the versions.
-    expect(client.attempts).toBe(7);
+    // Five reads plus the deployments since the onset, the one before it and the versions.
+    expect(client.attempts).toBe(8);
     expect(client.attempts).toBeLessThanOrEqual(MAX_CALLS_PER_CHECK);
 
     const { incident: next, added } = applySignalsRead(record, read, context(now));
@@ -287,7 +287,7 @@ describe("readSignals against the simulated Cloudflare", () => {
     it("stays on Workers Logs when their statuses can't be read, so the ongoing 500s aren't a recovery", async () => {
       const found = await foundOnLogs();
       const now = epoch + 30 * 60_000;
-      const read = await readSignals(returns500(now, ["incident-guide-paths"]), target, found, { now: new Date(now) });
+      const read = await readSignals(returns500(now, ["incident-guide-paths", "incident-guide-statuses"]), target, found, { now: new Date(now) });
       expect(read.series.source).toBe("logs");
       expect(read.partial).toBe(true);
       const { incident: next, added } = applySignalsRead(found, read, context(now));
@@ -320,18 +320,55 @@ describe("readSignals against the simulated Cloudflare", () => {
   it("marks the read partial when the Workers Logs statuses are missing", async () => {
     const now = epoch + 12 * 60_000;
     const inner = simulatedCloudflare({ faultAt: at(0), now });
-    const client: CloudflareClient = {
+    const refusing = (refuse: string[]): CloudflareClient => ({
       accountId: inner.accountId, simulated: inner.simulated, calls: 0,
       get: inner.get, graphql: inner.graphql,
       telemetry: async (endpoint, body) => {
-        if ("queryId" in body && body.queryId === "incident-guide-paths") throw new CloudflareError("timeout", "Workers Logs didn't answer in time.");
+        if ("queryId" in body && refuse.includes(body.queryId)) throw new CloudflareError("timeout", "Workers Logs didn't answer in time.");
         return inner.telemetry(endpoint, body);
       },
-    };
-    const read = await readSignals(client, target, incident(), { now: new Date(now) });
+    });
+    const read = await readSignals(refusing(["incident-guide-paths", "incident-guide-statuses"]), target, incident(), { now: new Date(now) });
     expect(read.breakdown.missing).toContain("statuses");
     expect(read.partial).toBe(true);
     expect(read.notes.join(" ")).toContain("HTTP statuses");
+
+    // Without the status query, the paths' totals stand in while they are complete.
+    const fromPaths = await readSignals(refusing(["incident-guide-statuses"]), target, incident(), { now: new Date(now) });
+    expect(fromPaths.breakdown.missing).not.toContain("statuses");
+    expect(fromPaths.breakdown.statuses).toEqual(expect.arrayContaining([expect.objectContaining({ status: "500", source: "logs" })]));
+    expect(fromPaths.partial).toBe(false);
+  });
+
+  it("counts the HTTP 5xx apart from a path breakdown cut short at the group limit", async () => {
+    // Codex's review of #58: 2,000 busy successful paths crowded the 500s out of the path query,
+    // so a Worker returning 500 without throwing stayed on GraphQL's error-free series.
+    const now = epoch + 12 * 60_000;
+    const inner = simulatedCloudflare({ faultAt: at(0), now });
+    const letters = (n: number) => [...n.toString(26)].map((digit) => String.fromCharCode(97 + parseInt(digit, 26))).join("");
+    const crowded = Array.from({ length: 2000 }, (_, i) => ({
+      count: 1000,
+      groups: [
+        { key: TELEMETRY_KEYS.path, value: `/item-${letters(i)}` },
+        { key: TELEMETRY_KEYS.status, value: 200 },
+        { key: TELEMETRY_KEYS.outcome, value: "ok" },
+      ],
+    }));
+    const client: CloudflareClient = {
+      accountId: inner.accountId, simulated: inner.simulated, calls: 0,
+      get: inner.get,
+      telemetry: async (endpoint, body) =>
+        "queryId" in body && body.queryId === "incident-guide-paths"
+          ? { success: true, errors: [], messages: [], result: { calculations: [{ calculation: "count", alias: "requests", aggregates: crowded }] } } as never
+          : inner.telemetry(endpoint, body),
+      graphql: async <T>(...args: Parameters<CloudflareClient["graphql"]>) =>
+        JSON.parse(JSON.stringify(await inner.graphql<unknown>(...args)).replace(/"errors":\d+/g, '"errors":0')) as T,
+    };
+    const read = await readSignals(client, target, incident(), { now: new Date(now) });
+    expect(read.series.source).toBe("logs");
+    expect(read.breakdown.statuses).toEqual(expect.arrayContaining([expect.objectContaining({ status: "500", source: "logs" })]));
+    expect(read.partial).toBe(true);
+    expect(read.notes.join(" ")).toContain("the path breakdown covers the busiest paths only");
   });
 
   it("ignores another Worker's onset and holds the window back by the extra lag", async () => {

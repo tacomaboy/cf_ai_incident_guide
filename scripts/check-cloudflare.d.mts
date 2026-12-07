@@ -12,5 +12,6 @@ export function seriesQuery(features: Features): string;
 export function scopeQuery(features: Features): string;
 export function seriesBody(window: Window): object;
 export function pathsBody(window: Window): object;
+export function statusesBody(window: Window): object;
 export function exceptionsBody(window: Window): object;
 export function safePath(value: unknown): string | undefined;

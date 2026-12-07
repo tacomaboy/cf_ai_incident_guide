@@ -86,6 +86,7 @@ export function simulatedCloudflare(options: { faultAt: string; rollbackAt?: str
     switch (body.queryId) {
       case TELEMETRY_QUERY_IDS.series:
       case TELEMETRY_QUERY_IDS.paths:
+      case TELEMETRY_QUERY_IDS.statuses:
         return envelope({ run, calculations: [calculateLogs(body, rows)] });
       case TELEMETRY_QUERY_IDS.exceptions: {
         const events: TelemetryEvent[] = [];

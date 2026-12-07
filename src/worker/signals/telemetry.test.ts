@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cloudflareClient } from "./cloudflare-api";
 import { redactLogText } from "./findings";
-import { exceptionsBody, pathsBody, readLogScope, readLogSeries, seriesBody } from "./telemetry";
+import { exceptionsBody, pathsBody, readLogScope, readLogSeries, seriesBody, statusesBody } from "./telemetry";
 import { TELEMETRY_KEYS } from "./types";
 
 vi.mock("./findings", () => ({
@@ -23,6 +23,15 @@ function clientWith(fetcher: typeof fetch) {
   return cloudflareClient({
     source: "cloudflare", accountId: "a".repeat(32), token: "fake-read-token", worker: window.worker, service: "checkout",
   }, { maxCalls: 8, deadline: 30_000, now: () => 0, fetcher });
+}
+
+/** A client that answers each Workers Logs query by its id; a missing one gets a 403. */
+function routed(answers: Partial<Record<"paths" | "statuses" | "exceptions", () => Response>>) {
+  return clientWith(vi.fn<typeof fetch>(async (_url, init) => {
+    const { queryId } = JSON.parse(String(init?.body)) as { queryId: string };
+    const answer = answers[queryId.replace("incident-guide-", "") as keyof typeof answers];
+    return answer ? answer() : new Response(null, { status: 403 });
+  }));
 }
 
 function envelope(result: object): Response {
@@ -165,14 +174,21 @@ describe("Workers Logs response parsing", () => {
   });
 
   it("sums paths and HTTP statuses and redacts the three most common distinct exceptions", async () => {
-    const client = clientFor(
-      calculation({ aggregates: [
+    const client = routed({
+      paths: () => calculation({ aggregates: [
         aggregate(15, { [keys.path]: "/checkout", [keys.status]: 200 }),
         aggregate(5, { [keys.path]: "/checkout", [keys.status]: 500 }),
         aggregate(4, { [keys.path]: "/cart", [keys.status]: 500 }),
         aggregate(2, { [keys.status]: 200 }),
       ] }),
-      envelope({ events: { events: [
+      // The totals come from their own query, grouped by status and outcome.
+      statuses: () => calculation({ aggregates: [
+        aggregate(16, { [keys.status]: 200, [keys.outcome]: "ok" }),
+        aggregate(1, { [keys.status]: 200, [keys.outcome]: "canceled" }),
+        aggregate(9, { [keys.status]: 500, [keys.outcome]: "ok" }),
+        aggregate(3, { [keys.outcome]: "exception" }),
+      ] }),
+      exceptions: () => envelope({ events: { events: [
         event("one-time failure"),
         event("timeout for first@example.test", "bad-version"),
         event(undefined, "old-version", "database closed"),
@@ -183,7 +199,7 @@ describe("Workers Logs response parsing", () => {
         event("queue full"),
         event("queue full"),
       ] } }),
-    );
+    });
     expect(await readLogScope(client, window)).toEqual({
       paths: [
         { path: "/checkout", requests: 20, failed: 5 },
@@ -197,6 +213,7 @@ describe("Workers Logs response parsing", () => {
       ],
       versions: [],
       missing: [],
+      truncated: [],
     });
     expect(redactLogText).toHaveBeenCalledWith("timeout for first@example.test");
   });
@@ -204,7 +221,7 @@ describe("Workers Logs response parsing", () => {
   it("keeps only plain words of a request path, counting paths that differ only in the rest as one", async () => {
     // Anyone can send a path, and a segment can carry a reset token, an id or an encoded email.
     vi.mocked(redactLogText).mockClear();
-    const client = clientFor(
+    const client = routed({ paths: () =>
       calculation({ aggregates: [
         aggregate(3, { [keys.path]: "/users/ann@example.test/orders/12345678", [keys.status]: 500 }),
         aggregate(2, { [keys.path]: "/users/bob%40example.test/orders/87654321?coupon=SAVE10", [keys.status]: 500 }),
@@ -216,8 +233,7 @@ describe("Workers Logs response parsing", () => {
         aggregate(1, { [keys.path]: "/api/v2/Cart_items", [keys.status]: 200 }),
         aggregate(1, { [keys.path]: "https://evil.example/login", [keys.status]: 200 }),
       ] }),
-      envelope({ events: { events: [] } }),
-    );
+    exceptions: () => envelope({ events: { events: [] } }) });
     const { paths } = await readLogScope(client, window);
     expect(paths).toEqual([
       { path: "/users/[redacted]/orders/[redacted]", requests: 5, failed: 5 },
@@ -230,18 +246,58 @@ describe("Workers Logs response parsing", () => {
     expect(redactLogText).not.toHaveBeenCalled();
   });
 
-  it("keeps exceptions when the path read fails and reports the missing breakdowns", async () => {
-    const client = clientFor(new Response(null, { status: 403 }), envelope({ events: { events: [event("timeout")] } }));
-    expect(await readLogScope(client, window)).toEqual({
-      paths: [], statuses: [], exceptions: [{ message: "timeout", count: 1 }], versions: [], missing: ["paths", "statuses"],
+  it("keeps exceptions when the path and status reads fail and reports the missing breakdowns", async () => {
+    const exceptions = () => envelope({ events: { events: [event("timeout")] } });
+    expect(await readLogScope(routed({ exceptions }), window)).toEqual({
+      paths: [], statuses: [], exceptions: [{ message: "timeout", count: 1 }], versions: [], missing: ["paths", "statuses"], truncated: [],
+    });
+    // The status totals stand alone.
+    const statuses = () => calculation({ aggregates: [aggregate(4, { [keys.status]: 500, [keys.outcome]: "ok" })] });
+    expect(await readLogScope(routed({ statuses, exceptions }), window)).toMatchObject({
+      paths: [], statuses: [{ status: "500", requests: 4, source: "logs" }], missing: ["paths"], truncated: [],
     });
   });
 
+  it("counts the HTTP statuses apart from a path breakdown cut short at the group limit", async () => {
+    // Codex's review of #58: with 2,000 busier path groups, the 500s dropped out of the path query.
+    const letters = (n: number) => [...n.toString(26)].map((digit) => String.fromCharCode(97 + parseInt(digit, 26))).join("");
+    const crowded = Array.from({ length: 2000 }, (_, i) =>
+      aggregate(100, { [keys.path]: `/item-${letters(i)}`, [keys.status]: 200, [keys.outcome]: "ok" }));
+    const paths = () => calculation({ aggregates: crowded });
+    const statuses = () => calculation({ aggregates: [
+      aggregate(200_000, { [keys.status]: 200, [keys.outcome]: "ok" }),
+      aggregate(40, { [keys.status]: 500, [keys.outcome]: "ok" }),
+    ] });
+    const exceptions = () => envelope({ events: { events: [] } });
+    const scope = await readLogScope(routed({ paths, statuses, exceptions }), window);
+    expect(scope.statuses).toEqual([{ status: "200", requests: 200_000, source: "logs" }, { status: "500", requests: 40, source: "logs" }]);
+    expect(scope.paths).toHaveLength(2000);
+    expect(scope).toMatchObject({ missing: [], truncated: ["paths"] });
+    // Without the status query, a cut-short path breakdown doesn't stand in for the totals.
+    expect(await readLogScope(routed({ paths, exceptions }), window)).toMatchObject({ statuses: [], missing: ["statuses"], truncated: ["paths"] });
+    // A complete one does.
+    const few = () => calculation({ aggregates: [aggregate(3, { [keys.path]: "/checkout", [keys.status]: 500, [keys.outcome]: "ok" })] });
+    expect(await readLogScope(routed({ paths: few, exceptions }), window)).toMatchObject({
+      statuses: [{ status: "500", requests: 3, source: "logs" }], missing: [], truncated: [],
+    });
+  });
+
+  it("asks for the status totals apart from the paths", () => {
+    const body = statusesBody(window);
+    expect(body).toMatchObject({ queryId: "incident-guide-statuses", dry: true, view: "calculations", chartType: "aggregate", limit: 2000 });
+    expect(body.parameters.filters).toEqual(pathsBody(window).parameters.filters);
+    expect(body.parameters.groupBys).toEqual([
+      { type: "number", value: keys.status },
+      { type: "string", value: keys.outcome },
+    ]);
+  });
+
   it("reports unavailable shape sections without throwing for missing fields", async () => {
-    const client = clientFor(envelope({}), calculation({}), envelope({ events: {} }));
+    const client = clientFor(envelope({}));
     expect(await readLogSeries(client, window)).toEqual({ ...window, source: "logs", sampled: false, buckets: [] });
-    expect(await readLogScope(client, window)).toEqual({
-      paths: [], statuses: [], exceptions: [], versions: [], missing: ["paths", "statuses", "exceptions"],
+    const scope = routed({ paths: () => calculation({}), statuses: () => calculation({}), exceptions: () => envelope({ events: {} }) });
+    expect(await readLogScope(scope, window)).toEqual({
+      paths: [], statuses: [], exceptions: [], versions: [], missing: ["paths", "statuses", "exceptions"], truncated: [],
     });
   });
 });

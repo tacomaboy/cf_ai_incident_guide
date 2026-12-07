@@ -126,6 +126,27 @@ export function pathsBody(window) {
 }
 
 // As in src/worker/signals/telemetry.ts
+export function statusesBody(window) {
+  return {
+    queryId: "incident-guide-statuses",
+    dry: true,
+    timeframe: timeframe(window),
+    view: "calculations",
+    chartType: "aggregate",
+    limit: 2000,
+    parameters: {
+      filters: [serviceFilter(window.worker), INVOCATIONS],
+      calculations: [{ operator: "count", alias: "requests" }],
+      groupBys: [
+        { type: "number", value: TELEMETRY_KEYS.status },
+        { type: "string", value: TELEMETRY_KEYS.outcome },
+      ],
+      orderBy: { value: "requests", order: "desc" },
+    },
+  };
+}
+
+// As in src/worker/signals/telemetry.ts
 export function exceptionsBody(window) {
   return {
     queryId: "incident-guide-exceptions",

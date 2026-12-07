@@ -223,6 +223,7 @@ export type GraphQLFeatures = {
 export const TELEMETRY_QUERY_IDS = {
   series: "incident-guide-series",
   paths: "incident-guide-paths",
+  statuses: "incident-guide-statuses",
   exceptions: "incident-guide-exceptions",
 } as const;
 export type TelemetryQueryId = (typeof TELEMETRY_QUERY_IDS)[keyof typeof TELEMETRY_QUERY_IDS];

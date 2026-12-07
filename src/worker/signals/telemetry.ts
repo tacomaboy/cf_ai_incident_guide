@@ -11,6 +11,7 @@ import {
   type MissingPart,
   type PathStat,
   type ReadWindow,
+  type StatusStat,
   type TelemetryAggregate,
   type TelemetryCalculation,
   type TelemetryEvent,
@@ -21,6 +22,8 @@ import {
 
 const MINUTE_MS = 60_000;
 const COUNT_ALIAS = "requests";
+/** The most groups one calculations query returns. A breakdown with this many may be cut short. */
+export const GROUP_LIMIT = 2000;
 
 function timeframe({ from, to }: ReadWindow): TelemetryQueryBody["timeframe"] {
   return { from: Date.parse(from), to: Date.parse(to) };
@@ -46,7 +49,7 @@ export function seriesBody(window: ReadWindow): TelemetryQueryBody {
     view: "calculations",
     chartType: "timeseries",
     granularity: Math.max(1, Math.ceil((range.to - range.from) / MINUTE_MS)),
-    limit: 2000,
+    limit: GROUP_LIMIT,
     parameters: {
       filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: COUNT_ALIAS }],
@@ -65,7 +68,7 @@ export function pathsBody(window: ReadWindow): TelemetryQueryBody {
     timeframe: timeframe(window),
     view: "calculations",
     chartType: "aggregate",
-    limit: 2000,
+    limit: GROUP_LIMIT,
     parameters: {
       filters: [serviceFilter(window.worker), INVOCATIONS],
       calculations: [{ operator: "count", alias: COUNT_ALIAS }],
@@ -73,6 +76,32 @@ export function pathsBody(window: ReadWindow): TelemetryQueryBody {
       // so only the outcome says it failed (failedRow, as in the series).
       groupBys: [
         { type: "string", value: TELEMETRY_KEYS.path },
+        { type: "number", value: TELEMETRY_KEYS.status },
+        { type: "string", value: TELEMETRY_KEYS.outcome },
+      ],
+      orderBy: { value: COUNT_ALIAS, order: "desc" },
+    },
+  };
+}
+
+/**
+ * The HTTP status totals, apart from the paths: with many paths the paths query keeps only its
+ * busiest groups, and a less common 500 could drop out of it, yet these totals decide whether the
+ * series is read from Workers Logs (the 5xx fallback in check.ts). Status and outcome make few
+ * groups, far under the limit.
+ */
+export function statusesBody(window: ReadWindow): TelemetryQueryBody {
+  return {
+    queryId: TELEMETRY_QUERY_IDS.statuses,
+    dry: true,
+    timeframe: timeframe(window),
+    view: "calculations",
+    chartType: "aggregate",
+    limit: GROUP_LIMIT,
+    parameters: {
+      filters: [serviceFilter(window.worker), INVOCATIONS],
+      calculations: [{ operator: "count", alias: COUNT_ALIAS }],
+      groupBys: [
         { type: "number", value: TELEMETRY_KEYS.status },
         { type: "string", value: TELEMETRY_KEYS.outcome },
       ],
@@ -165,14 +194,11 @@ export async function readLogSeries(client: CloudflareClient, window: ReadWindow
   return { ...window, source: "logs", buckets, sampled };
 }
 
-function pathStats(aggregates: TelemetryAggregate[] | undefined) {
+function pathStats(aggregates: TelemetryAggregate[]): PathStat[] {
   const paths = new Map<string, PathStat>();
-  const statuses = new Map<number, number>();
-  for (const row of Array.isArray(aggregates) ? aggregates : []) {
+  for (const row of aggregates) {
     const requests = matchingEvents(row);
     if (requests === undefined) continue;
-    const status = httpStatus(row);
-    if (status !== undefined) statuses.set(status, (statuses.get(status) ?? 0) + requests);
     // Anyone can send a request path, and it can carry an email, an id or a token, so only plain
     // words are kept (safePath). Paths that differ only in the rest count as one.
     const path = safePath(group(row, TELEMETRY_KEYS.path));
@@ -182,10 +208,25 @@ function pathStats(aggregates: TelemetryAggregate[] | undefined) {
     if (failedRow(row)) stat.failed += requests;
     paths.set(path, stat);
   }
-  return {
-    paths: [...paths.values()],
-    statuses: [...statuses].map(([status, requests]) => ({ status: String(status), requests, source: "logs" as const })),
-  };
+  return [...paths.values()];
+}
+
+/** Requests by HTTP status, from rows grouped by status (and anything else). */
+function statusTotals(aggregates: TelemetryAggregate[]): StatusStat[] {
+  const statuses = new Map<number, number>();
+  for (const row of aggregates) {
+    const requests = matchingEvents(row);
+    const status = httpStatus(row);
+    if (requests === undefined || status === undefined) continue;
+    statuses.set(status, (statuses.get(status) ?? 0) + requests);
+  }
+  return [...statuses].map(([status, requests]) => ({ status: String(status), requests, source: "logs" as const }));
+}
+
+/** The rows of a calculations query, and whether it may have been cut short at the group limit. */
+function aggregatesOf(read: PromiseSettledResult<TelemetryQueryResponse>) {
+  const rows = read.status === "fulfilled" ? calculation(read.value)?.aggregates : undefined;
+  return Array.isArray(rows) ? { rows, full: rows.length >= GROUP_LIMIT } : undefined;
 }
 
 function exceptionSamples(events: TelemetryEvent[] | undefined): ExceptionSample[] {
@@ -208,22 +249,33 @@ function exceptionSamples(events: TelemetryEvent[] | undefined): ExceptionSample
   });
 }
 
-export async function readLogScope(
-  client: CloudflareClient,
-  window: ReadWindow,
-): Promise<Pick<Breakdown, "paths" | "statuses" | "exceptions" | "versions" | "missing">> {
-  const [pathRead, eventRead] = await Promise.allSettled([
+/** What the Logs scope read, and which of its breakdowns may be cut short at the group limit. */
+export type LogScope = Pick<Breakdown, "paths" | "statuses" | "exceptions" | "versions" | "missing"> & {
+  truncated: ("paths" | "statuses")[];
+};
+
+export async function readLogScope(client: CloudflareClient, window: ReadWindow): Promise<LogScope> {
+  const reads = await Promise.allSettled([
     client.telemetry<TelemetryQueryResponse>("query", pathsBody(window)),
+    client.telemetry<TelemetryQueryResponse>("query", statusesBody(window)),
     client.telemetry<TelemetryQueryResponse>("query", exceptionsBody(window)),
   ]);
-  if (pathRead.status === "rejected" && eventRead.status === "rejected") throw pathRead.reason;
-  const aggregates = pathRead.status === "fulfilled" ? calculation(pathRead.value)?.aggregates : undefined;
+  const [pathRead, statusRead, eventRead] = reads;
+  if (reads.every((read) => read.status === "rejected")) throw (pathRead as PromiseRejectedResult).reason;
+  const byPath = aggregatesOf(pathRead);
+  const byStatus = aggregatesOf(statusRead);
   const events = eventRead.status === "fulfilled" ? eventRead.value?.result?.events?.events : undefined;
-  const { paths, statuses } = pathStats(aggregates);
+  const paths = byPath ? pathStats(byPath.rows) : [];
+  // The status query's totals; without it, the paths' only when they weren't cut short.
+  const statusSource = byStatus ?? (byPath && !byPath.full ? byPath : undefined);
+  const statuses = statusSource ? statusTotals(statusSource.rows) : [];
   const missing: MissingPart[] = [];
-  if (!Array.isArray(aggregates) || (aggregates.length && !paths.length)) missing.push("paths");
-  if (!Array.isArray(aggregates) || (aggregates.length && !statuses.length)) missing.push("statuses");
+  if (!byPath || (byPath.rows.length && !paths.length)) missing.push("paths");
+  if (!statusSource || (statusSource.rows.length && !statuses.length)) missing.push("statuses");
   if (!Array.isArray(events)) missing.push("exceptions");
+  const truncated: LogScope["truncated"] = [];
+  if (byPath?.full && paths.length) truncated.push("paths");
+  if (statusSource?.full && statuses.length) truncated.push("statuses");
   // Sampled exception events can name a version but cannot supply version traffic totals.
-  return { paths, statuses, exceptions: exceptionSamples(events), versions: [], missing };
+  return { paths, statuses, exceptions: exceptionSamples(events), versions: [], missing, truncated };
 }
