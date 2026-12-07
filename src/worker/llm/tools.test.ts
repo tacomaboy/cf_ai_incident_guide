@@ -1,0 +1,243 @@
+import { describe, expect, it, vi } from "vitest";
+import { blankIncident, type Incident, type SuspectedChange } from "../../shared/incident";
+import type { PendingProposal } from "../../shared/pending";
+import type { JudgeOutcome } from "./judge";
+import { recordTools, type RecordAccess, type ToolContext } from "./tools";
+
+const AT = "2026-12-05T10:05:00.000Z";
+const OPTIONS = { toolCallId: "test-call", messages: [], context: {} };
+const suspect: SuspectedChange = {
+  source: "github", where: "acme/checkout", kind: "pr", ref: "PR #48", title: "Lower the timeout",
+  url: "https://github.com/acme/checkout/pull/48", at: "2026-12-05T09:58:00.000Z",
+  score: 0.5, reason: "Landed before the outage", status: "suspected",
+};
+
+function setup(overrides: Partial<ToolContext> = {}) {
+  const before = { ...blankIncident("inc", new Date("2026-12-05T10:00:00Z")), suspectedChanges: [suspect] };
+  let current: Incident = before;
+  const record = {
+    read: () => current,
+    write: vi.fn(async (next: Incident) => { current = next; }),
+    requestChangeScan: () => { throw new Error("Unexpected change scan"); },
+    requestMetricsCheck: () => { throw new Error("Unexpected metrics check"); },
+  } satisfies RecordAccess;
+  const context: ToolContext = {
+    source: "web",
+    author: "Sam",
+    now: () => new Date(AT),
+    mayResolve: false,
+    severitiesStated: [],
+    mayAssignRole: () => false,
+    suspectDecision: () => null,
+    statusesStated: [],
+    mayAddActionItem: false,
+    impactStated: false,
+    timeStated: () => false,
+    ...overrides,
+  };
+  return { before, record, tools: recordTools(record, context) };
+}
+
+type Tools = ReturnType<typeof recordTools>;
+type HeldCase = {
+  tool: PendingProposal["tool"];
+  run: (tools: Tools) => ReturnType<Tools["set_severity"]["execute"]>;
+  input: PendingProposal["input"];
+  summary: string;
+  basis: string | null;
+  applied: object;
+  refusal: string;
+  allowed: Partial<ToolContext>;
+};
+
+const severity = (tools: Tools) => tools.set_severity.execute({ severity: "SEV2" }, OPTIONS);
+const resolve = (tools: Tools) => tools.resolve_incident.execute({ at: null }, OPTIONS);
+const assign = (tools: Tools) => tools.assign_role.execute({ role: "ops", person: "Priya" }, OPTIONS);
+const mitigationAt = "2026-12-05T10:02:00.000Z";
+const mockJudge = (outcome: JudgeOutcome) => vi.fn<NonNullable<ToolContext["judge"]>>().mockResolvedValue(outcome);
+
+const heldCases: HeldCase[] = [
+  {
+    tool: "set_severity",
+    run: severity,
+    input: { severity: "SEV2" },
+    summary: "Set the severity to SEV2",
+    basis: "none",
+    applied: { severity: "SEV2" },
+    refusal: "Nobody has given a severity.",
+    allowed: { severitiesStated: ["SEV2"] },
+  },
+  {
+    tool: "set_status",
+    run: (tools) => tools.set_status.execute({ status: "monitoring", at: "2026-12-05T04:02:00-06:00" }, OPTIONS),
+    input: { status: "monitoring", at: mitigationAt },
+    summary: "Move the status to monitoring",
+    basis: "investigating",
+    applied: { status: "monitoring", mitigatedAt: mitigationAt },
+    refusal: "Nobody said a fix, rollback or mitigation is in place.",
+    allowed: { statusesStated: ["monitoring"] },
+  },
+  {
+    tool: "add_action_item",
+    run: (tools) => tools.add_action_item.execute({ text: " Add  checkout alert ", owner: " Priya " }, OPTIONS),
+    input: { text: "Add checkout alert", owner: "Priya" },
+    summary: 'Add the action item "Add checkout alert" for Priya',
+    basis: null,
+    applied: { actionItems: [{ text: "Add checkout alert", owner: "Priya", done: false }] },
+    refusal: "Nobody named follow-up work.",
+    allowed: { mayAddActionItem: true },
+  },
+  {
+    tool: "mark_suspect",
+    run: (tools) => tools.mark_suspect.execute({ change: suspect.ref, status: "confirmed" }, OPTIONS),
+    input: { change: suspect.ref, url: suspect.url, status: "confirmed" },
+    summary: "Confirm PR #48 as a cause",
+    basis: "suspected",
+    applied: { suspectedChanges: [{ url: suspect.url, status: "confirmed", decidedAt: AT, decidedBy: "Sam" }] },
+    refusal: "Nobody said PR #48 is a cause.",
+    allowed: { suspectDecision: () => "confirmed" },
+  },
+  {
+    tool: "resolve_incident",
+    run: resolve,
+    input: { at: null },
+    summary: "Resolve the incident",
+    basis: "investigating",
+    applied: { status: "resolved", resolvedAt: AT },
+    refusal: "The user hasn't asked to resolve the incident.",
+    allowed: { mayResolve: true },
+  },
+];
+
+describe.each(heldCases)("$tool", ({ tool, run, input, summary, basis, applied, refusal, allowed }) => {
+  it("applies the change when the judge says apply", async () => {
+    const judge = mockJudge("apply");
+    const { record, tools } = setup({ judge });
+
+    expect(await run(tools)).toMatchObject({ ok: true });
+
+    expect(judge).toHaveBeenCalledExactlyOnceWith({ tool, change: summary });
+    expect(record.read()).toMatchObject({ ...applied, pendingChanges: [] });
+  });
+
+  it("holds the validated proposal when the judge says confirm", async () => {
+    const judge = mockJudge("confirm");
+    const { before, record, tools } = setup({ judge });
+
+    const result = await run(tools);
+
+    expect(judge).toHaveBeenCalledExactlyOnceWith({ tool, change: summary });
+    const { pendingChanges, ...unchanged } = record.read();
+    expect({ ...unchanged, pendingChanges: [] }).toEqual(before);
+    expect(pendingChanges).toEqual([{
+      id: expect.any(String), tool, input, summary, basis, at: AT, source: "web", author: "Sam",
+    }]);
+    expect(result).toEqual({
+      ok: false,
+      error: expect.stringContaining("Confirm button"),
+      awaiting: { id: pendingChanges[0]!.id, summary },
+    });
+    expect(result).not.toMatchObject({ error: expect.stringContaining("@Incident Guide confirm") });
+  });
+
+  it.each(["ask", "no judge"] as const)("refuses and leaves the record alone with %s", async (mode) => {
+    const judge = mode === "ask" ? mockJudge("ask") : undefined;
+    const { before, record, tools } = setup({ judge });
+
+    expect(await run(tools)).toEqual({ ok: false, error: expect.stringContaining(refusal) });
+
+    if (judge) expect(judge).toHaveBeenCalledExactlyOnceWith({ tool, change: summary });
+    expect(record.read()).toEqual(before);
+    expect(record.write).not.toHaveBeenCalled();
+  });
+
+  it("bypasses the judge when the wording rule allows the change", async () => {
+    const judge = mockJudge("ask");
+    const { record, tools } = setup({ ...allowed, judge });
+
+    expect(await run(tools)).toMatchObject({ ok: true });
+
+    expect(judge).not.toHaveBeenCalled();
+    expect(record.read()).toMatchObject({ ...applied, pendingChanges: [] });
+  });
+});
+
+describe("assign_role", () => {
+  const change = { tool: "assign_role", change: "Give the ops role to Priya" };
+  const proposed = { roles: {}, proposedRoles: { ops: { person: "Priya", at: AT } }, pendingChanges: [] };
+
+  it.each(["apply", "confirm"] as const)("proposes the role when the judge says %s", async (outcome) => {
+    const judge = mockJudge(outcome);
+    const { record, tools } = setup({ judge });
+
+    expect(await assign(tools)).toMatchObject({ ok: true });
+
+    expect(judge).toHaveBeenCalledExactlyOnceWith(change);
+    expect(record.read().roles).toEqual({});
+    expect(record.read()).toMatchObject(proposed);
+  });
+
+  it.each(["ask", "no judge"] as const)("refuses to propose the role with %s", async (mode) => {
+    const judge = mode === "ask" ? mockJudge("ask") : undefined;
+    const { before, record, tools } = setup({ judge });
+
+    expect(await assign(tools)).toEqual({ ok: false, error: expect.stringContaining("Nobody said Priya holds the ops role.") });
+
+    if (judge) expect(judge).toHaveBeenCalledExactlyOnceWith(change);
+    expect(record.read()).toEqual(before);
+    expect(record.write).not.toHaveBeenCalled();
+  });
+
+  it("proposes the role without judging when the wording rule allows it", async () => {
+    const judge = mockJudge("ask");
+    const { record, tools } = setup({ judge, mayAssignRole: (role, person) => role === "ops" && person === "Priya" });
+
+    expect(await assign(tools)).toMatchObject({ ok: true });
+
+    expect(judge).not.toHaveBeenCalled();
+    expect(record.read().roles).toEqual({});
+    expect(record.read()).toMatchObject(proposed);
+  });
+});
+
+it("offers the Slack confirmation command for a held change with a thread", async () => {
+  const threadTs = "1764770000.000001";
+  const { record, tools } = setup({ source: "slack", threadTs, judge: mockJudge("confirm") });
+
+  expect(await severity(tools)).toMatchObject({ ok: false, error: expect.stringContaining("@Incident Guide confirm") });
+  expect(record.read().pendingChanges).toMatchObject([{ source: "slack", threadTs }]);
+});
+
+describe.each(["apply", "confirm"] as const)("record updates while the judge is deciding (%s)", (outcome) => {
+  it("reports an already-set severity without applying or holding it again", async () => {
+    const judge = vi.fn<NonNullable<ToolContext["judge"]>>(async () => {
+      await Promise.resolve();
+      await record.write({ ...record.read(), severity: "SEV2" });
+      return outcome;
+    });
+    const { record, tools } = setup({ judge });
+
+    expect(await severity(tools)).toEqual({ ok: true, message: "Severity was already SEV2." });
+
+    expect(judge).toHaveBeenCalledOnce();
+    expect(record.write).toHaveBeenCalledOnce();
+    expect(record.read()).toMatchObject({ severity: "SEV2", timeline: [], pendingChanges: [] });
+  });
+
+  it("reports an already-resolved incident without resolving it twice", async () => {
+    const resolvedAt = "2026-12-05T10:04:30.000Z";
+    const timeline = [{ kind: "status", source: "slack", text: "Incident resolved.", at: resolvedAt }] as const;
+    const judge = vi.fn<NonNullable<ToolContext["judge"]>>(async () => {
+      await Promise.resolve();
+      await record.write({ ...record.read(), status: "resolved", resolvedAt, timeline: [...timeline] });
+      return outcome;
+    });
+    const { record, tools } = setup({ judge });
+
+    expect(await resolve(tools)).toEqual({ ok: true, message: "The incident was already resolved." });
+
+    expect(judge).toHaveBeenCalledOnce();
+    expect(record.write).toHaveBeenCalledOnce();
+    expect(record.read()).toMatchObject({ status: "resolved", resolvedAt, timeline, pendingChanges: [] });
+  });
+});

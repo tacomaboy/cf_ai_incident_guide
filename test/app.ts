@@ -2,7 +2,10 @@ import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { vi } from "vitest";
-import type { ActivityItem, Incident, IncidentSnapshot, SuspectedChange } from "../src/shared/incident";
+import type { ActivityItem, Incident, IncidentSnapshot, Severity, SuspectedChange } from "../src/shared/incident";
+import type { IncidentAgent } from "../src/worker/agents/incident-agent";
+import type { InboundEvent } from "../src/worker/channels/types";
+import { TEST_CHANNEL_SECRETS } from "./secrets";
 
 /**
  * The web app's requests, made to the Worker the way the browser makes them. Each test uses its
@@ -215,6 +218,37 @@ export function sampleSuspects(startedAt: string): SuspectedChange[] {
 /** The incident's agent, for reaching inside it with runInDurableObject. */
 export function agent(id: string) {
   return getAgentByName(env.IncidentAgent, id);
+}
+
+export async function setupSlack(severity: Severity | null = null) {
+  const id = newId();
+  const stub = await agent(id);
+  await runInDurableObject(stub, (instance) => {
+    instance.setState({
+      ...instance.state,
+      workspace: TEST_CHANNEL_SECRETS.CHANNELS_WORKSPACE,
+      startedAt: new Date(Date.now() - 60_000).toISOString(),
+      severity,
+      links: { slackChannelId: "CINCIDENT" },
+    });
+  });
+  return { id, stub };
+}
+
+export async function finishSlackBatch(stub: DurableObjectStub<IncidentAgent>) {
+  await runInDurableObject(stub, async (instance) => {
+    instance.sql`UPDATE slack_inbox SET received_at = ${Date.now() - 15_001}`;
+    await instance.processSlackBatch();
+  });
+}
+
+export function slack(index: number, text: string, mentioned = false, thread?: string): Extract<InboundEvent, { kind: "message" }> {
+  const ts = `1764770000.${String(index).padStart(6, "0")}`;
+  return {
+    kind: "message", id: `CINCIDENT:${ts}`, channel: "slack", source: "slack", at: new Date().toISOString(), author: "Sam",
+    text: mentioned ? `<@UGUIDE> ${text}` : text,
+    slack: { text, mentioned, threadTs: thread ?? ts },
+  };
 }
 
 /**
