@@ -307,6 +307,32 @@ describe("Slack judge", () => {
     expect(replies().at(-1)?.text).toContain("reported again after that message");
   });
 
+  it("won't confirm a held status once Jira reported the field after the time it takes effect", async () => {
+    const { id, stub } = await setupSlack();
+    const replies = watchSlackReplies();
+    const now = Date.now();
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    const report = { ...jira, field: "status", value: "identified" } as const;
+    await stub.receiveInbound([{ ...report, id: "first:status", at: ago(50_000) }]);
+    const threadTs = "1764770000.000001";
+    await runInDurableObject(stub, (instance) => {
+      instance.setState({
+        ...instance.state,
+        pendingChanges: [{
+          id: "held", tool: "set_status", input: { status: "monitoring", at: ago(40_000) }, summary: "Move the status to monitoring",
+          at: ago(10_000), source: "slack", author: "Sam", threadTs, basis: "identified",
+        }],
+      });
+    });
+
+    await stub.receiveInbound([{ ...report, id: "again:status", at: ago(30_000) }]);
+    await stub.receiveInbound([slack(2, "confirm", true, threadTs)]);
+    await finishSlackBatch(stub);
+
+    expect(await record(id)).toMatchObject({ status: "identified", pendingChanges: [] });
+    expect(replies().at(-1)?.text).toContain("reported again after that message");
+  });
+
   it("answers confirmation in a thread with nothing waiting", async () => {
     const ai = fakeWorkersAI();
     const { stub } = await setupSlack();

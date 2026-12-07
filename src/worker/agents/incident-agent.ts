@@ -680,10 +680,12 @@ export class IncidentAgent extends Agent<Env, Incident> {
         this.notice(message);
         return { ok: true, message };
       }
-      // A Jira or Slack report of the field after the message, even one that only repeated the
-      // value, is newer than the held change: confirming it would undo that report.
+      // A Jira or Slack report of the field after the time the change takes effect (the time the
+      // message gave, or else the message's own), even one that only repeated the value, is newer
+      // than the held change: confirming it would undo that report.
       const field = entry.tool === "set_severity" ? "severity" : entry.tool === "set_status" || entry.tool === "resolve_incident" ? "status" : null;
-      if (field && !this.newerThanReports(field, Date.parse(entry.at))) {
+      const effective = (entry.tool === "set_status" || entry.tool === "resolve_incident") && entry.input.at ? entry.input.at : entry.at;
+      if (field && !this.newerThanReports(field, Date.parse(effective))) {
         await this.commit(withoutPending(this.state, entry.id));
         return { ok: false, error: `The ${field} was reported again after that message, so this change is out of date. Say it again if it still holds.` };
       }
