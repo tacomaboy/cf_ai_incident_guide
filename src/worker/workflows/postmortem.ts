@@ -1,5 +1,6 @@
 import { getAgentByName } from "agents";
 import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
+import type { Incident } from "../../shared/incident";
 import { proposeActions, writeAnalysis } from "../llm/workflow-prompts";
 import { assemblePostmortem, responseTimes } from "./postmortem-doc";
 import { errorMessage, TrackedWorkflow } from "./tracked";
@@ -16,7 +17,7 @@ export class PostmortemWorkflow extends TrackedWorkflow<PostmortemParams> {
   async run(_event: AgentWorkflowEvent<PostmortemParams>, step: AgentWorkflowStep) {
     // The record, after one final read of the impact from the Cloudflare metrics (#19). That read
     // never fails the postmortem: without it the draft keeps the impact the watch last measured.
-    const incident = await this.track(step, "snapshot", async () => {
+    const incident = await this.track<Incident>(step, "snapshot", async () => {
       const record = await this.agent.impactForPostmortem().catch(async (error: unknown) => {
         console.warn("the final impact read failed", errorMessage(error));
         return this.agent.recordForWorkflow();

@@ -1,0 +1,432 @@
+{
+  "1a3872d9a5d3f76d": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #51",
+      "title": "Add automatic rollback on failed health probes",
+      "url": "https://github.com/acme/checkout/pull/51"
+    }
+  ],
+  "2617c80d35e6e6bc": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "deploy 41a0000",
+      "title": "Deployed version 41 of acme-checkout",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "rollback 41a0000",
+      "title": "Rolled back acme-checkout to version 41",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#42de0000"
+    },
+    {
+      "source": "cloudflare",
+      "where": "Cloudflare account",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "config",
+      "ref": "config d05a000",
+      "title": "Updated WAF custom rules",
+      "url": "https://dash.cloudflare.com/acct/audit-log#d05a0000-0000-4000-8000-000000000001"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "deploy 4123456",
+      "title": "Deployed version 40 of acme-checkout",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000-40"
+    }
+  ],
+  "28d95d52d4ee0f15": [
+    {
+      "source": "github",
+      "where": "acme/tag-service",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/tag-service/pull/48"
+    }
+  ],
+  "3f218dc44f0f192d": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "rollback 41a0000",
+      "title": "Rolled back acme-checkout to version 41",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#42de0000"
+    }
+  ],
+  "4b262c4ee63c9b83": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #4",
+      "title": "Retry once",
+      "url": "https://github.com/acme/checkout/pull/4"
+    }
+  ],
+  "512a8cd55250e87f": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48",
+      "aliases": [
+        "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+      ]
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "deploy 41a0000",
+      "title": "Deployed version 41 of acme-checkout",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    }
+  ],
+  "6e91be0ca52f3853": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "cloudflare",
+      "where": "release-api",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "config",
+      "ref": "config e07b000",
+      "title": "Updated WAF custom rules",
+      "url": "https://dash.cloudflare.com/acct/audit-log#d05a0000-0000-4000-8000-000000000001-e07b"
+    },
+    {
+      "source": "cloudflare",
+      "where": "release-api",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "deploy 41a0000",
+      "title": "Deployed version 41 of acme-checkout",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+    }
+  ],
+  "adf4ba6ec321f899": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/platform",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "Route checkout traffic through the new gateway",
+      "url": "https://github.com/acme/platform/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    }
+  ],
+  "df95f5eb1cf8b1db": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "deploy 41a0000",
+      "title": "Deployed version 41 of acme-checkout",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+    }
+  ],
+  "ec67a717d3638aed": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    },
+    {
+      "source": "cloudflare",
+      "where": "acme-checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "rollback 41a0000",
+      "title": "Rolled back acme-checkout to version 41",
+      "url": "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#42de0000"
+    }
+  ],
+  "edb6755073574252": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48",
+      "aliases": [
+        "https://dash.cloudflare.com/acct/workers/services/view/acme-checkout/production/deployments#41de0000"
+      ]
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    }
+  ],
+  "eee0c55e7181ae2e": [
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #48",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/checkout/pull/48"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "commit",
+      "ref": "commit 3f9a2c1",
+      "title": "Add cart item count to /health",
+      "url": "https://github.com/acme/checkout/commit/3f9a2c1d4e5f60718293a4b5c6d7e8f901234567"
+    },
+    {
+      "source": "github",
+      "where": "acme/checkout",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "release",
+      "ref": "v1.8.0",
+      "title": "Cart and pricing updates",
+      "url": "https://github.com/acme/checkout/releases/tag/v1.8.0"
+    }
+  ],
+  "f143c724ffd6d721": [
+    {
+      "source": "github",
+      "where": "acme/rollback-svc",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #9",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/rollback-svc/pull/9"
+    }
+  ],
+  "f2f54996c9f55ad6": [
+    {
+      "source": "github",
+      "where": "acme/confirm-api",
+      "at": "2026-12-05T10:00:00.000Z",
+      "score": 0.5,
+      "reason": "",
+      "status": "suspected",
+      "kind": "deploy",
+      "ref": "PR #7",
+      "title": "checkout: lower payment provider timeout to 2s",
+      "url": "https://github.com/acme/confirm-api/pull/7"
+    }
+  ]
+}

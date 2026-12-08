@@ -38,6 +38,21 @@ describe("incidentPromptContext", () => {
     const outdated = change("acme/platform", "PR #48", "https://github.com/acme/platform/pull/48", { outdated: true });
     expect(refsShown([checkout48, outdated])).toEqual(["acme/checkout PR #48"]);
   });
+
+  it("lists only live changes under changesAwaitingConfirmation", () => {
+    const at = "2026-12-05T10:05:00.000Z";
+    const record: Incident = {
+      ...incident,
+      severity: "SEV1",
+      pendingChanges: [
+        { id: "stale", tool: "set_severity", input: { severity: "SEV2" }, summary: "Set the severity to SEV2", basis: "none", at, source: "web" },
+        { id: "live", tool: "set_status", input: { status: "monitoring", at: null }, summary: "Move the status to monitoring", basis: "investigating", at, source: "web" },
+      ],
+    };
+    const context = incidentPromptContext(record, new Date(at), "UTC");
+    const shown = JSON.parse(context.slice(context.indexOf("{"))) as { changesAwaitingConfirmation: string[] };
+    expect(shown.changesAwaitingConfirmation).toEqual(["Move the status to monitoring"]);
+  });
 });
 
 describe("the Cloudflare metrics in the prompt (#19)", () => {

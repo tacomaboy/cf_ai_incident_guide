@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ChannelHealth, Incident, Job, JobStep, Role } from "../shared/incident";
+import type { ChannelHealth, Incident, IncidentSnapshot, Job, JobStep, Role } from "../shared/incident";
 import { isNamed } from "../shared/roles";
 import { formatTime, formatDateTime } from "./api";
 import { Markdown } from "./Markdown";
@@ -97,7 +97,7 @@ function RetryOpening({ retry }: { retry: () => Promise<string | null> }) {
  * Who holds a role, and anyone the Guide has asked to confirm it (#37). The person a proposal
  * names gets Confirm and Reject; everyone else sees that it is waiting.
  */
-function RoleFact({ label, role, incident, decider }: { label: string; role: Role; incident: Incident; decider?: RoleDecider }) {
+function RoleFact({ label, role, incident, decider }: { label: string; role: Role; incident: Pick<Incident, "roles" | "proposedRoles">; decider?: RoleDecider }) {
   const holder = incident.roles[role];
   const proposal = (incident.proposedRoles ?? {})[role];
   const mine = proposal !== undefined && decider !== undefined && isNamed(proposal.person, decider.name);
@@ -128,7 +128,7 @@ export function RecordPanel({
   suspectDecider,
   onRetryOpening,
 }: {
-  incident: Incident;
+  incident: IncidentSnapshot["state"];
   channels?: ChannelHealth[];
   decider?: RoleDecider;
   suspectDecider?: SuspectDecider;

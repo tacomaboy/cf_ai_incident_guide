@@ -1,27 +1,40 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ROLES, type Alerts, type ChannelHealth, type Incident } from "../shared/incident";
+import { ROLES, type Alerts, type ChannelHealth, type Incident, type Source } from "../shared/incident";
 import { ROLE_PHRASES, isNamed } from "../shared/roles";
 import { retryChannel } from "./api";
+import { PendingDecisionButtons, type PendingDecider } from "./PendingDecision";
 import { RoleDecisionButtons, type RoleDecider } from "./RoleConfirm";
+
+const PENDING_LOCATIONS: Record<Source, string> = {
+  web: "in the chat",
+  slack: "in Slack",
+  jira: "in Jira",
+  github: "in GitHub",
+  cloudflare: "in Cloudflare",
+  guide: "from the Guide",
+};
 
 /**
  * One bar at the top of the incident page for whatever needs attention right now: a status
- * update that is due, nobody running the incident, or a role this page's person was named for and
- * hasn't confirmed (#37), or a channel such as Jira that stopped taking updates (#14). It shows while the alert holds and is gone the moment it doesn't (the
- * record clears it for every open browser); nothing goes to the feed.
+ * update that is due, nobody running the incident, a role or record change waiting for confirmation,
+ * or a channel that stopped taking updates. The record clears each alert for every open browser.
  */
 export function AlertBar({
   incidentId,
   alerts,
   proposedRoles = {},
+  pendingChanges = [],
   channels = [],
   decider,
+  pendingDecider,
 }: {
   incidentId: string;
   alerts: Alerts;
   proposedRoles?: Incident["proposedRoles"];
+  pendingChanges?: Incident["pendingChanges"];
   channels?: ChannelHealth[];
   decider?: RoleDecider;
+  pendingDecider?: PendingDecider;
 }) {
   const now = useNow(15_000);
   const items: {
@@ -46,6 +59,20 @@ export function AlertBar({
       hint: "The Guide was told you are. Confirm it, or reject it if that's wrong.",
       urgent: false,
       actions: <RoleDecisionButtons role={role} decider={decider} />,
+    });
+  }
+
+  for (const change of pendingChanges) {
+    const minutes = minutesSince(change.at, now);
+    const message = change.author ? `${change.author}'s message` : "a message";
+    items.push({
+      key: `pending-${change.id}`,
+      title: `${change.summary}?`,
+      since: change.at,
+      elapsed: minutes < 1 ? "just now" : `said ${formatMinutes(minutes)} ago`,
+      hint: `From ${message} ${PENDING_LOCATIONS[change.source]}. Confirm to make this change.`,
+      urgent: false,
+      actions: pendingDecider && <PendingDecisionButtons id={change.id} decider={pendingDecider} />,
     });
   }
 

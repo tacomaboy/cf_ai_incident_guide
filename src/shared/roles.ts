@@ -74,6 +74,14 @@ export function proposeRole(
   const phrase = ROLE_PHRASES[role];
   const holder = incident.roles[role];
   const waiting = incident.proposedRoles[role];
+  // A message read late (a delayed Slack batch, or a slow chat turn) doesn't undo a newer proposal.
+  if (waiting && !samePerson(waiting.person, person) && Date.parse(waiting.at) > Date.parse(at)) {
+    return {
+      ok: false,
+      status: 409,
+      error: `A newer message asked ${waiting.person} to confirm they're ${phrase}, and that still waits for them. Don't propose ${person} for it.`,
+    };
+  }
   if (holder && samePerson(holder, person)) {
     // Saying the holder holds it settles the role: a proposal for someone else is withdrawn.
     if (!waiting) return { ok: true, incident, message: `${holder} is already ${phrase}.` };

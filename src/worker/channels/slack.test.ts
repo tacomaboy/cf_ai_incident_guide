@@ -167,7 +167,7 @@ describe("real Slack channel", () => {
     }, { id: 2, attempt: 1 });
     const reply = { type: "channel_reply", text: "**Recovered**", threadTs: "1234.000100" } as const;
     await expect(adapter.deliver(linked, reply, { id: 3, attempt: 1 })).rejects.toThrow("accepted");
-    await adapter.deliver(linked, reply, { id: 3, attempt: 2 });
+    await expect(adapter.deliver(linked, reply, { id: 3, attempt: 2 })).resolves.toEqual({ postedTs: "1234.123456" });
     expect(calls.map(({ method }) => method)).toEqual([
       "chat.postMessage", "chat.postMessage", "chat.postMessage", "conversations.replies",
     ]);
@@ -190,7 +190,7 @@ describe("real Slack channel", () => {
     const linked = { ...incident, links: { slackChannelId: channel.id } };
     const reply = { type: "channel_reply", text: "Recovered", threadTs: "1234.000100" } as const;
     await expect(adapter.deliver(linked, reply, { id: 9, attempt: 1 })).rejects.toThrow("internal_error");
-    await adapter.deliver(linked, reply, { id: 9, attempt: 2 });
+    await expect(adapter.deliver(linked, reply, { id: 9, attempt: 2 })).resolves.toEqual({ postedTs: "1234.123456" });
     const posts = calls.filter(({ method }) => method === "chat.postMessage");
     expect(posts).toHaveLength(2);
     expect(posts[1]?.args).toEqual(posts[0]?.args);
@@ -201,7 +201,7 @@ describe("real Slack channel", () => {
     const adapter = slackOutbound(TOKEN);
     const linked = { ...incident, links: { slackChannelId: channel.id } };
     await expect(adapter.deliver(linked, { type: "channel_reply", text: "Recovered", threadTs: "1234.000100" }, { id: 9, attempt: 1 })).resolves.toBeUndefined();
-    await expect(adapter.deliver(linked, { type: "status_changed", from: "investigating", to: "monitoring" }, { id: 10, attempt: 1 })).resolves.toBeUndefined();
+    await expect(adapter.deliver(linked, { type: "status_changed", from: "investigating", to: "monitoring" }, { id: 10, attempt: 1 })).resolves.toEqual({ postedTs: "1234.123456" });
   });
 });
 

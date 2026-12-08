@@ -42,9 +42,11 @@ export class Outbox {
 
   constructor(private readonly sql: Sql) {}
 
-  add(channel: string, event: OutboxEvent, now: number): void {
+  add(channel: string, event: OutboxEvent, now: number): number {
     this.ensure();
-    this.sql`INSERT INTO outbox (channel, event, next_at) VALUES (${channel}, ${JSON.stringify(event)}, ${now})`;
+    const [row] = this.sql`INSERT INTO outbox (channel, event, next_at)
+      VALUES (${channel}, ${JSON.stringify(event)}, ${now}) RETURNING id` as { id: number }[];
+    return row!.id;
   }
 
   /** The channel's oldest undelivered row: the only one that may be sent next. */
@@ -170,6 +172,13 @@ export class FieldChangeTimes {
       this.sql`INSERT INTO inbound_field_at (field, at) VALUES (${field}, ${at})
                ON CONFLICT (field) DO UPDATE SET at = MAX(at, excluded.at)`;
     }
+    return row?.at;
+  }
+
+  /** The newest time noted for the field, without noting one. */
+  latest(field: string): number | undefined {
+    this.ensure();
+    const [row] = this.sql`SELECT at FROM inbound_field_at WHERE field = ${field}` as { at: number }[];
     return row?.at;
   }
 

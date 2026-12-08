@@ -75,6 +75,7 @@ export function slackEvents(payload: Record<string, unknown>, botUser = authoriz
       slack: {
         text: (tag ? message.replaceAll(tag, "") : message).trim(),
         mentioned,
+        ts,
         threadTs: text(event.thread_ts) || ts,
         ...(user ? { userId: user } : {}),
       },

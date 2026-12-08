@@ -27,6 +27,7 @@ export const slack: ChannelDefinition = {
 };
 
 const READ = { read: true };
+export const SLACK_MESSAGE_LIMIT = 3000;
 
 type Page = { response_metadata?: { next_cursor?: string } };
 type Conversation = {
@@ -101,8 +102,8 @@ export function slackOutbound(token: string, responderEmails = ""): ChannelAdapt
       const key = await messageKey(incident.id, `delivery-${delivery.id}`);
       const thread = event.type === "channel_reply" ? event.threadTs : undefined;
       try {
-        if (delivery.attempt > 1 && (await findMessage(token, channel, key, thread))) return;
-        await postMessage(token, channel, key, message, thread);
+        const existing = delivery.attempt > 1 ? await findMessage(token, channel, key, thread) : undefined;
+        return { postedTs: existing ?? await postMessage(token, channel, key, message, thread) };
       } catch (error) {
         // The original message may have been deleted while the Guide was preparing the reply.
         if (thread && error instanceof SlackApiError && ["cannot_reply_to_message", "thread_not_found"].includes(error.code)) return;
@@ -190,7 +191,7 @@ async function findMessage(token: string, channel: string, key: string, thread?:
 }
 
 async function postMessage(token: string, channel: string, key: string, message: string, thread?: string): Promise<string> {
-  const text = shorten(message, 3000);
+  const text = shorten(message, SLACK_MESSAGE_LIMIT);
   const { ts } = await slackApi<{ ts: string }>(token, "chat.postMessage", {
     channel,
     text,
@@ -261,7 +262,7 @@ function suspectLink(change: SuspectedChange): string {
   return link(change.url, label) ?? escapeSlack(unlinkable(label));
 }
 
-function slackMarkdown(markdown: string): string {
+export function slackMarkdown(markdown: string): string {
   return escapeSlack(markdown).replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/^#{1,6} (.+)$/gm, "*$1*");
 }
 

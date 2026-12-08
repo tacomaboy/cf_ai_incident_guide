@@ -1,44 +1,9 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Severity } from "../src/shared/incident";
-import type { IncidentAgent } from "../src/worker/agents/incident-agent";
-import type { InboundEvent } from "../src/worker/channels/types";
-import { agent, feed, newId, record, request, sampleSuspects, settled, settleSuspect } from "./app";
+import { feed, finishSlackBatch, record, request, sampleSuspects, settled, settleSuspect, setupSlack as setup, slack } from "./app";
 import { fakeWorkersAI } from "./fake-ai";
-import { TEST_CHANNEL_SECRETS } from "./secrets";
 
 afterEach(() => vi.restoreAllMocks());
-
-async function setup(severity: Severity | null = null) {
-  const id = newId();
-  const stub = await agent(id);
-  await runInDurableObject(stub, (instance) => {
-    instance.setState({
-      ...instance.state,
-      workspace: TEST_CHANNEL_SECRETS.CHANNELS_WORKSPACE,
-      startedAt: new Date(Date.now() - 60_000).toISOString(),
-      severity,
-      links: { slackChannelId: "CINCIDENT" },
-    });
-  });
-  return { id, stub };
-}
-
-async function finishSlackBatch(stub: DurableObjectStub<IncidentAgent>) {
-  await runInDurableObject(stub, async (instance) => {
-    instance.sql`UPDATE slack_inbox SET received_at = ${Date.now() - 15_001}`;
-    await instance.processSlackBatch();
-  });
-}
-
-function slack(index: number, text: string, mentioned = false): Extract<InboundEvent, { kind: "message" }> {
-  const threadTs = `1764770000.${String(index).padStart(6, "0")}`;
-  return {
-    kind: "message", id: `CINCIDENT:${threadTs}`, channel: "slack", source: "slack", at: new Date().toISOString(), author: "Sam",
-    text: mentioned ? `<@UGUIDE> ${text}` : text,
-    slack: { text, mentioned, threadTs },
-  };
-}
 
 async function readThrough(reader: ReadableStreamDefaultReader<string>, expected: string) {
   let text = "";
@@ -318,7 +283,7 @@ describe("Slack listening", () => {
 
     it("lets a later message in the same batch win over an older command", async () => {
       fakeWorkersAI([{ text: JSON.stringify({
-        changes: [{ message: 0, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
+        changes: [{ message: 1, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
         replies: [],
       }) }]);
       const { id, stub } = await withSuspects();
@@ -327,7 +292,7 @@ describe("Slack listening", () => {
       await runInDurableObject(stub, (instance) => instance.processSlackBatch());
 
       expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "ruled_out", decidedBy: "Sam" });
-      expect(await feed(id)).toContain("guide: A newer decision stands: PR #48 was ruled out by Sam after this message.");
+      expect(await feed(id)).toContain("notice: Sam confirmed PR #48 as a cause.");
     });
 
     it("keeps a change put back on the list over a delayed extraction from before", async () => {

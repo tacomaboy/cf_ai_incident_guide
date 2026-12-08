@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ActivityEvent, ActivityItem, ChannelHealth, Incident, RecordEvent } from "../shared/incident";
+import type { ActivityEvent, ActivityItem, ChannelHealth, RecordEvent } from "../shared/incident";
 import { agentPath } from "./api";
 
 export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "deleted";
@@ -12,7 +12,7 @@ export type StreamState = "connecting" | "live" | "reconnecting" | "paused" | "d
  *   asking for everything after the last item it has with ?after=.
  */
 export function useIncidentStream(id: string) {
-  const [incident, setIncident] = useState<Incident | null>(null);
+  const [incident, setIncident] = useState<RecordEvent["state"] | null>(null);
   const [channels, setChannels] = useState<ChannelHealth[]>([]);
   const [requestedResponders, setRequestedResponders] = useState<string[]>([]);
   const [feed, setFeed] = useState<ActivityItem[]>([]);

@@ -96,9 +96,10 @@ export interface ChannelAdapter {
   };
   /**
    * Delivers one event in this channel's own format. Throwing means "try again later": the outbox
-   * retries with backoff, in order, and parks the channel after repeated failures.
+   * retries with backoff, in order, and parks the channel after repeated failures. Slack returns
+   * the timestamp of the message that was posted.
    */
-  deliver(incident: Incident, event: IncidentEvent, delivery: Delivery): Promise<void>;
+  deliver(incident: Incident, event: IncidentEvent, delivery: Delivery): Promise<void | { postedTs?: string }>;
 }
 
 /**
@@ -120,7 +121,7 @@ export type InboundEvent = {
   /** Written by the Guide's own bot or integration user: ignored, so nothing echoes back. */
   self?: boolean;
 } & (
-  | { kind: "message"; text: string; slack?: { text: string; mentioned: boolean; threadTs: string; userId?: string } }
+  | { kind: "message"; text: string; slack?: { text: string; mentioned: boolean; threadTs: string; ts?: string; userId?: string } }
   | { kind: "field"; field: "status"; value: Status }
   | { kind: "field"; field: "severity"; value: Severity }
   | { kind: "field"; field: "assignee"; value: JiraAssignee | null }
