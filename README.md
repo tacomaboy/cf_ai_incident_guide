@@ -146,7 +146,7 @@ The React app is served by the same Worker as [static assets](https://developers
 | `src/worker/deletion.ts` | Deleting an incident or a whole workspace |
 | `src/worker/limits.ts` | Rate limits for the routes that spend Workers AI, for opening incidents, and for decisions every channel hears about |
 | `.github/workflows/ci.yml` | CI: typecheck, tests and build on every PR, deploy on every push to `main` |
-| `docs/demo-setup.md`, `docs/slack-app-manifest.yaml` | Setting up the demo Slack workspace, Jira site, GitHub token and Cloudflare read token, and the Slack app's manifest |
+| `docs/demo-setup.md`, `docs/slack-app-manifest.yaml` | Setting up the demo Slack workspace, Jira site, GitHub token and Cloudflare read token, the demo checkout service with its traffic and fault, and the Slack app's manifest |
 | `scripts/check-channels.mjs` | `npm run check:channels`: checks the Slack and Jira setup |
 | `scripts/check-github.mjs` | `npm run check:github`: checks the GitHub token and repositories, reading only |
 | `scripts/check-cloudflare.mjs` | `npm run check:cloudflare`: checks the Cloudflare read token, account and Workers, reading only; its tests are `scripts/check-cloudflare.test.mjs` |

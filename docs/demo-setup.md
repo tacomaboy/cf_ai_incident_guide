@@ -1,4 +1,4 @@
-# Demo environment: Slack, Jira, GitHub (#18, #17) and Cloudflare (#19)
+# Demo environment: Slack, Jira, GitHub (#18, #17), Cloudflare (#19) and the demo service (#20)
 
 How to set up the Slack workspace and Jira site the demo runs against, and the read-only GitHub token it looks for recent changes with, so they can be rebuilt from scratch. Nothing here is committed: secrets go in `.dev.vars` for local development and `npx wrangler secret put NAME` for the deployed app. Every name is listed in [`.dev.vars.example`](../.dev.vars.example).
 
@@ -162,7 +162,7 @@ Until this is set up, and always for workspaces other than `CHANNELS_WORKSPACE`,
 
    For each mapped repository, the script reads every endpoint the Guide uses: the repository, one page each of commits, closed pull requests, releases and deployments, then a commit's files, a pull request's files and a deployment's statuses. It prints `ok` or `FIX` for each, with the permission GitHub says that endpoint needs (its `X-Accepted-GitHub-Permissions` header): Metadata, Contents, Pull requests or Deployments, each Read-only. It only sends GET requests, never a write, not even one meant to fail, and it never prints the token. Like `check:channels`, it reads `.dev.vars` (or `--vars <file>`), and with `--ask` it asks for the values instead.
 
-**Deployments.** A change that reached production is timed by its GitHub deployment. If the repository deploys without recording GitHub deployments, its changes are timed by when they merged. #20 deploys the demo repository from GitHub Actions with `environment: production`, so that GitHub records them.
+**Deployments.** A change that reached production is timed by its GitHub deployment. If the repository deploys without recording GitHub deployments, its changes are timed by when they merged. The demo repository (#20) deploys from a developer's machine and records no GitHub deployments, so its changes are timed by their commits, which land a minute or so before the deploy (section 10).
 
 ## 9. Cloudflare (#19)
 
@@ -172,10 +172,71 @@ The Guide reads Worker request and error counts, Workers Logs, deployments and a
 2. **Choose whether to include Workers Logs.** Try **Workers Observability: Read** if the token page offers it. The telemetry query API documents only an **Observability Write**-labelled permission. The Guide still sends only read queries. You decide whether to grant it. Without telemetry access, the path, HTTP status and exception breakdown is missing. Open the token's page to check its permissions, account scope and expiry.
 3. **Set the values.** Use the account token as `CLOUDFLARE_READ_TOKEN` and the account's 32-character ID as `CLOUDFLARE_READ_ACCOUNT_ID`. Set `CLOUDFLARE_WORKERS` to one Worker per service, such as `checkout=acme-checkout; payments=acme-payments`. Match the service names in the incident record. Put the values in your local `.dev.vars` or export them before running `npm run dev:channels`. For the deployed app, `npm run setup:channels` asks for all three after GitHub and uploads them in the same batch. Keep the Guide token separate from `CLOUDFLARE_API_TOKEN`, which CI uses to deploy and has broader permissions.
 4. **Check access and links.** Run `npm run check:cloudflare`. Add `-- --ask` to enter values in hidden prompts or `-- --vars <file>` to check another local file. Open the printed Metrics, Deployments and Logs links in the dashboard. Confirm they land on the right Worker. Check the account-wide links too.
-5. **Record the #20 demo.** After the fault and rollback, leave traffic running through 10 full recovery minutes and allow two more minutes for metrics to arrive. Use the actual fault and rollback timestamps, including their time zones.
+5. **Record the #20 demo.** Section 10 plays the fault. After the fault and rollback, leave traffic running through 10 full recovery minutes and allow two more minutes for metrics to arrive. Use the actual fault and rollback timestamps, including their time zones.
 
    ```sh
    npm run record:cloudflare -- --worker acme-checkout --fault <ISO> --rollback <ISO>
    ```
 
    Recording uses Workers Logs along with analytics and change history. The script writes the scrubbed fixture to `src/worker/signals/fixtures/checkout-5xx.json`. Review the fixture before committing it.
+
+## 10. The demo service (#20)
+
+The Guide needs a real problem to find, so the demo has its own service: `acme-checkout`, a small Worker in a private GitHub repository ([tacomaboy/acme-checkout](https://github.com/tacomaboy/acme-checkout)), a traffic generator that keeps requests flowing, and a fault that one command switches on and another switches off. Everything is committed in that repository, so it can be rebuilt on any Cloudflare account.
+
+**1. The service.** `GET /health`, `GET /cart?id=<cartId>` and `POST /checkout` (`{ "cartId": "..." }`). The checkout calls a simulated payment gateway with a 2 second timeout. The repository has an eight-commit history from three made-up authors, and Workers Logs is on (`observability` in `wrangler.jsonc`, with every request logged). To deploy it:
+
+```sh
+git clone https://github.com/tacomaboy/acme-checkout
+cd acme-checkout
+npm install
+npx wrangler login    # once
+npm run deploy
+```
+
+`npm run deploy` refuses to run with uncommitted changes. It tags the Worker version with the commit's 7-character hash (`workers/tag`) and uses the commit's subject as the message (`workers/message`). The Guide reads both to tie a deployment to the commit that shipped it. It doesn't use Workers Builds or GitHub Actions: a deploy from this machine is enough, and the tag does the matching. A GitHub deployment record isn't created either, so the Guide times each change by its commit instead of its deployment (see section 8).
+
+**2. Traffic.** `traffic/` is a second Worker, `acme-traffic`, on a one-minute Cron Trigger. Each run sends 25 requests through a service binding, spread over 50 seconds: 16 checkouts, 6 carts, 2 health checks and one stray 404. A few leave out their id, so the baseline has some 400s, and about 3% of checkouts are declined (402). That is about 36,000 requests a day, within Workers Free's 100,000 a day and 50 subrequests per invocation.
+
+```sh
+npm run traffic:on       # deploys acme-traffic with TRAFFIC=on
+npm run traffic:off      # deploys it with TRAFFIC=off: the cron still fires, and sends nothing
+npm run traffic:status
+```
+
+It is off unless you turn it on, so it only runs around demos. Switching it deploys `acme-traffic`, not `acme-checkout`, so the checkout Worker's deployment history holds only real changes. A freshly deployed Worker's `workers.dev` address can answer 404 for the first minute.
+
+**3. The fault.**
+
+```sh
+npm run demo:break
+npm run demo:fix
+```
+
+`demo:break` makes a real commit on `main` ("Lower the payment gateway timeout to 400 ms", by Alex Kim), pushes it and deploys it with the tag. The gateway's risk review takes 0.4 to 1.0 seconds for about 40% of orders, so about 40% of checkouts outlast the new timeout. The timeout isn't caught, so the invocation fails: Workers metrics count it as an error with outcome `exception`, and the log has an `event: "error"` line with the message `Payment gateway timed out after 400ms`. Cloudflare answers the caller with a 500.
+
+`demo:fix` refuses to run unless the deployed version is that commit. It runs `wrangler rollback` to the version before it, then pushes a revert of the commit, so the next `demo:break` starts from the original code. Either takes `-- --dry-run` to show what it would do without doing it.
+
+**4. Connect the Guide.** For the connected workspace:
+
+- `GITHUB_REPOSITORIES`: `checkout=tacomaboy/acme-checkout`, with a fine-grained token limited to that repository (section 8).
+- `CLOUDFLARE_WORKERS`: `checkout=acme-checkout`, with the read token from section 9.
+
+**5. Dashboard views the Guide links to.** Replace nothing: these redirect to your account.
+
+| View | URL |
+|---|---|
+| Metrics (requests, errors, CPU, per version) | https://dash.cloudflare.com/?to=/:account/workers/services/view/acme-checkout/production/metrics |
+| Deployments and versions | https://dash.cloudflare.com/?to=/:account/workers/services/view/acme-checkout/production/deployments |
+| Logs | https://dash.cloudflare.com/?to=/:account/workers/services/view/acme-checkout/production/observability/logs |
+| Audit log | https://dash.cloudflare.com/?to=/:account/audit-log |
+
+**6. Rehearsing it.**
+
+1. `npm run traffic:on` and let it run for at least 20 minutes before breaking anything. The Guide finds the onset by comparing against a baseline of 10 active minutes that end 5 minutes before the first error, so a shorter run can leave it with no onset. The first time, Cloudflare took about 10 minutes to start the new cron trigger, so allow for that too.
+2. `npm run demo:break`. Note the time it prints. About 40% of `/checkout` calls fail from the first request after the deploy, so the Worker's metrics and logs show the spike within a minute or two. The Guide reports the first failing minute as the onset, but it only calls an onset once three minutes in a row are elevated and it allows two minutes for Cloudflare's data to arrive, so it names it about five minutes after the break.
+3. Open an incident in the app (or let it open one) while the fault runs.
+4. `npm run demo:fix`. Note the rollback time it prints. The last failures come within about 30 seconds of it, while the rollback reaches every location. In the first run, 2 of 25 checkouts still failed 26 seconds after it and none of 40 failed after 52 seconds.
+5. `npm run traffic:off` once you have what you need.
+
+A run's commits, deployments and rollback stay in the Guide's 24-hour change window. A second `demo:break` within a day of the first can list the earlier run's deployment, rollback and revert among the suspects, next to the new one. Leave a day between rehearsals you mean to record from, or expect the extra entries.
