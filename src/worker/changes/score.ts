@@ -25,6 +25,13 @@ import type { ChangeCandidate, ChangeKind, RawChanges, RepoScope } from "./types
 export const HALF_LIFE_MIN = 90;
 export const AFTER_GRACE_MIN = 15;
 export const AFTER_FACTOR = 0.4;
+/**
+ * A start is known to the minute: the metric onset is the start of the first failing minute, and a
+ * reported start is read to the minute. So a change that landed less than this long after the
+ * anchor landed within its minute, which is at the start, not after it. Without it, a bad deploy
+ * 20 seconds into the onset minute scores AFTER_FACTOR and can rank below an older commit.
+ */
+export const ANCHOR_MINUTE = 1;
 export const KIND_WEIGHT: Record<ChangeKind, number> = { deploy: 1, release: 0.9, config: 0.9, pr: 0.8, commit: 0.7 };
 /** A path-scoped repo's change whose files all fall outside the service's path. */
 export const OUTSIDE_PATH_FACTOR = 0.25;
@@ -239,7 +246,7 @@ export function minutesBefore(change: ChangeCandidate, anchorMs: number): number
 
 export function proximity(minutes: number): number {
   if (!Number.isFinite(minutes)) return 0;
-  if (minutes >= 0) return 0.5 ** (minutes / HALF_LIFE_MIN);
+  if (minutes > -ANCHOR_MINUTE) return 0.5 ** (Math.max(minutes, 0) / HALF_LIFE_MIN);
   return -minutes <= AFTER_GRACE_MIN ? AFTER_FACTOR : 0;
 }
 
