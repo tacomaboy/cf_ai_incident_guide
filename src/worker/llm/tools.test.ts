@@ -18,7 +18,7 @@ function setup(overrides: Partial<ToolContext> = {}) {
   let current: Incident = before;
   const record = {
     read: () => current,
-    write: vi.fn(async (next: Incident) => { current = next; }),
+    write: vi.fn<RecordAccess["write"]>(async (next) => { current = next; }),
     requestChangeScan: () => { throw new Error("Unexpected change scan"); },
     requestMetricsCheck: () => { throw new Error("Unexpected metrics check"); },
   } satisfies RecordAccess;
@@ -163,6 +163,79 @@ describe.each(heldCases)("$tool", ({ tool, run, input, summary, basis, applied, 
   });
 });
 
+const fieldCases = [
+  { tool: "set_severity", run: severity, field: "severity", effective: AT, when: "their message", allowed: { severitiesStated: ["SEV2"] } },
+  {
+    tool: "set_status",
+    run: (tools: Tools) => tools.set_status.execute({ status: "monitoring", at: "2026-12-05T04:02:00-06:00" }, OPTIONS),
+    field: "status",
+    effective: mitigationAt,
+    when: "the time they gave",
+    allowed: { statusesStated: ["monitoring"] },
+  },
+  {
+    tool: "resolve_incident",
+    run: (tools: Tools) => tools.resolve_incident.execute({ at: "2026-12-05T04:02:00-06:00" }, OPTIONS),
+    field: "status",
+    effective: mitigationAt,
+    when: "the time they gave",
+    allowed: { mayResolve: true },
+  },
+] satisfies { tool: string; run: HeldCase["run"]; field: string; effective: string; when: string; allowed: Partial<ToolContext> }[];
+
+it.each(fieldCases)("asks again instead of holding $tool after a newer report", async ({ run, field, effective, when }) => {
+  const reportedAt = Date.parse(effective) + 30_000;
+  const fieldChangedAfter = vi.fn<NonNullable<ToolContext["fieldChangedAfter"]>>((_, at) => reportedAt > at);
+  const judge = mockJudge("confirm");
+  const { before, record, tools } = setup({ judge, fieldChangedAfter, timeStated: () => true });
+
+  expect(await run(tools)).toEqual({
+    ok: false,
+    error: expect.stringContaining(`after ${when}. Ask whether they still want this change now.`),
+  });
+  expect(fieldChangedAfter).toHaveBeenCalledExactlyOnceWith(field, Date.parse(effective));
+  expect(judge).toHaveBeenCalledOnce();
+  expect(record.read()).toBe(before);
+  expect(record.write).not.toHaveBeenCalled();
+});
+
+describe.each(["rules", "judge"] as const)("a change accepted by the %s", (mode) => {
+  it.each(fieldCases)("refuses $tool after a newer report", async ({ run, allowed, field, effective, when }) => {
+    const reportedAt = Date.parse(effective) + 30_000;
+    const fieldChangedAfter = vi.fn<NonNullable<ToolContext["fieldChangedAfter"]>>((_, at) => reportedAt > at);
+    const judge = mockJudge("apply");
+    const { before, record, tools } = setup({
+      ...(mode === "rules" ? allowed : {}),
+      judge,
+      fieldChangedAfter,
+    });
+
+    expect(await run(tools)).toEqual({
+      ok: false,
+      error: `The ${field} changed or was reported again after ${when}. Ask whether they still want this change now.`,
+    });
+    expect(fieldChangedAfter).toHaveBeenCalledExactlyOnceWith(field, Date.parse(effective));
+    expect(judge).toHaveBeenCalledTimes(mode === "judge" ? 1 : 0);
+    expect(record.read()).toBe(before);
+    expect(record.write).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  ...fieldCases,
+  {
+    tool: "mark_suspect",
+    run: (tools: Tools) => tools.mark_suspect.execute({ change: suspect.ref, status: "confirmed" }, OPTIONS),
+    effective: AT,
+    allowed: { suspectDecision: () => "confirmed" as const },
+  },
+])("passes $tool's effective ISO time to the record write", async ({ run, allowed, effective }) => {
+  const { record, tools } = setup(allowed);
+
+  expect(await run(tools)).toMatchObject({ ok: true });
+  expect(record.write).toHaveBeenCalledExactlyOnceWith(record.read(), effective);
+});
+
 describe("assign_role", () => {
   const change = { tool: "assign_role", change: "Give the ops role to Priya" };
   const proposed = { roles: {}, proposedRoles: { ops: { person: "Priya", at: AT } }, pendingChanges: [] };
@@ -221,6 +294,24 @@ it("keeps a newer message's held change when an older message is judged late", a
   expect(await severity(tools)).toEqual({
     ok: false,
     error: "Not recorded: a newer message proposed to set the severity to SEV1, and that waits for a person to confirm it. Don't change this.",
+  });
+  expect(record.write).not.toHaveBeenCalled();
+  expect(record.read().pendingChanges).toEqual([newer]);
+});
+
+it("explains that a newer hold on a folded deployment is still waiting", async () => {
+  const { record, tools } = setup({ judge: mockJudge("confirm") });
+  const deployment = "https://github.com/acme/checkout/deployments/42";
+  const newer: PendingChange = {
+    id: "newer", tool: "mark_suspect", input: { change: "Deploy 42", url: deployment, status: "ruled_out" },
+    at: "2026-12-05T10:06:00.000Z", source: "slack", summary: "Rule out Deploy 42", basis: "suspected",
+  };
+  await record.write({ ...record.read(), suspectedChanges: [{ ...suspect, aliases: [deployment] }], pendingChanges: [newer] });
+  record.write.mockClear();
+
+  expect(await tools.mark_suspect.execute({ change: suspect.ref, status: "confirmed" }, OPTIONS)).toEqual({
+    ok: false,
+    error: "Not recorded: a newer message proposed to rule out Deploy 42, and that waits for a person to confirm it. Don't change this.",
   });
   expect(record.write).not.toHaveBeenCalled();
   expect(record.read().pendingChanges).toEqual([newer]);

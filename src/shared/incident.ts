@@ -283,6 +283,8 @@ export type Incident = {
   declinedRoles: Partial<Record<Role, string[]>>;
   /** Changes the judge thinks were probably stated, waiting for a person to confirm them (#57; src/shared/pending.ts). */
   pendingChanges: PendingChange[];
+  /** Slack replies announcing holds (#57). A reply counts once its outbox row is delivered. */
+  heldAnnouncements: { threadTs: string; holdIds: string[]; rowId: number; postedAt?: string }[];
   /** People mentioned in web chat who have yet to open the incident. */
   responderRequests?: string[];
   /** Role proposals whose recipients opened the incident, but have yet to accept or decline. */
@@ -364,6 +366,7 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
     proposedRoles: {},
     declinedRoles: {},
     pendingChanges: [],
+    heldAnnouncements: [],
     links: {},
     timeline: [],
     signals: [],
@@ -382,7 +385,13 @@ export function blankIncident(id: string, now: Date = new Date()): Incident {
  */
 export function upgradeIncident(stored: Incident): Incident {
   const { reminder: _removed, ...rest } = stored as Incident & { reminder?: unknown };
-  return { ...blankIncident(stored.id, new Date(stored.startedAt)), ...rest, alerts: stored.alerts ?? {} };
+  return {
+    ...blankIncident(stored.id, new Date(stored.startedAt)),
+    ...rest,
+    alerts: stored.alerts ?? {},
+    pendingChanges: stored.pendingChanges ?? [],
+    heldAnnouncements: stored.heldAnnouncements ?? [],
+  };
 }
 
 /** Who wrote a chat message; carried in the message's metadata. */

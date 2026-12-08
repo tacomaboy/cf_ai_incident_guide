@@ -283,7 +283,7 @@ describe("Slack listening", () => {
 
     it("lets a later message in the same batch win over an older command", async () => {
       fakeWorkersAI([{ text: JSON.stringify({
-        changes: [{ message: 0, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
+        changes: [{ message: 1, operation: { type: "suspect", change: "PR #48", status: "ruled_out" } }],
         replies: [],
       }) }]);
       const { id, stub } = await withSuspects();
@@ -292,7 +292,7 @@ describe("Slack listening", () => {
       await runInDurableObject(stub, (instance) => instance.processSlackBatch());
 
       expect((await record(id)).suspectedChanges[0]).toMatchObject({ status: "ruled_out", decidedBy: "Sam" });
-      expect(await feed(id)).toContain("guide: A newer decision stands: PR #48 was ruled out by Sam after this message.");
+      expect(await feed(id)).toContain("notice: Sam confirmed PR #48 as a cause.");
     });
 
     it("keeps a change put back on the list over a delayed extraction from before", async () => {

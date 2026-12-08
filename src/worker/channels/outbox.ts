@@ -42,9 +42,11 @@ export class Outbox {
 
   constructor(private readonly sql: Sql) {}
 
-  add(channel: string, event: OutboxEvent, now: number): void {
+  add(channel: string, event: OutboxEvent, now: number): number {
     this.ensure();
-    this.sql`INSERT INTO outbox (channel, event, next_at) VALUES (${channel}, ${JSON.stringify(event)}, ${now})`;
+    const [row] = this.sql`INSERT INTO outbox (channel, event, next_at)
+      VALUES (${channel}, ${JSON.stringify(event)}, ${now}) RETURNING id` as { id: number }[];
+    return row!.id;
   }
 
   /** The channel's oldest undelivered row: the only one that may be sent next. */

@@ -1,4 +1,5 @@
 import type { Incident, Severity, Source, SuspectStatus } from "./incident";
+import { suspectIndex } from "./suspects";
 
 /**
  * Changes waiting for a person to confirm them (#57). When the wording rules don't find a change
@@ -33,7 +34,7 @@ export type PendingChange = {
     input: PendingInput[T];
     /** What confirming does, for people: "Move the status to monitoring". */
     summary: string;
-    /** When the person said it: the change is applied as of this time. */
+    /** When the person said it, used if they didn't state when the change takes effect. */
     at: string;
     /** Where it was said, and by whom. */
     source: Source;
@@ -41,8 +42,8 @@ export type PendingChange = {
     /** The Slack thread it was said in, where `@Incident Guide confirm` applies it. */
     threadTs?: string;
     /**
-     * What it changes, as it was when proposed (pendingBasis). Once that moves (a newer change, from
-     * any channel), the proposal is out of date and is dropped.
+     * What it changes, as it was when proposed (pendingBasis). A late older write can update this
+     * basis. A newer write that moves it makes the hold stale.
      */
     basis: string | null;
   };
@@ -52,15 +53,18 @@ export type PendingChange = {
 export const MAX_PENDING = 10;
 
 /** What a pending change changes: a newer proposal for the same thing replaces it. */
-export function pendingKey(change: PendingProposal): string {
+export function pendingKey(change: PendingProposal, incident?: Incident): string {
   switch (change.tool) {
     case "set_severity":
       return "severity";
     case "set_status":
     case "resolve_incident":
       return "status";
-    case "mark_suspect":
-      return `suspect:${change.input.url}`;
+    case "mark_suspect": {
+      const changes = incident?.suspectedChanges ?? [];
+      const index = suspectIndex(changes, change.input.url);
+      return `suspect:${changes[index]?.url ?? change.input.url}`;
+    }
     case "add_action_item":
       return `action:${sameTextKey(change.input.text)}`;
   }
@@ -74,11 +78,33 @@ export function pendingBasis(incident: Incident, change: PendingProposal): strin
     case "set_status":
     case "resolve_incident":
       return incident.status;
-    case "mark_suspect":
-      return incident.suspectedChanges.find((suspect) => suspect.url === change.input.url)?.status ?? "gone";
+    case "mark_suspect": {
+      const index = suspectIndex(incident.suspectedChanges, change.input.url);
+      return incident.suspectedChanges[index]?.status ?? "gone";
+    }
     case "add_action_item":
       return null;
   }
+}
+
+/** When the held change would take effect. */
+export function heldEffectiveAt(change: PendingChange): string {
+  return change.tool === "set_status" || change.tool === "resolve_incident" ? change.input.at ?? change.at : change.at;
+}
+
+/** A late write can move the basis of a newer hold without making the hold stale. */
+export function keepNewerHolds(before: Incident, next: Incident, at: string): Incident {
+  if (before.status === "resolved") return next;
+  let changed = false;
+  const pendingChanges = (next.pendingChanges ?? []).flatMap((hold) => {
+    if (hold.tool === "add_action_item" || !newerThan(heldEffectiveAt(hold), at) || pendingBasis(before, hold) !== hold.basis) return [hold];
+    const basis = pendingBasis(next, hold);
+    if (basis === hold.basis) return [hold];
+    const proposed = hold.tool === "set_severity" ? hold.input.severity : hold.tool === "resolve_incident" ? "resolved" : hold.input.status;
+    changed = true;
+    return basis === "gone" || basis === proposed ? [] : [{ ...hold, basis }];
+  });
+  return changed ? { ...next, pendingChanges } : next;
 }
 
 /**
@@ -103,10 +129,10 @@ export function livePending(incident: Incident): PendingChange[] {
  * late (a delayed Slack batch) doesn't replace a proposal from a newer message: the record stays as it was.
  */
 export function addPending(incident: Incident, change: PendingChange): Incident {
-  const key = pendingKey(change);
+  const key = pendingKey(change, incident);
   const pending = incident.pendingChanges ?? [];
-  if (pending.some((waiting) => pendingKey(waiting) === key && newerThan(waiting.at, change.at))) return incident;
-  const others = pending.filter((waiting) => pendingKey(waiting) !== key);
+  if (pending.some((waiting) => pendingKey(waiting, incident) === key && newerThan(waiting.at, change.at))) return incident;
+  const others = pending.filter((waiting) => pendingKey(waiting, incident) !== key);
   return { ...incident, pendingChanges: [...others, change].slice(-MAX_PENDING) };
 }
 
@@ -122,16 +148,35 @@ export function withoutPending(incident: Incident, id: string): Incident {
 }
 
 /**
- * What `@Incident Guide confirm` (or `dismiss`) in a Slack thread settles: the changes still
- * waiting from the latest message there that had any held.
+ * What `@Incident Guide confirm` (or `dismiss`) settles: the live holds from the last
+ * announcement posted in the thread by the time the command was sent.
  */
-export function pendingInThread(incident: Incident, threadTs: string, before?: string): PendingChange[] {
-  const inThread = livePending(incident)
-    .filter((change) => change.threadTs === threadTs && (before === undefined || change.at <= before))
-    .sort((a, b) => a.at.localeCompare(b.at));
-  const latest = inThread.at(-1);
-  if (!latest) return [];
-  return inThread.filter((change) => change.at === latest.at && change.author === latest.author);
+export function pendingInThread(incident: Incident, threadTs: string, before: string): PendingChange[] {
+  const cutoff = Date.parse(before);
+  const latest = (incident.heldAnnouncements ?? [])
+    .flatMap((announcement) => {
+      if (announcement.threadTs !== threadTs || !announcement.postedAt) return [];
+      const postedAt = Date.parse(announcement.postedAt);
+      return postedAt <= cutoff ? [{ ...announcement, postedAt }] : [];
+    })
+    .sort((a, b) => a.postedAt - b.postedAt || a.rowId - b.rowId)
+    .at(-1);
+  return latest ? livePending(incident).filter((change) => latest.holdIds.includes(change.id)) : [];
+}
+
+/** Keep each thread's announcements from its oldest still-pending hold onward. */
+export function pruneHeldAnnouncements(incident: Incident): Incident {
+  const announcements = incident.heldAnnouncements ?? [];
+  if (!announcements.length) return incident;
+  const pendingIds = new Set((incident.pendingChanges ?? []).map(({ id }) => id));
+  const retainedThreads = new Set<string>();
+  const heldAnnouncements = announcements.filter(({ threadTs, holdIds }) => {
+    if (retainedThreads.has(threadTs)) return true;
+    if (!holdIds.some((id) => pendingIds.has(id))) return false;
+    retainedThreads.add(threadTs);
+    return true;
+  }).slice(-50);
+  return heldAnnouncements.length === announcements.length ? incident : { ...incident, heldAnnouncements };
 }
 
 /** What a change does, in words, for the button and the Slack prompt. */

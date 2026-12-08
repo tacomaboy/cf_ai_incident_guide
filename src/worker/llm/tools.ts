@@ -37,8 +37,8 @@ import type { StatedStatus } from "./stated";
 /** What the tools need from the agent. */
 export interface RecordAccess {
   read(): Incident;
-  /** Applies the change and whatever it triggers (reminders, the postmortem). */
-  write(next: Incident): Promise<void>;
+  /** Applies the change and whatever it triggers, with its effective ISO time when known. */
+  write(next: Incident, at?: string): Promise<void>;
   /**
    * Asks for a look at recent changes (#17). Never scans inside the turn: it answers from a scan
    * of the same inputs made in the last two minutes, or books one and says so at once.
@@ -61,6 +61,8 @@ export type ToolContext = {
   source: Source;
   author?: string;
   now?: () => Date;
+  /** Whether the record changed the field or a channel reported it after this time (ms). */
+  fieldChangedAfter?: (field: "status" | "severity", at: number) => boolean;
   mayResolve: boolean;
   /** Severities the person's latest message gave (see severitiesStated); empty means none. */
   severitiesStated: Severity[];
@@ -120,8 +122,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
   let metricsRead = false;
 
   // Read, change and write happen with no await in between, so concurrent updates never interleave.
-  const update = (change: (current: Incident) => Incident): Promise<void> =>
-    record.write(change(record.read()));
+  const update = (change: (current: Incident) => Incident, at?: string): Promise<void> =>
+    record.write(change(record.read()), at);
 
   const timelineEntry = (kind: TimelineKind, text: string, at: string): TimelineEntry => ({
     at,
@@ -159,7 +161,8 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
     } as PendingChange;
     const next = addPending(current, entry);
     if (next === current) {
-      const newer = livePending(current).find((waiting) => pendingKey(waiting) === pendingKey(proposal));
+      const key = pendingKey(proposal, current);
+      const newer = livePending(current).find((waiting) => pendingKey(waiting, current) === key);
       if (newer) {
         return {
           ok: false,
@@ -176,6 +179,21 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
       error: `Not recorded yet: it isn't clear the message says to ${summary.charAt(0).toLowerCase()}${summary.slice(1)}, so it waits for a person to confirm it ${where} the Confirm button in the web app. Say in one short sentence that it needs their confirmation. Don't call this again for it.`,
       awaiting: { id: entry.id, summary },
     };
+  };
+
+  const fieldRefusal = (field: "status" | "severity", at: string, stated = false): ToolResult | null => {
+    if (!context.fieldChangedAfter?.(field, Date.parse(at))) return null;
+    const when = stated ? "the time they gave" : "their message";
+    return { ok: false, error: `The ${field} changed or was reported again after ${when}. Ask whether they still want this change now.` };
+  };
+
+  const holdField = (
+    proposal: Extract<PendingProposal, { tool: "set_severity" | "set_status" | "resolve_incident" }>,
+    error: string,
+  ): ToolResult | Promise<ToolResult> => {
+    const field = proposal.tool === "set_severity" ? "severity" : "status";
+    const statedAt = proposal.tool === "set_severity" ? null : proposal.input.at;
+    return fieldRefusal(field, statedAt ?? now().toISOString(), statedAt !== null) ?? hold(proposal, error);
   };
 
   return {
@@ -247,14 +265,18 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           const current = record.read();
           const late = already(current) ?? changedWhileJudging(current, proposal, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold(proposal, error);
+          if (outcome === "confirm") return holdField(proposal, error);
         }
+        const at = now().toISOString();
+        const refusal = fieldRefusal("severity", at);
+        if (refusal) return refusal;
         const current = record.read();
         const text = current.severity
           ? `Severity changed from ${current.severity} to ${severity}.`
           : `Severity set to ${severity}.`;
-        await update((incident) =>
-          appendTimeline({ ...incident, severity }, timelineEntry("status", text, now().toISOString())),
+        await update(
+          (incident) => appendTimeline({ ...incident, severity }, timelineEntry("status", text, at)),
+          at,
         );
         return { ok: true, message: text };
       },
@@ -294,17 +316,20 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           const current = record.read();
           const late = settled(current) ?? changedWhileJudging(current, proposal, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold(proposal, error);
+          if (outcome === "confirm") return holdField(proposal, error);
         }
+        const at = time.value;
+        const refusal = fieldRefusal("status", at, Boolean(when?.trim()));
+        if (refusal) return refusal;
         const current = record.read();
         const text = `Status changed from ${current.status} to ${status}.`;
-        const at = time.value;
-        await update((incident) =>
-          appendTimeline(
+        await update(
+          (incident) => appendTimeline(
             // Monitoring means a fix is in place: the first time is when the incident was mitigated.
             { ...incident, status, ...(status === "monitoring" && !incident.mitigatedAt ? { mitigatedAt: at } : {}) },
             timelineEntry("status", text, at),
           ),
+          at,
         );
         return { ok: true, message: text };
       },
@@ -439,20 +464,21 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
         const decide = (
           incident: Incident,
           lookup: string,
-        ): { done: ToolResult } | { target: SuspectedChange; next: Incident; message: string } => {
+        ): { done: ToolResult } | { target: SuspectedChange; next: Incident; message: string; at: string } => {
           const found = findSuspect(incident.suspectedChanges, lookup);
           if (!found.ok) return { done: { ok: false, error: found.error } as ToolResult };
-          const result = decideSuspect(incident, found.change.url, STATUS_DECISION[status], context.author, now().toISOString());
+          const at = now().toISOString();
+          const result = decideSuspect(incident, found.change.url, STATUS_DECISION[status], context.author, at);
           if (!result.ok) return { done: { ok: false, error: result.error } as ToolResult };
           if (!result.changed) return { done: { ok: true, message: result.message } as ToolResult };
           const current = found.change;
-          // Someone can decide on the web while the judge is reading the older Slack message.
+          // A newer decision can arrive while the Guide is reading the message.
           if (context.decidedSince?.(current)) {
             const decision = { confirmed: "confirmed as a cause", ruled_out: "ruled out", suspected: "put back on the list" }[current.status];
             const by = current.status !== "suspected" && current.decidedBy ? ` by ${current.decidedBy}` : "";
             return { done: { ok: false, error: `A newer decision stands: ${current.ref} was ${decision}${by} after this message.` } };
           }
-          return { target: found.change, next: result.incident, message: result.message };
+          return { target: found.change, next: result.incident, message: result.message, at };
         };
         let decided = decide(record.read(), change);
         if ("done" in decided) return decided.done;
@@ -479,7 +505,7 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           // Held with the repository in its summary, so two holds for PR #48 can be told apart.
           if (outcome === "confirm") return hold(named, error);
         }
-        await record.write(decided.next);
+        await record.write(decided.next, decided.at);
         return { ok: true, message: decided.message };
       },
     }),
@@ -515,13 +541,16 @@ export function recordTools(record: RecordAccess, context: ToolContext) {
           if (current.status === "resolved") return already;
           const late = changedWhileJudging(current, proposal, basis);
           if (late) return late;
-          if (outcome === "confirm") return hold(proposal, error);
+          if (outcome === "confirm") return holdField(proposal, error);
         }
-        await update((incident) =>
-          appendTimeline(
+        const refusal = fieldRefusal("status", time.value, Boolean(at?.trim()));
+        if (refusal) return refusal;
+        await update(
+          (incident) => appendTimeline(
             { ...incident, status: "resolved", resolvedAt: time.value },
             timelineEntry("status", "Incident resolved.", time.value),
           ),
+          time.value,
         );
         return { ok: true, message: `Resolved at ${time.value}.` };
       },

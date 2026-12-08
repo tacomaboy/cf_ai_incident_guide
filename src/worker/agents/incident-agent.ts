@@ -39,7 +39,7 @@ import {
   type SuspectedChange,
   type TimelineEntry,
 } from "../../shared/incident";
-import { livePending, pendingInThread, pendingSummary, withoutPending, type PendingChange } from "../../shared/pending";
+import { heldEffectiveAt, keepNewerHolds, livePending, pendingInThread, pendingSummary, pruneHeldAnnouncements, withoutPending, type PendingChange } from "../../shared/pending";
 import { decideRole, displayName } from "../../shared/roles";
 import {
   DECISION_STATUS,
@@ -226,10 +226,17 @@ export class IncidentAgent extends Agent<Env, Incident> {
     requestMetricsCheck: () => this.requestMetricsCheck(),
   };
 
+  private recordAt(fallback: string): RecordAccess {
+    return {
+      ...this.record,
+      write: (next, at) => this.record.write(keepNewerHolds(this.state, next, at ?? fallback), at),
+    };
+  }
+
   async onStart() {
     // Records saved before a field was added (or removed) are brought up to the current shape.
     const stored = this.state as Incident & { reminder?: unknown };
-    if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || !stored.pendingChanges || "reminder" in stored) {
+    if (stored.id !== this.name || !stored.alerts || !stored.proposedRoles || !stored.declinedRoles || !stored.pendingChanges || !stored.heldAnnouncements || "reminder" in stored) {
       // Not news for the channels, so it doesn't go through the outbox.
       super.setState(upgradeIncident({ ...stored, id: this.name }));
     }
@@ -460,7 +467,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
 
     const history = this.activity.messages(MAX_HISTORY - 1);
-    this.addActivity({ at: new Date().toISOString(), type: "message", source: "web", ...(name ? { author: name } : {}), message });
+    const messageAt = new Date();
+    this.addActivity({ at: messageAt.toISOString(), type: "message", source: "web", ...(name ? { author: name } : {}), message });
     const withMentions = addResponderMentions(this.state, typed);
     if (withMentions !== this.state) this.setState(withMentions);
     const conversation = [...history, message];
@@ -475,17 +483,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
       model: chatModel(this.env),
       instructions: chatInstructions(this.state, new Date(), zone),
       messages: modelMessages,
-      tools: recordTools(this.record, {
+      tools: recordTools(this.recordAt(messageAt.toISOString()), {
         source: "web",
         ...(name ? { author: name } : {}),
+        now: () => messageAt,
+        fieldChangedAfter: (field, at) => !this.newerThanReports(field, at),
         mayResolve: userAskedToResolve(typed, lastReplyText),
         severitiesStated: severitiesStated(typed, lastReplyText),
         mayAssignRole: (role, person) => roleStated(role, person, typed, lastReplyText, name),
         suspectDecision: (change) => suspectDecisionStated(typed, lastReplyText, change, this.state.suspectedChanges),
+        decidedSince: (change) => decidedAfter(change, messageAt.toISOString()),
         statusesStated: statusesStated(typed, lastReplyText),
         mayAddActionItem: actionItemStated(typed, lastReplyText),
         impactStated: impactStated(typed, lastReplyText),
-        timeStated: (iso) => clockTimeStated(typed, iso, zone, new Date()),
+        timeStated: (iso) => clockTimeStated(typed, iso, zone, messageAt),
         judge: this.judgeFor({ message: typed, previousReply: lastReplyText, ...(name ? { author: name } : {}), source: "web" }),
       }),
       stopWhen: isStepCount(MAX_STEPS),
@@ -684,17 +695,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
       // message gave, or else the message's own), even one that only repeated the value, is newer
       // than the held change: confirming it would undo that report.
       const field = entry.tool === "set_severity" ? "severity" : entry.tool === "set_status" || entry.tool === "resolve_incident" ? "status" : null;
-      const effective = (entry.tool === "set_status" || entry.tool === "resolve_incident") && entry.input.at ? entry.input.at : entry.at;
-      if (field && !this.newerThanReports(field, Date.parse(effective))) {
+      if (field && !this.newerThanReports(field, Date.parse(heldEffectiveAt(entry)))) {
         await this.commit(withoutPending(this.state, entry.id));
-        return { ok: false, error: `The ${field} was reported again after that message, so this change is out of date. Say it again if it still holds.` };
+        return { ok: false, error: `The ${field} changed or was reported again after this change's effective time, so it is out of date. Say it again if it still holds.` };
       }
       let written = false;
       const record: RecordAccess = {
         ...this.record,
-        write: async (next) => {
+        write: async (next, at) => {
           written = true;
-          await this.commit(withoutPending(next, entry.id));
+          await this.record.write(withoutPending(next, entry.id), at);
         },
       };
       const at = new Date(entry.at);
@@ -1491,7 +1501,21 @@ export class IncidentAgent extends Agent<Env, Incident> {
           this.finishPortalMembership(channel, row.id, status);
         } else {
           await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
-          this.outbox.delivered(row.id);
+          if (channel === "slack") {
+            this.ctx.storage.transactionSync(() => {
+              this.outbox.delivered(row.id);
+              const { heldAnnouncements } = this.state;
+              if (heldAnnouncements.some(({ rowId }) => rowId === row.id)) {
+                const postedAt = new Date(Date.now()).toISOString();
+                super.setState({
+                  ...this.state,
+                  heldAnnouncements: heldAnnouncements.map((entry) => entry.rowId === row.id ? { ...entry, postedAt } : entry),
+                });
+              }
+            });
+          } else {
+            this.outbox.delivered(row.id);
+          }
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -1643,47 +1667,15 @@ export class IncidentAgent extends Agent<Env, Incident> {
     if (rows.length === 0) return;
     if (this.slackBatchDue(rows) > Date.now()) return this.scheduleSlackBatch();
 
+    const attempts = rows[0]!.attempts + 1;
     this.processingSlack = true;
     try {
-      const messages = rows.map((row) => {
-        const message = JSON.parse(row.message) as SlackMessage;
-        const decision = slackSuspectCommand(message, this.state.suspectedChanges);
-        const held = decision ? null : slackPendingCommand(message);
-        // Extraction can hold or replace changes the command's author hadn't seen.
-        const waitingIds = held ? pendingInThread(this.state, message.threadTs, message.at).map(({ id }) => id) : [];
-        return { seq: row.seq, message, decision, held, waitingIds };
-      });
-      const batch = messages.filter(({ message, decision, held }) => !isSlackResolve(message) && !decision && !held);
-      try {
-        await this.recordSlackBatch(batch);
-      } finally {
-        // Commands are deterministic, even when extraction fails. A successful extraction is
-        // applied first, and decisions on changes before a resolve, so the postmortem can include
-        // the facts leading up to resolution. A decision runs once: its row goes as soon as it is
-        // handled, so retrying a failed extraction doesn't run it again over a newer decision.
-        for (const { seq, message, decision } of messages) {
-          if (!decision) continue;
-          await this.decideFromSlack(seq, message, decision);
-          this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
-        }
-        // Settle only the holds the command could refer to when it was sent.
-        for (const { seq, message, held, waitingIds } of messages) {
-          if (!held) continue;
-          await this.settleFromSlack(seq, message, held === "confirm", waitingIds);
-          this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
-        }
-        for (const { seq, message } of messages.filter(({ message }) => isSlackResolve(message))) {
-          const result = await this.slackTools(message, true).resolve_incident.execute({ at: null }, SLACK_TOOL_OPTIONS);
-          if ("ok" in result) this.queueSlackReply(seq, message.threadTs, result.ok ? result.message : result.error);
-        }
-      }
+      await this.recordSlackBatch(rows, attempts >= SLACK_ATTEMPTS);
       this.sql`DELETE FROM slack_inbox WHERE seq <= ${rows.at(-1)!.seq}`;
     } catch (error) {
-      const head = rows[0]!;
-      const attempts = head.attempts + 1;
       console.warn("Slack batch extraction failed", error instanceof Error ? error.name : "Unknown error");
       if (attempts < SLACK_ATTEMPTS) {
-        // The first row left: the head itself may have been a decision, handled and removed.
+        // The first row left: the head itself may have been a command, handled and removed.
         this.sql`UPDATE slack_inbox SET attempts = ${attempts}, retry_at = ${Date.now() + SLACK_RETRY_MS}
                  WHERE seq = (SELECT MIN(seq) FROM slack_inbox)`;
       } else {
@@ -1696,28 +1688,73 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
   }
 
-  private async recordSlackBatch(batch: { seq: number; message: SlackMessage }[]): Promise<void> {
-    if (batch.length === 0) return;
-    const { changes, replies } = await extractSlack(this.env, this.state, batch.map(({ message }) => message));
-    const heard = batch.map(({ message }) => this.slackHeard(message));
-    for (const { message, operation } of changes.sort((a, b) => a.message - b.message)) {
-      const evidence = batch[message];
-      if (evidence) await this.applySlackOperation(evidence.message, operation, heard[message]!);
+  private async recordSlackBatch(rows: SlackInboxRow[], lastAttempt: boolean): Promise<void> {
+    const messages = rows
+      .map(({ seq, message }) => ({ seq, message: JSON.parse(message) as SlackMessage }))
+      .sort((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at) || a.seq - b.seq)
+      .map(({ seq, message }) => {
+        const decision = slackSuspectCommand(message, this.state.suspectedChanges);
+        const pendingCommand = decision ? null : slackPendingCommand(message);
+        const resolve = isSlackResolve(message);
+        return { seq, message, decision, pendingCommand, resolve, command: Boolean(decision || pendingCommand || resolve) };
+      });
+    const hasOrdinary = messages.some(({ command }) => !command);
+    let extraction: Awaited<ReturnType<typeof extractSlack>> | undefined;
+    let extractionError: unknown;
+    if (hasOrdinary) {
+      try {
+        extraction = await extractSlack(this.env, this.state, messages.map(({ message, command }) =>
+          command ? { ...message, command: true } : message,
+        ));
+      } catch (error) {
+        extractionError = error;
+      }
     }
-    // One reply per message: the extraction's answer to a mention, then what was held or not
-    // recorded (#57). A held change is said even unmentioned, since the thread is where it is confirmed.
+
+    const ordinary: { seq: number; index: number; message: SlackMessage; heard: SlackHeard }[] = [];
+    // Commands after a message wait until it can be recorded or extraction gives up.
+    for (const [index, { seq, message, decision, pendingCommand, resolve }] of messages.entries()) {
+      if (resolve) continue;
+      if (decision) {
+        await this.decideFromSlack(seq, message, decision);
+        this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
+      } else if (pendingCommand) {
+        const waiting = pendingInThread(this.state, message.threadTs, message.at);
+        await this.settleFromSlack(seq, message, pendingCommand === "confirm", waiting);
+        this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
+      } else if (extraction) {
+        const heard = this.slackHeard(message);
+        ordinary.push({ seq, index, message, heard });
+        for (const change of extraction.changes) {
+          if (change.message === index) await this.applySlackOperation(message, change.operation, heard);
+        }
+      } else if (!lastAttempt) {
+        throw extractionError;
+      }
+    }
+    // Resolve last so the postmortem includes the facts and decisions leading up to resolution.
+    for (const { seq, message } of messages.filter(({ resolve }) => resolve)) {
+      const result = await this.slackTools(message, true).resolve_incident.execute({ at: null }, SLACK_TOOL_OPTIONS);
+      if ("ok" in result) this.queueSlackReply(seq, message.threadTs, result.ok ? result.message : result.error);
+      this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
+    }
+    if (!extraction) {
+      if (hasOrdinary) throw extractionError;
+      return;
+    }
+
+    // Reply after all writes so only holds still waiting are announced.
     const answers = new Map<number, string>();
-    for (const reply of replies) {
+    for (const reply of extraction.replies) {
       if (!answers.has(reply.message) && reply.text.trim()) answers.set(reply.message, reply.text.trim().slice(0, 1200));
     }
     const liveIds = new Set(livePending(this.state).map(({ id }) => id));
-    batch.forEach((entry, index) => {
-      const { held, asked } = heard[index]!;
-      const summaries = held.filter(({ id }) => liveIds.has(id)).map(({ summary }) => summary);
-      const mentioned = entry.message.mentioned;
-      const text = slackReplyText(mentioned ? answers.get(index) : undefined, summaries, asked, mentioned);
-      if (text) this.queueSlackReply(entry.seq, entry.message.threadTs, text);
-    });
+    for (const { seq, index, message, heard: { held, asked } } of ordinary) {
+      const announced = held.filter(({ id }) => liveIds.has(id));
+      const { mentioned, threadTs } = message;
+      const text = slackReplyText(mentioned ? answers.get(index) : undefined, announced.map(({ summary }) => summary), asked, mentioned);
+      if (text) this.queueSlackReply(seq, threadTs, text, announced.map(({ id }) => id));
+    }
   }
 
   /** What the judge made of one Slack message's changes (#57), for the reply in its thread. */
@@ -1748,7 +1785,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     judge?: ToolContext["judge"],
   ) {
     const at = new Date(message.at);
-    return recordTools(this.record, {
+    return recordTools(this.recordAt(message.at), {
       source: "slack",
       ...(message.author ? { author: message.author } : {}),
       now: () => (Number.isFinite(at.getTime()) ? at : new Date()),
@@ -1767,11 +1804,9 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   /**
    * `@Incident Guide confirm` (or `dismiss`) in a thread where a change is held (#57): settles the
-   * changes held from the latest message there. Made changes reach Slack through the outbox, like
-   * any other; a dismissal, or a change that can no longer be made, gets a reply in the thread.
+   * holds from the latest announcement the command could refer to, and replies with the result.
    */
-  private async settleFromSlack(seq: number, message: SlackMessage, confirm: boolean, waitingIds: string[]): Promise<void> {
-    const waiting = livePending(this.state).filter(({ id }) => waitingIds.includes(id));
+  private async settleFromSlack(seq: number, message: SlackMessage, confirm: boolean, waiting: PendingChange[]): Promise<void> {
     if (waiting.length === 0) {
       this.queueSlackReply(seq, message.threadTs, "Nothing in this thread is waiting for confirmation.");
       return;
@@ -1784,16 +1819,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
         ? await this.settleHeld(live, confirm, "slack", message.author)
         : ({ ok: false, error: NOT_WAITING } as const);
       if (!result.ok) replies.push(`${entry.summary}: ${result.error}`);
-      else if (!confirm) replies.push(`Dismissed: ${entry.summary}.`);
+      else replies.push(`${confirm ? "Confirmed" : "Dismissed"}: ${entry.summary}.`);
     }
     if (replies.length > 0) this.queueSlackReply(seq, message.threadTs, replies.join("\n"));
   }
 
   /**
    * `@Incident Guide confirm PR #48` (or `rule out`, `reopen`) in Slack (#17): the decision is the
-   * command itself, so it doesn't wait for extraction. Every channel hears about it from the
+   * command itself, so no model interprets it. Every channel hears about it from the
    * outbox; a ref the list doesn't have, a decision already made, or a newer one made since the
-   * message (on the web, or by a later message in the same batch) gets a reply in the thread.
+   * message gets a reply in the thread.
    */
   private async decideFromSlack(seq: number, message: SlackMessage, command: SlackSuspectCommand): Promise<void> {
     const status = DECISION_STATUS[command.decision];
@@ -1839,7 +1874,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
         // A later web, Jira or Slack change wins over a delayed extraction.
         const time = parseTime(operation.at, new Date(message.at));
         if (!time.ok || this.state.status === "resolved" || time.value < this.state.startedAt) break;
-        const at = Date.parse(operation.at?.trim() || message.at);
+        const at = Date.parse(time.value);
         // A held change isn't a report until someone confirms it, but it mustn't undo a newer one.
         if (outcome === "confirm" ? !this.newerThanReports("status", at) : !this.noteCurrentFieldChange("status", at)) break;
         held(await tools.set_status.execute(operation, SLACK_TOOL_OPTIONS));
@@ -1881,7 +1916,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
     }
   }
 
-  private queueSlackReply(seq: number, threadTs: string, text: string): void {
+  private queueSlackReply(seq: number, threadTs: string, text: string, holdIds: string[] = []): void {
     const at = Date.now();
     const message: ChatMessage = {
       id: `slack-guide-${seq}`,
@@ -1891,7 +1926,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
     };
     const saved = this.ctx.storage.transactionSync(() => {
       const item = this.activity.append({ at: new Date(at).toISOString(), type: "message", source: "guide", message });
-      if (item) this.outbox.add("slack", { type: "channel_reply", text, threadTs }, at);
+      if (item) {
+        const rowId = this.outbox.add("slack", { type: "channel_reply", text, threadTs }, at);
+        if (holdIds.length > 0) {
+          const heldAnnouncements = [...this.state.heldAnnouncements, { threadTs, holdIds, rowId }];
+          super.setState(pruneHeldAnnouncements({ ...this.state, heldAnnouncements }));
+        }
+      }
       return item;
     });
     if (saved) {
@@ -1944,7 +1985,7 @@ export class IncidentAgent extends Agent<Env, Incident> {
       const text = assignee ? `Jira assignee set to ${assignee.name} ${where}.` : `Jira assignee cleared ${where}.`;
       next = withEntry({ ...current, jiraAssignee: assignee }, text);
     }
-    await this.commit(next, event.channel);
+    await this.commit(keepNewerHolds(current, next, event.at), event.channel);
     return true;
   }
 
@@ -2215,7 +2256,10 @@ export class IncidentAgent extends Agent<Env, Incident> {
     const previous = this.state;
     // Held changes whose target has changed since are dropped (#57): confirming one would undo it.
     const pending = livePending(next);
-    let updated: Incident = { ...next, ...(pending !== next.pendingChanges ? { pendingChanges: pending } : {}) };
+    let updated = pending === next.pendingChanges ? next : { ...next, pendingChanges: pending };
+    if (previous.pendingChanges.some(({ id }) => !pending.some((change) => change.id === id))) {
+      updated = pruneHeldAnnouncements(updated);
+    }
 
     if (updated.status === "resolved") {
       updated = { ...updated, nextUpdateDue: undefined, alerts: {} };

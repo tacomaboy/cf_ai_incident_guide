@@ -242,6 +242,18 @@ export async function finishSlackBatch(stub: DurableObjectStub<IncidentAgent>) {
   });
 }
 
+/** Wait for Slack's outbox, including a delivery the batch already started. */
+export async function finishSlackDelivery(stub: DurableObjectStub<IncidentAgent>) {
+  await vi.waitFor(async () => {
+    await runInDurableObject(stub, async (instance) => {
+      await instance.deliverOutbox();
+      if (instance.sql`SELECT id FROM outbox WHERE channel = 'slack' LIMIT 1`.length) {
+        throw new Error("Slack deliveries still waiting");
+      }
+    });
+  }, { timeout: 5_000, interval: 20 });
+}
+
 export function slack(index: number, text: string, mentioned = false, thread?: string): Extract<InboundEvent, { kind: "message" }> {
   const ts = `1764770000.${String(index).padStart(6, "0")}`;
   return {
