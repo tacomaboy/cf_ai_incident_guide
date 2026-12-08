@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MetricsCheck } from "../../shared/incident";
 import {
   AFTER_FACTOR,
+  ANCHOR_MINUTE,
   CLOUDFLARE_ACCOUNT_REPO,
   cloudflareScopes,
   contentFactor,
@@ -146,6 +147,8 @@ describe("scoreChange", () => {
     }
     expect(proximity(0)).toBe(1);
     expect(proximity(90)).toBeCloseTo(0.5);
+    expect(proximity(-0.5)).toBe(1);
+    expect(proximity(-ANCHOR_MINUTE)).toBe(AFTER_FACTOR);
     expect(proximity(-15)).toBe(AFTER_FACTOR);
     expect(proximity(-15.5)).toBe(0);
     expect(proximity(Number.NaN)).toBe(0);
@@ -226,6 +229,16 @@ describe("rankChanges", () => {
     for (const order of [[a, b, c, d], [d, c, b, a], [b, d, a, c], [c, a, d, b]]) {
       expect(rankChanges(order, ctx, { min: 0, limit: 10 }).map(({ change }) => change.url)).toEqual(expected);
     }
+  });
+
+  it("ranks a deploy that landed in the onset minute above an older commit", () => {
+    // The onset is the start of the first failing minute, so the bad deploy is up to a minute
+    // after the anchor. It must still beat an unrelated commit from 90 minutes earlier.
+    const bad = candidate("deploy", -20 / 60, { url: "https://github.com/acme/checkout/commit/bad", deployedAt: before(-20 / 60) });
+    const older = candidate("commit", 90, { url: "https://github.com/acme/checkout/commit/older" });
+    expect(score(bad)).toBe(1);
+    expect(score(bad)).toBeGreaterThan(score(older));
+    expect(rankChanges([older, bad], ctx, { min: 0, limit: 2 }).map(({ change }) => change.url)).toEqual([bad.url, older.url]);
   });
 
   it("prefers the nearer change on an equal score", () => {
