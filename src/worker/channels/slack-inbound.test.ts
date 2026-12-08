@@ -30,7 +30,7 @@ describe("Slack inbound", () => {
     expect(events).toMatchObject([{
       id: "CINCIDENT:1764770000.000100",
       text: "<@UGUIDE> resolve",
-      slack: { text: "resolve", mentioned: true, threadTs: "1764769999.000100", userId: "URESPONDER" },
+      slack: { text: "resolve", mentioned: true, ts: message.ts, threadTs: "1764769999.000100", userId: "URESPONDER" },
     }]);
   });
 

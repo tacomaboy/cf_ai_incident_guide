@@ -283,8 +283,8 @@ export type Incident = {
   declinedRoles: Partial<Record<Role, string[]>>;
   /** Changes the judge thinks were probably stated, waiting for a person to confirm them (#57; src/shared/pending.ts). */
   pendingChanges: PendingChange[];
-  /** Slack replies announcing holds (#57). A reply counts once its outbox row is delivered. */
-  heldAnnouncements: { threadTs: string; holdIds: string[]; rowId: number; postedAt?: string }[];
+  /** Slack replies announcing holds (#57). A reply counts from its posted timestamp. */
+  heldAnnouncements: { threadTs: string; holdIds: string[]; rowId: number; postedTs?: string }[];
   /** People mentioned in web chat who have yet to open the incident. */
   responderRequests?: string[];
   /** Role proposals whose recipients opened the incident, but have yet to accept or decline. */
@@ -460,7 +460,7 @@ export type PortalMembership = {
 export type IncidentSnapshot = {
   agent: "IncidentAgent";
   id: string;
-  state: Omit<Incident, "workspace" | "responderRequests" | "acknowledgedRoleRequests">;
+  state: Omit<Incident, "workspace" | "responderRequests" | "acknowledgedRoleRequests" | "heldAnnouncements">;
   channels: ChannelHealth[];
   requestedResponders?: string[];
 };

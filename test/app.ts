@@ -79,11 +79,16 @@ export async function feed(id: string): Promise<string[]> {
   );
 }
 
-/** The incident record. */
-export async function record(id: string): Promise<Incident> {
+/** The incident record sent to browsers. */
+export async function record(id: string): Promise<IncidentSnapshot["state"]> {
   const response = await request(`/agents/incident-agent/${id}`);
   if (!response.ok) throw new Error(`GET the record: ${response.status} ${await response.text()}`);
   return ((await response.json()) as IncidentSnapshot).state;
+}
+
+/** The incident record with fields kept inside the Durable Object. */
+export async function storedRecord(id: string): Promise<Incident> {
+  return runInDurableObject(await agent(id), (instance) => instance.state);
 }
 
 /** Confirm or Reject on a proposed role, from the page posting as `author`. */
@@ -110,7 +115,7 @@ export function settleSuspect(id: string, url: string, decision: string, author?
  * this waits on the record. `since` is taken before whatever booked the scan, so a look the
  * scheduler already ran on its own counts too.
  */
-export async function scanned(id: string, since: string): Promise<Incident> {
+export async function scanned(id: string, since: string): Promise<IncidentSnapshot["state"]> {
   const stub = await agent(id);
   await runInDurableObject(stub, (instance) => {
     const due = Math.floor(Date.now() / 1000) * 1000;
@@ -133,7 +138,7 @@ export async function scanned(id: string, since: string): Promise<Incident> {
  * check that started at or after `since`. Like `scanned`, the check runs detached from the alarm,
  * so this waits on the record, and `since` is taken before whatever booked the check.
  */
-export async function metricsChecked(id: string, since: string): Promise<Incident> {
+export async function metricsChecked(id: string, since: string): Promise<IncidentSnapshot["state"]> {
   const stub = await agent(id);
   await runInDurableObject(stub, (instance) => {
     const due = Math.floor(Date.now() / 1000) * 1000;
@@ -172,7 +177,7 @@ export async function simulatedPosts(id: string): Promise<string[]> {
 }
 
 /** Waits for the opening Workflow (and any postmortem) to settle. */
-export async function settled(id: string): Promise<Incident> {
+export async function settled(id: string): Promise<IncidentSnapshot["state"]> {
   return vi.waitFor(
     async () => {
       const state = await record(id);
@@ -242,13 +247,16 @@ export async function finishSlackBatch(stub: DurableObjectStub<IncidentAgent>) {
   });
 }
 
-/** Wait for Slack's outbox, including a delivery the batch already started. */
+/** Wait for Slack's outbox and for the pending announcements to be stamped. */
 export async function finishSlackDelivery(stub: DurableObjectStub<IncidentAgent>) {
   await vi.waitFor(async () => {
     await runInDurableObject(stub, async (instance) => {
       await instance.deliverOutbox();
       if (instance.sql`SELECT id FROM outbox WHERE channel = 'slack' LIMIT 1`.length) {
         throw new Error("Slack deliveries still waiting");
+      }
+      if (instance.state.heldAnnouncements.some(({ postedTs }) => !postedTs)) {
+        throw new Error("Slack announcements still unstamped");
       }
     });
   }, { timeout: 5_000, interval: 20 });

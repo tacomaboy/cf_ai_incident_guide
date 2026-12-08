@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Incident } from "../src/shared/incident";
+import type { IncidentSnapshot } from "../src/shared/incident";
 import type { IncidentAgent } from "../src/worker/agents/incident-agent";
 import { scanAnchor } from "../src/worker/changes/score";
 import { incidentPromptContext } from "../src/worker/llm/prompt";
@@ -9,7 +9,7 @@ import { clock } from "../src/worker/signals/findings";
 import { SIMULATED_FIXTURE_URL } from "../src/worker/signals/links";
 import { WATCH } from "../src/worker/signals/state";
 import { CloudflareError, TELEMETRY_QUERY_IDS, type CloudflareClient } from "../src/worker/signals/types";
-import { agent, chat, feed, metricsChecked, newId, postChat, record, settled, simulatedPosts, WORKSPACE } from "./app";
+import { agent, chat, feed, metricsChecked, newId, postChat, record, settled, simulatedPosts, storedRecord, WORKSPACE } from "./app";
 import { fakeWorkersAI, systemPrompt, type ChatRequest, type ModelReply } from "./fake-ai";
 
 /**
@@ -116,7 +116,7 @@ async function stopWatch(id: string): Promise<void> {
 }
 
 /** Runs a watch poll now, as the scheduler would, and waits for it to finish. */
-async function watchPoll(id: string): Promise<Incident> {
+async function watchPoll(id: string): Promise<IncidentSnapshot["state"]> {
   const since = new Date().toISOString();
   await inside(id, (instance) => instance.metricsCheckDue({ reason: "watch", since: Date.now() }));
   return vi.waitFor(
@@ -709,7 +709,7 @@ describe("resolving", () => {
     );
     expect(state.metrics).toMatchObject({ status: "done", at: last.at, detail: last.detail, onset: last.onset, phase: "elevated", checks: last.checks });
     // So the chat still has the numbers to quote.
-    const context = incidentPromptContext(state, new Date(), "UTC");
+    const context = incidentPromptContext(await storedRecord(id), new Date(), "UTC");
     const shown = (JSON.parse(context.slice(context.indexOf("{"))) as { metrics: Record<string, unknown> }).metrics;
     expect(shown).not.toHaveProperty("read");
     expect(shown).toMatchObject({ worker: "acme-checkout", phase: "elevated", onset: expect.any(String) });

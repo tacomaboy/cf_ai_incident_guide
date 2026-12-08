@@ -1,4 +1,5 @@
 import type { Incident, Severity, Source, SuspectStatus } from "./incident";
+import { slackMicroseconds } from "./slack-time";
 import { suspectIndex } from "./suspects";
 
 /**
@@ -71,7 +72,7 @@ export function pendingKey(change: PendingProposal, incident?: Incident): string
 }
 
 /** The current value of what a change would change, so a proposal can tell when it is out of date. */
-export function pendingBasis(incident: Incident, change: PendingProposal): string | null {
+export function pendingBasis(incident: Pick<Incident, "severity" | "status" | "suspectedChanges">, change: PendingProposal): string | null {
   switch (change.tool) {
     case "set_severity":
       return incident.severity ?? "none";
@@ -111,7 +112,7 @@ export function keepNewerHolds(before: Incident, next: Incident, at: string): In
  * The proposals still worth confirming: none once the incident is resolved, and none whose target
  * changed since (a newer severity or status, a decision on the change, the same action item added).
  */
-export function livePending(incident: Incident): PendingChange[] {
+export function livePending(incident: Pick<Incident, "pendingChanges" | "status" | "severity" | "suspectedChanges" | "actionItems">): PendingChange[] {
   const pending = incident.pendingChanges ?? [];
   if (incident.status === "resolved") return pending.length === 0 ? pending : [];
   const live = pending.filter((change) => {
@@ -152,30 +153,44 @@ export function withoutPending(incident: Incident, id: string): Incident {
  * announcement posted in the thread by the time the command was sent.
  */
 export function pendingInThread(incident: Incident, threadTs: string, before: string): PendingChange[] {
-  const cutoff = Date.parse(before);
-  const latest = (incident.heldAnnouncements ?? [])
-    .flatMap((announcement) => {
-      if (announcement.threadTs !== threadTs || !announcement.postedAt) return [];
-      const postedAt = Date.parse(announcement.postedAt);
-      return postedAt <= cutoff ? [{ ...announcement, postedAt }] : [];
-    })
-    .sort((a, b) => a.postedAt - b.postedAt || a.rowId - b.rowId)
-    .at(-1);
-  return latest ? livePending(incident).filter((change) => latest.holdIds.includes(change.id)) : [];
+  const cutoff = slackMicroseconds(before);
+  if (cutoff === undefined) return [];
+  let latest: Incident["heldAnnouncements"][number] | undefined;
+  let latestTime = 0n;
+  for (const announcement of incident.heldAnnouncements ?? []) {
+    if (announcement.threadTs !== threadTs || !announcement.postedTs) continue;
+    const posted = slackMicroseconds(announcement.postedTs);
+    if (posted === undefined || posted > cutoff) continue;
+    if (!latest || posted > latestTime || (posted === latestTime && announcement.rowId > latest.rowId)) {
+      latest = announcement;
+      latestTime = posted;
+    }
+  }
+  const holdIds = latest?.holdIds;
+  return holdIds ? livePending(incident).filter((change) => holdIds.includes(change.id)) : [];
 }
 
-/** Keep each thread's announcements from its oldest still-pending hold onward. */
+const MAX_ANNOUNCEMENTS_PER_THREAD = 20;
+
+/** Keep up to 20 announcements per thread from its oldest still-pending hold onward. */
 export function pruneHeldAnnouncements(incident: Incident): Incident {
   const announcements = incident.heldAnnouncements ?? [];
   if (!announcements.length) return incident;
   const pendingIds = new Set((incident.pendingChanges ?? []).map(({ id }) => id));
   const retainedThreads = new Set<string>();
-  const heldAnnouncements = announcements.filter(({ threadTs, holdIds }) => {
+  const retained = announcements.filter(({ threadTs, holdIds }) => {
     if (retainedThreads.has(threadTs)) return true;
     if (!holdIds.some((id) => pendingIds.has(id))) return false;
     retainedThreads.add(threadTs);
     return true;
-  }).slice(-50);
+  });
+  const threadCounts = new Map<string, number>();
+  const heldAnnouncements = retained.reverse().filter(({ threadTs }) => {
+    const count = threadCounts.get(threadTs) ?? 0;
+    if (count >= MAX_ANNOUNCEMENTS_PER_THREAD) return false;
+    threadCounts.set(threadTs, count + 1);
+    return true;
+  }).reverse();
   return heldAnnouncements.length === announcements.length ? incident : { ...incident, heldAnnouncements };
 }
 

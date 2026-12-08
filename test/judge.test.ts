@@ -1,11 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IncidentSnapshot, Severity, SuspectedChange } from "../src/shared/incident";
+import { simulatedSlackTs } from "../src/shared/slack-time";
 import { Outbox } from "../src/worker/channels/outbox";
+import { slackEvents } from "../src/worker/channels/slack-inbound";
+import type { ChannelAdapter } from "../src/worker/channels/types";
 import { JUDGE_MODEL } from "../src/worker/llm/judge";
 import { CHAT_MODEL } from "../src/worker/llm/model";
 import type { SlackOperation } from "../src/worker/llm/slack-extraction";
-import { chat, feed, finishSlackBatch, finishSlackDelivery, newId, record, request, sampleSuspects, settled, settleSuspect, setupSlack, slack } from "./app";
+import { chat, feed, finishSlackBatch, finishSlackDelivery, newId, record, request, sampleSuspects, settled, settleSuspect, setupSlack, slack, storedRecord } from "./app";
 import { fakeWorkersAI, said, systemPrompt, type JudgeAnswer, type ModelReply } from "./fake-ai";
 
 afterEach(() => vi.restoreAllMocks());
@@ -377,6 +380,14 @@ function slackExtractionFrom(first: number, ...operations: SlackOperation[]): Mo
   }) };
 }
 
+function slackEvent(ts: string, text: string, threadTs: string, mentioned = false) {
+  return slackEvents({ event: {
+    type: mentioned ? "app_mention" : "message",
+    channel: "CINCIDENT", ts, thread_ts: threadTs, user: "USAM",
+    text: mentioned ? `<@UGUIDE> ${text}` : text,
+  } }, "UGUIDE")[0]!;
+}
+
 async function extractSeverityOnSlack(confidence: number, later?: { operation: SlackOperation; answer: JudgeAnswer; message?: number }) {
   const turns = [slackExtraction({ type: "severity", severity: "SEV2" })];
   if (later) turns.push(slackExtractionFrom(later.message ?? 0, later.operation));
@@ -448,9 +459,9 @@ describe("Slack judge", () => {
       answer: said("monitoring", { confidence: 70 }),
       message: 1,
     });
-    const state = await record(id);
+    const state = await storedRecord(id);
     expect(state.pendingChanges).toHaveLength(1);
-    const at = Date.parse(state.heldAnnouncements[0]!.postedAt!);
+    const at = Number(state.heldAnnouncements[0]!.postedTs!) * 1_000;
     const later = "Looks much better now.";
 
     await stub.receiveInbound([
@@ -470,7 +481,7 @@ describe("Slack judge", () => {
     const { id, stub, replies, threadTs } = await extractSeverityOnSlack(70, {
       operation: { type: "severity", severity: "SEV1" }, answer: said("SEV1", { confidence: 70 }), message: 1,
     });
-    const at = Date.parse((await record(id)).heldAnnouncements[0]!.postedAt!);
+    const at = Number((await storedRecord(id)).heldAnnouncements[0]!.postedTs!) * 1_000;
     await stub.receiveInbound([
       { ...slack(2, "confirm", true, threadTs), at: new Date(at + 1).toISOString() },
       { ...slack(3, "Things look worse.", false, threadTs), at: new Date(at + 2).toISOString() },
@@ -482,6 +493,23 @@ describe("Slack judge", () => {
     });
     expect(replies().at(-2)?.text).toBe(`Confirmed: ${SUMMARY}.`);
     expect(replies().at(-1)?.text).toContain("set the severity to SEV1");
+  });
+
+  it("runs an earlier confirm before a replacement received first in the same Slack millisecond", async () => {
+    const { id, stub, threadTs } = await extractSeverityOnSlack(70, {
+      operation: { type: "severity", severity: "SEV1" }, answer: said("SEV1", { confidence: 70 }), message: 1,
+    });
+    const seconds = Math.floor(Date.now() / 1_000) + 1;
+    const earlier = slackEvent(`${seconds}.000100`, "confirm", threadTs, true);
+    const later = slackEvent(`${seconds}.000200`, "Things look worse.", threadTs);
+    expect(earlier.at).toBe(later.at);
+
+    await stub.receiveInbound([later, earlier]);
+    await finishSlackBatch(stub);
+
+    expect(await record(id)).toMatchObject({
+      severity: "SEV2", pendingChanges: [{ tool: "set_severity", input: { severity: "SEV1" }, threadTs, basis: "SEV2" }],
+    });
   });
 
   it("holds and announces Bob's proposal against Carol's earlier rule-out", async () => {
@@ -499,7 +527,7 @@ describe("Slack judge", () => {
     await stub.receiveInbound([command, proposal]);
     await finishSlackBatch(stub);
 
-    const state = await record(id);
+    const state = await storedRecord(id);
     expect(state.suspectedChanges[0]).toMatchObject({ status: "ruled_out", decidedBy: "Carol" });
     expect(state.pendingChanges).toMatchObject([{ tool: "mark_suspect", basis: "ruled_out", author: "Bob", threadTs }]);
     expect(state.heldAnnouncements).toMatchObject([{ holdIds: [state.pendingChanges[0]!.id], threadTs }]);
@@ -533,7 +561,7 @@ describe("Slack judge", () => {
     const threadTs = proposal.slack!.threadTs;
     await stub.receiveInbound([proposal]);
     await finishSlackBatch(stub);
-    const { pendingChanges: [hold], heldAnnouncements: [queued] } = await record(id);
+    const { pendingChanges: [hold], heldAnnouncements: [queued] } = await storedRecord(id);
     const [row] = await runInDurableObject(stub, (instance) => instance.sql<{ id: number }>`SELECT id FROM outbox WHERE channel = 'slack'`);
     expect(queued).toEqual({ threadTs, holdIds: [hold!.id], rowId: row!.id });
 
@@ -542,8 +570,8 @@ describe("Slack judge", () => {
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(command.at)));
     await runInDurableObject(stub, (instance) => instance.sql`UPDATE outbox SET next_at = 0 WHERE id = ${row!.id}`);
     await finishSlackDelivery(stub);
-    const [posted] = (await record(id)).heldAnnouncements;
-    expect(Date.parse(posted!.postedAt!)).toBeGreaterThan(Date.parse(command.at));
+    const [posted] = (await storedRecord(id)).heldAnnouncements;
+    expect(Number(posted!.postedTs!) * 1_000).toBeGreaterThan(Date.parse(command.at));
     await finishSlackBatch(stub);
 
     expect(await record(id)).toMatchObject({ severity: null, pendingChanges: [hold] });
@@ -556,7 +584,7 @@ describe("Slack judge", () => {
     delayNextSlackReply();
     await stub.receiveInbound([slack(1, MESSAGE)]);
     await finishSlackBatch(stub);
-    const [queued] = (await record(id)).heldAnnouncements;
+    const [queued] = (await storedRecord(id)).heldAnnouncements;
     expect(queued).toBeDefined();
 
     await runInDurableObject(stub, async (instance) => {
@@ -573,8 +601,43 @@ describe("Slack judge", () => {
       }
     });
 
-    expect((await record(id)).heldAnnouncements).toEqual([queued]);
-    expect(queued!.postedAt).toBeUndefined();
+    expect((await storedRecord(id)).heldAnnouncements).toEqual([queued]);
+    expect(queued!.postedTs).toBeUndefined();
+  });
+
+  it.each([true, false])("uses real Slack delivery metadata before settling a command (posted: %s)", async (posted) => {
+    fakeWorkersAI([slackExtraction({ type: "severity", severity: "SEV2" })], {}, () => said("SEV2", { confidence: 70 }));
+    const { id, stub } = await setupSlack();
+    const replies = delayNextSlackReply();
+    const seconds = Math.floor(Date.now() / 1_000) - 1;
+    const threadTs = `${seconds}.000000`;
+    const postedTs = `${seconds}.000100`;
+    await stub.receiveInbound([slackEvent(threadTs, MESSAGE, threadTs)]);
+    await finishSlackBatch(stub);
+    const [announcement] = (await storedRecord(id)).heldAnnouncements;
+    expect(announcement).toBeDefined();
+
+    await stub.receiveInbound([slackEvent(`${seconds}.000101`, "confirm", threadTs, true)]);
+    await runInDurableObject(stub, async (instance) => {
+      const deliver = vi.fn(async () => posted ? { postedTs } : undefined);
+      const channels = vi.spyOn(instance as unknown as { channels(): ChannelAdapter[] }, "channels").mockReturnValue([
+        { id: "slack", label: "Slack", simulated: false, subscribes: ["channel_reply"], deliver },
+      ]);
+      try {
+        instance.sql`UPDATE outbox SET next_at = 0 WHERE id = ${announcement!.rowId}`;
+        await instance.deliverOutbox();
+        expect(deliver).toHaveBeenCalledTimes(1);
+        expect(instance.state.heldAnnouncements[0]?.postedTs).toBe(posted ? postedTs : undefined);
+      } finally {
+        channels.mockRestore();
+      }
+    });
+    await finishSlackBatch(stub);
+
+    expect((await record(id)).severity).toBe(posted ? "SEV2" : null);
+    expect(replies.mock.calls.at(-1)?.[1]).toMatchObject({
+      text: posted ? `Confirmed: ${SUMMARY}.` : "Nothing in this thread is waiting for confirmation.",
+    });
   });
 
   it("confirms only the announced hold when two Slack messages share an author and millisecond", async () => {
@@ -613,10 +676,10 @@ describe("Slack judge", () => {
     await stub.receiveInbound([later]);
     await finishSlackBatch(stub);
     await finishSlackDelivery(stub);
-    const announced = await record(id);
+    const announced = await storedRecord(id);
     expect(announced.heldAnnouncements).toMatchObject([
-      { holdIds: [earlier!.id], postedAt: expect.any(String) },
-      { holdIds: [announced.pendingChanges[1]!.id], postedAt: expect.any(String) },
+      { holdIds: [earlier!.id], postedTs: expect.any(String) },
+      { holdIds: [announced.pendingChanges[1]!.id], postedTs: expect.any(String) },
     ]);
 
     await stub.receiveInbound([slack(3, "confirm", true, threadTs), slack(4, "confirm", true, threadTs)]);
@@ -669,7 +732,8 @@ describe("Slack judge", () => {
     await stub.receiveInbound([command, proposal, slack(3, "The upstream timed out. Move to identified.")]);
     await finishSlackBatch(stub);
 
-    expect(await settled(id)).toMatchObject({
+    await settled(id);
+    expect(await storedRecord(id)).toMatchObject({
       status: "resolved", pendingChanges: [], heldAnnouncements: [],
       timeline: expect.arrayContaining([
         expect.objectContaining({ kind: "finding", text: "The upstream timed out." }),
@@ -679,13 +743,54 @@ describe("Slack judge", () => {
     expect(replies()).toEqual([{ type: "channel_reply", threadTs: command.slack!.threadTs, text: expect.stringContaining("Resolved at") }]);
   });
 
+  it.each([0, 2])("continues through resolve once when an extracted operation throws (prior attempts: %s)", async (attempts) => {
+    const first = "Errors began during checkout.";
+    const last = "The upstream also timed out.";
+    const ai = fakeWorkersAI([{ text: JSON.stringify({
+      changes: [
+        { message: 0, operation: { type: "timeline", kind: "finding", text: first, at: null } },
+        { message: 0, operation: { type: "severity", severity: "SEV2" } },
+        { message: 0, operation: { type: "timeline", kind: "finding", text: last, at: null } },
+      ],
+      replies: [],
+    }) }]);
+    const { id, stub } = await setupSlack();
+    const replies = watchSlackReplies();
+    await stub.receiveInbound([slack(1, "This is SEV2."), slack(2, "resolve", true)]);
+
+    await runInDurableObject(stub, async (instance) => {
+      const agent = instance as unknown as { schedule(when: Date, callback: string, payload?: unknown): Promise<unknown> };
+      const schedule = agent.schedule.bind(agent);
+      const spy = vi.spyOn(agent, "schedule").mockImplementation(async (when, callback, payload) => {
+        if (callback === "statusUpdateDue") throw new Error("Could not schedule status reminder");
+        return schedule(when, callback, payload);
+      });
+      try {
+        instance.sql`UPDATE slack_inbox SET attempts = ${attempts}`;
+        await instance.processSlackBatch();
+        expect(spy.mock.calls.filter(([, callback]) => callback === "statusUpdateDue")).toHaveLength(1);
+        expect(instance.sql`SELECT seq FROM slack_inbox`).toEqual([]);
+        await instance.processSlackBatch();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    const state = await settled(id);
+    expect(state).toMatchObject({ status: "resolved", severity: "SEV2" });
+    expect(state.timeline.filter(({ kind }) => kind === "finding").map(({ text }) => text)).toEqual([first, last]);
+    expect(replies()).toEqual([expect.objectContaining({ text: expect.stringContaining("Resolved at") })]);
+    expect(ai.chats).toHaveLength(1);
+  });
+
   it("prunes unrelated announcements on append and drops an empty thread on dismissal", async () => {
     fakeWorkersAI([slackExtraction({ type: "severity", severity: "SEV2" })], {}, () => said("SEV2", { confidence: 70 }));
     const { id, stub } = await setupSlack();
     const at = new Date(Date.now() - 5_000).toISOString();
-    const live = { threadTs: "quiet", holdIds: ["item"], rowId: 100, postedAt: at };
+    const postedTs = simulatedSlackTs(Date.parse(at));
+    const live = { threadTs: "quiet", holdIds: ["item"], rowId: 100, postedTs };
     const previous = Array.from({ length: 20 }, (_, index) => ({
-      threadTs: `older-${index}`, holdIds: [`gone-${index}`], rowId: index + 101, postedAt: at,
+      threadTs: `older-${index}`, holdIds: [`gone-${index}`], rowId: index + 101, postedTs,
     }));
     await runInDurableObject(stub, (instance) => instance.setState({
       ...instance.state,
@@ -700,15 +805,33 @@ describe("Slack judge", () => {
     await stub.receiveInbound([proposal]);
     await finishSlackBatch(stub);
     await finishSlackDelivery(stub);
-    const state = await record(id);
+    const state = await storedRecord(id);
     expect(state.heldAnnouncements).toEqual([
       live,
-      { threadTs: proposal.slack!.threadTs, holdIds: [state.pendingChanges.at(-1)!.id], rowId: expect.any(Number), postedAt: expect.any(String) },
+      { threadTs: proposal.slack!.threadTs, holdIds: [state.pendingChanges.at(-1)!.id], rowId: expect.any(Number), postedTs: expect.any(String) },
     ]);
 
     await stub.receiveInbound([slack(2, "dismiss", true, proposal.slack!.threadTs)]);
     await finishSlackBatch(stub);
-    expect((await record(id)).heldAnnouncements).toEqual([live]);
+    expect((await storedRecord(id)).heldAnnouncements).toEqual([live]);
+  });
+
+  it("keeps Slack announcement history out of the browser snapshot", async () => {
+    const { id, stub } = await setupSlack();
+    const announcement = { threadTs: "1764770000.000001", holdIds: ["item"], rowId: 1, postedTs: "1764770000.000002" };
+    const pending = {
+      id: "item", tool: "add_action_item", input: { text: "Add an alert", owner: null },
+      at: new Date(Date.now() - 5_000).toISOString(), summary: 'Add the action item "Add an alert"',
+      basis: null, source: "slack", threadTs: announcement.threadTs,
+    } as const;
+    await runInDurableObject(stub, (instance) => instance.setState({
+      ...instance.state, pendingChanges: [pending], heldAnnouncements: [announcement],
+    }));
+
+    const state = await record(id);
+    expect(state).not.toHaveProperty("heldAnnouncements");
+    expect(state.pendingChanges).toEqual([pending]);
+    expect(await runInDurableObject(stub, (instance) => instance.state.heldAnnouncements)).toEqual([announcement]);
   });
 
   it.each([
@@ -766,7 +889,7 @@ describe("Slack judge", () => {
           id: "held", tool: "set_status", input: { status: "monitoring", at: ago(90_000) }, summary: "Move the status to monitoring",
           at: ago(10_000), source: "slack", author: "Sam", threadTs, basis: "identified",
         }],
-        heldAnnouncements: [{ threadTs, holdIds: ["held"], rowId: 1, postedAt: ago(5_000) }],
+        heldAnnouncements: [{ threadTs, holdIds: ["held"], rowId: 1, postedTs: simulatedSlackTs(now - 5_000) }],
       });
     });
 
@@ -807,7 +930,7 @@ describe("Slack judge", () => {
     await stub.receiveInbound([proposal]);
     await finishSlackBatch(stub);
     await finishSlackDelivery(stub);
-    const at = Date.parse((await record(id)).heldAnnouncements[0]!.postedAt!);
+    const at = Number((await storedRecord(id)).heldAnnouncements[0]!.postedTs!) * 1_000;
     await stub.receiveInbound([
       { ...slack(2, "Downgrading to SEV3"), at: new Date(at + 1).toISOString() },
       { ...slack(3, "confirm", true, threadTs), at: new Date(at + 2).toISOString() },
@@ -840,7 +963,7 @@ describe("Slack judge", () => {
     await stub.receiveInbound([proposal]);
     await finishSlackBatch(stub);
     await finishSlackDelivery(stub);
-    const at = Date.parse((await record(id)).heldAnnouncements[0]!.postedAt!);
+    const at = Number((await storedRecord(id)).heldAnnouncements[0]!.postedTs!) * 1_000;
     await stub.receiveInbound([
       { ...slack(2, "Downgrading to SEV3"), at: new Date(at + 1).toISOString() },
       { ...slack(3, "confirm", true, threadTs), at: new Date(at + 2).toISOString() },
@@ -914,7 +1037,7 @@ describe("Slack judge", () => {
 
     expect(ai.chats).toHaveLength(1);
     expect(systemPrompt(ai.chats[0]!)).toContain(
-      "Return no changes or replies for a command message, but take its effect into account for the messages after it.",
+      "Return no changes or replies for a command message.",
     );
     const prompt = ai.chats[0]!.messages.find(({ role }) => role === "user")?.content;
     expect(JSON.parse(String(prompt))).toEqual([

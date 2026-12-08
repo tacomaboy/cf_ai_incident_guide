@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blankIncident, type Incident, type SuspectedChange } from "./incident";
+import { simulatedSlackTs } from "./slack-time";
 import {
   addPending,
   heldEffectiveAt,
@@ -230,7 +231,7 @@ const thread = { source: "slack", threadTs: "1764770000.000001", author: "Sam" }
 type HeldAnnouncement = Incident["heldAnnouncements"][number];
 
 function announcement(rowId: number, ...holdIds: string[]): HeldAnnouncement {
-  return { threadTs: thread.threadTs, holdIds, rowId, postedAt: AT };
+  return { threadTs: thread.threadTs, holdIds, rowId, postedTs: simulatedSlackTs(Date.parse(AT)) };
 }
 
 describe("pendingInThread", () => {
@@ -278,15 +279,31 @@ describe("pendingInThread", () => {
       ...incident,
       pendingChanges: [latest, later, earlier],
       heldAnnouncements: [
-        { ...announcement(1, latest.id), postedAt: cutoff },
-        { ...announcement(2, later.id), postedAt: "2026-12-05T10:07:00.000Z" },
-        { ...announcement(3, earlier.id), postedAt: "2026-12-05T10:08:00.000Z" },
+        { ...announcement(1, latest.id), postedTs: simulatedSlackTs(Date.parse(cutoff)) },
+        { ...announcement(2, later.id), postedTs: simulatedSlackTs(Date.parse("2026-12-05T10:07:00.000Z")) },
+        { ...announcement(3, earlier.id), postedTs: simulatedSlackTs(Date.parse("2026-12-05T10:08:00.000Z")) },
       ],
     };
 
     expect(pendingInThread(record, thread.threadTs, "2026-12-05T10:08:00.000Z")).toEqual([earlier]);
     expect(pendingInThread(record, thread.threadTs, cutoff)).toEqual([latest]);
     expect(pendingInThread(record, thread.threadTs, later.at)).toEqual([]);
+  });
+
+  it("includes an announcement at the command timestamp and excludes one a microsecond later", () => {
+    const first = held(action, "first", null, thread);
+    const second = held(status, "second", "investigating", thread);
+    const record = {
+      ...incident,
+      pendingChanges: [first, second],
+      heldAnnouncements: [
+        { ...announcement(1, first.id), postedTs: "1764770000.000100" },
+        { ...announcement(2, second.id), postedTs: "1764770000.000101" },
+      ],
+    };
+    expect(pendingInThread(record, thread.threadTs, "1764770000.000099")).toEqual([]);
+    expect(pendingInThread(record, thread.threadTs, "1764770000.000100")).toEqual([first]);
+    expect(pendingInThread(record, thread.threadTs, "1764770000.000101")).toEqual([second]);
   });
 
   it("ignores an announcement still waiting to be delivered", () => {
@@ -349,10 +366,25 @@ describe("pruneHeldAnnouncements", () => {
     expect(pendingInThread(record, thread.threadTs, AT)).toEqual([]);
   });
 
-  it("keeps at most the last 50 of the remaining announcements", () => {
+  it("keeps at most the last 20 of the remaining announcements in a thread", () => {
     const heldAnnouncements = [keep, ...Array.from({ length: 51 }, (_, i) => announcement(i + 3, "settled"))];
     const record = { ...incident, pendingChanges: [waiting], heldAnnouncements };
-    expect(pruneHeldAnnouncements(record).heldAnnouncements).toEqual(heldAnnouncements.slice(-50));
+    expect(pruneHeldAnnouncements(record).heldAnnouncements).toEqual(heldAnnouncements.slice(-20));
+  });
+
+  it("caps a busy thread without evicting a quiet thread's live announcement", () => {
+    const busy = held(severity, "busy", "none", { ...thread, threadTs: "busy-thread" });
+    const history = Array.from({ length: 52 }, (_, i) => ({
+      ...announcement(i + 3, i === 0 ? busy.id : "settled"), threadTs: busy.threadTs!,
+    }));
+    const dropped = { ...announcement(55, "gone"), threadTs: "inactive-thread" };
+    const record = pruneHeldAnnouncements({
+      ...incident,
+      pendingChanges: [waiting, busy],
+      heldAnnouncements: [keep, ...history, dropped],
+    });
+
+    expect(record.heldAnnouncements).toEqual([keep, ...history.slice(-20)]);
   });
 });
 

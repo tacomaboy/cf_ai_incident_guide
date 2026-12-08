@@ -41,6 +41,7 @@ import {
 } from "../../shared/incident";
 import { heldEffectiveAt, keepNewerHolds, livePending, pendingInThread, pendingSummary, pruneHeldAnnouncements, withoutPending, type PendingChange } from "../../shared/pending";
 import { decideRole, displayName } from "../../shared/roles";
+import { simulatedSlackTs, slackMicroseconds } from "../../shared/slack-time";
 import {
   DECISION_STATUS,
   decidedAfter,
@@ -73,6 +74,7 @@ import { channelSettings } from "../channels/config";
 import { eventsBetween } from "../channels/events";
 import { FieldChangeTimes, Outbox, SeenEvents } from "../channels/outbox";
 import { channelsFor } from "../channels/registry";
+import { slackReply } from "../channels/slack-reply";
 import type { ChannelAdapter, InboundEvent } from "../channels/types";
 import { EventHub, lastEventId, type ServerEvent } from "../events";
 import { mayOpenIncident, tooManyRequests } from "../limits";
@@ -1500,16 +1502,16 @@ export class IncidentAgent extends Agent<Env, Incident> {
           const status = adapter.addParticipant ? await adapter.addParticipant(this.state, row.event.email) : "failed";
           this.finishPortalMembership(channel, row.id, status);
         } else {
-          await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
+          const delivery = await adapter.deliver(this.state, row.event, { id: row.id, attempt: row.attempts + 1 });
           if (channel === "slack") {
             this.ctx.storage.transactionSync(() => {
               this.outbox.delivered(row.id);
               const { heldAnnouncements } = this.state;
-              if (heldAnnouncements.some(({ rowId }) => rowId === row.id)) {
-                const postedAt = new Date(Date.now()).toISOString();
+              const postedTs = delivery?.postedTs ?? (adapter.simulated ? simulatedSlackTs(Date.now()) : undefined);
+              if (postedTs && heldAnnouncements.some(({ rowId }) => rowId === row.id)) {
                 super.setState({
                   ...this.state,
-                  heldAnnouncements: heldAnnouncements.map((entry) => entry.rowId === row.id ? { ...entry, postedAt } : entry),
+                  heldAnnouncements: heldAnnouncements.map((entry) => entry.rowId === row.id ? { ...entry, postedTs } : entry),
                 });
               }
             });
@@ -1596,8 +1598,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
         const activity: NewActivity = { at: event.at, type: "message", source: event.source, ...(author ? { author } : {}), message };
         const workspace = channelSettings(this.env).CHANNELS_WORKSPACE;
         if (event.slack && event.channel === "slack" && workspace && this.state.workspace === workspace) {
-          const { text: cleanText, mentioned, threadTs } = event.slack;
-          const slack: SlackMessage = { text: cleanText.trim().slice(0, MAX_MESSAGE_CHARS), mentioned, threadTs, at: event.at, ...(author ? { author } : {}) };
+          const { text: cleanText, mentioned, threadTs, ts } = event.slack;
+          const slack: SlackMessage = { text: cleanText.trim().slice(0, MAX_MESSAGE_CHARS), mentioned, threadTs, ts, at: event.at, ...(author ? { author } : {}) };
           // The feed and pending extraction share a transaction, and the feed's unique message id
           // deduplicates Slack retries and the second event it sends for a mention.
           const saved = this.ctx.storage.transactionSync(() => {
@@ -1690,8 +1692,11 @@ export class IncidentAgent extends Agent<Env, Incident> {
 
   private async recordSlackBatch(rows: SlackInboxRow[], lastAttempt: boolean): Promise<void> {
     const messages = rows
-      .map(({ seq, message }) => ({ seq, message: JSON.parse(message) as SlackMessage }))
-      .sort((a, b) => Date.parse(a.message.at) - Date.parse(b.message.at) || a.seq - b.seq)
+      .map(({ seq, message: stored }) => {
+        const message = JSON.parse(stored) as SlackMessage;
+        return { seq, message, sentAt: slackMicroseconds(message.ts ?? message.at) ?? 0n };
+      })
+      .sort((a, b) => a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : a.seq - b.seq)
       .map(({ seq, message }) => {
         const decision = slackSuspectCommand(message, this.state.suspectedChanges);
         const pendingCommand = decision ? null : slackPendingCommand(message);
@@ -1719,14 +1724,20 @@ export class IncidentAgent extends Agent<Env, Incident> {
         await this.decideFromSlack(seq, message, decision);
         this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
       } else if (pendingCommand) {
-        const waiting = pendingInThread(this.state, message.threadTs, message.at);
+        const waiting = pendingInThread(this.state, message.threadTs, message.ts ?? message.at);
         await this.settleFromSlack(seq, message, pendingCommand === "confirm", waiting);
         this.sql`DELETE FROM slack_inbox WHERE seq = ${seq}`;
       } else if (extraction) {
         const heard = this.slackHeard(message);
         ordinary.push({ seq, index, message, heard });
         for (const change of extraction.changes) {
-          if (change.message === index) await this.applySlackOperation(message, change.operation, heard);
+          if (change.message !== index) continue;
+          try {
+            await this.applySlackOperation(message, change.operation, heard);
+          } catch {
+            // A write may already have taken effect. Continue so this batch isn't retried.
+            console.warn("Slack operation failed", change.operation.type);
+          }
         }
       } else if (!lastAttempt) {
         throw extractionError;
@@ -1752,8 +1763,8 @@ export class IncidentAgent extends Agent<Env, Incident> {
     for (const { seq, index, message, heard: { held, asked } } of ordinary) {
       const announced = held.filter(({ id }) => liveIds.has(id));
       const { mentioned, threadTs } = message;
-      const text = slackReplyText(mentioned ? answers.get(index) : undefined, announced.map(({ summary }) => summary), asked, mentioned);
-      if (text) this.queueSlackReply(seq, threadTs, text, announced.map(({ id }) => id));
+      const { text, holdIds } = slackReply(mentioned ? answers.get(index) : undefined, announced, asked, mentioned);
+      if (text) this.queueSlackReply(seq, threadTs, text, holdIds);
     }
   }
 
@@ -2347,7 +2358,13 @@ export class IncidentAgent extends Agent<Env, Incident> {
   }
 
   private snapshot(state: Incident): IncidentSnapshot {
-    const { workspace: _workspace, responderRequests: _mentions, acknowledgedRoleRequests: _acknowledged, ...record } = state;
+    const {
+      workspace: _workspace,
+      responderRequests: _mentions,
+      acknowledgedRoleRequests: _acknowledged,
+      heldAnnouncements: _heldAnnouncements,
+      ...record
+    } = state;
     const responders = requestedResponders(state);
     return {
       agent: "IncidentAgent",
@@ -2553,26 +2570,6 @@ type SlackHeard = {
   /** Changes the judge found the message doesn't state. */
   asked: Set<string>;
 };
-
-/**
- * The Guide's one reply to a Slack message: its answer to a mention, then the changes held for
- * confirmation (said even unmentioned: the thread is where they are confirmed), then, to a mention,
- * the changes not recorded because the message doesn't state them.
- */
-function slackReplyText(answer: string | undefined, held: string[], asked: Set<string>, mentioned: boolean): string {
-  const parts = answer ? [answer] : [];
-  const list = (changes: Iterable<string>) => [...changes].map((change) => `${change.charAt(0).toLowerCase()}${change.slice(1)}`).join("; ");
-  if (held.length > 0) {
-    const one = held.length === 1;
-    parts.push(
-      `Not recorded yet, since it isn't clear the message asks for it: ${list(held)}. Reply \`@Incident Guide confirm\` in this thread to make ${one ? "this change" : "these changes"}, or \`@Incident Guide dismiss\` to drop ${one ? "it" : "them"}.`,
-    );
-  }
-  if (mentioned && asked.size > 0) {
-    parts.push(`Not recorded, since your message doesn't say to: ${list(asked)}. Say so plainly here if you want ${asked.size === 1 ? "it" : "them"} recorded.`);
-  }
-  return parts.join("\n\n");
-}
 
 /** Runs a held change's own tool (#57), with the input it was held with. */
 async function runHeld(tools: ReturnType<typeof recordTools>, entry: PendingChange): Promise<ToolResult> {
