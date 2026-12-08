@@ -14,6 +14,15 @@ describe("proposeRole", () => {
     expect(result.incident.proposedRoles.comms).toEqual({ person: "Sam", at: AT });
   });
 
+  it("keeps a newer proposal when an older message proposes someone else", () => {
+    const newer = { person: "Priya", at: "2026-12-03T10:06:00.000Z" };
+    const incident = record({ roles: { commander: "Priya" }, proposedRoles: { comms: newer } });
+    expect(proposeRole(incident, "comms", "Sam", "writer", AT)).toMatchObject({ ok: false, status: 409 });
+    expect(proposeRole(record({ roles: { comms: "Sam" }, proposedRoles: { comms: newer } }), "comms", "Sam", "writer", AT)).toMatchObject({ ok: false, status: 409 });
+    expect(proposeRole(incident, "comms", "Priya", "writer", AT)).toMatchObject({ ok: true, incident });
+    expect(proposeRole(incident, "comms", "Sam", "writer", "2026-12-03T10:07:00.000Z")).toMatchObject({ ok: true });
+  });
+
   it("keeps the current holder when proposing someone else", () => {
     const result = proposeRole(record({ roles: { comms: "Sam" } }), "comms", "Ana", "writer", AT);
     expect(result.ok).toBe(true);
